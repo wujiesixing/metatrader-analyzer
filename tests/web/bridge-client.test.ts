@@ -1,0 +1,26 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { listBridgeTerminals } from '../../src/lib/metatrader/bridgeClient.ts'
+
+test('终端列表按桥接界面的自然顺序排列，名称相同时保持返回顺序', async (t) => {
+  const sources = [
+    { id: 'mt5-10', label: 'MetaTrader 5-10', platform: 'mt5' },
+    { id: 'mt5-2-a', label: 'MetaTrader 5-2', platform: 'mt5' },
+    { id: 'mt4-10', label: 'MetaTrader 4-10', platform: 'mt4' },
+    { id: 'mt5-2-b', label: 'METATRADER 5-2', platform: 'mt5' },
+    { id: 'mt5-1', label: 'MetaTrader 5-1', platform: 'mt5' },
+    { id: 'mt4-1', label: 'MetaTrader 4-1', platform: 'mt4' },
+    { id: 'mt5', label: 'MetaTrader 5', platform: 'mt5' },
+  ].map((source) => ({ ...source, login: '123', server: 'Broker', status: 'ready', checkedAt: null }))
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    bridgeId: '03fd3881-7622-4f84-878c-6a5ebfad3510',
+    protocol: 'metatrader-analyzer-bridge',
+    version: 1,
+    sources,
+  }))
+
+  const result = await listBridgeTerminals('https://bridge.example:8765', 'a'.repeat(43))
+  assert.deepEqual(result.sources.map(({ id }) => id), [
+    'mt4-1', 'mt4-10', 'mt5', 'mt5-1', 'mt5-2-a', 'mt5-2-b', 'mt5-10',
+  ])
+})

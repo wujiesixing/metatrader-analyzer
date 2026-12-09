@@ -38,11 +38,12 @@ const accounts = computed(() => accountOptions.value.map(({ id, name, detail }) 
     </div>
     <AppSelect
       class="account-picker"
+      :class="{ 'account-picker-empty': !accounts.length }"
       :label="translate('分析数据')"
       :aria-label="translate('切换分析数据')"
       :model-value="activeAccountId"
       :options="accounts"
-      placeholder=""
+      :placeholder="accountsReady ? '暂无账户或报告' : '正在加载本地数据…'"
       :searchable="accounts.length > 4"
       :search-placeholder="translate('搜索账户或服务器')"
       :disabled="busy || !accountsReady || !accounts.length"

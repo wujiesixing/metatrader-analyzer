@@ -26,9 +26,9 @@ import type {
 import { defaultCorrelationOptions } from '../lib/analytics/statistics.ts'
 import { defaultOpeningOverlapOptions } from '../lib/analytics/openingOverlap.ts'
 import { isCurrency } from '../lib/workspaceValidation.ts'
-import type { AccountIdentity, LocalAccount } from '../lib/metatrader/localAccounts.ts'
+import type { AccountIdentity, LocalAccount, SavedBridgeSource } from '../lib/metatrader/localAccounts.ts'
 import { readAccountBackup } from '../lib/metatrader/accountBackup.ts'
-import { BridgeError, bridgeStatus, type BridgeBinding, type BridgeProfile } from '../lib/metatrader/bridgeClient.ts'
+import { bridgeEndpoint, BridgeError, bridgeStatus, type BridgeProfile, type BridgeTerminal } from '../lib/metatrader/bridgeClient.ts'
 import { useBridgeConnections } from './useBridgeConnections.ts'
 import {
   accountLabel,
@@ -43,6 +43,7 @@ import {
 import {
   browserLocalStorage,
   canSelectAccount,
+  emptyWorkspace,
   hasAccountData,
   useAccountLibrary,
 } from './useAccountLibrary.ts'
@@ -113,8 +114,10 @@ export function createTradeWorkspace({
   })
   const connectedInTab = computed(() => !!activeBridgeSource.value && bridgeConnections.isConnected(activeBridgeSource.value))
   const refreshingTerminal = ref(false)
-  const lastRefresh = computed(() => activeBridgeSource.value && hasActiveData.value
-    ? new Date(activeBridgeSource.value.captured * 1000) : undefined)
+  const lastRefresh = computed(() => {
+    const captured = activeBridgeSource.value?.captured
+    return captured !== undefined && hasActiveData.value ? new Date(captured * 1000) : undefined
+  })
   const refreshError = ref<{ accountId: string; message: string; code?: string; failedAt: number }>()
   const activeRefreshError = computed(() => refreshError.value?.accountId === library.activeId.value
     ? refreshError.value.message : '')
@@ -131,7 +134,7 @@ export function createTradeWorkspace({
       return bridgeStatus('bridge_pairing_required')
     }
     if (code === 'account_mismatch' && !usesHttps.value) {
-      return translate('终端当前账户已变化。请重新获取终端账户，再选择要读取的账户。')
+      return translate('终端当前账户已变化。请重新获取终端账户。')
     }
     return code ? bridgeStatus(code) : ''
   })
@@ -172,6 +175,11 @@ export function createTradeWorkspace({
   }
   const savedAccounts = computed(() => [...library.accounts.values()]
     .filter((item) => item.id !== defaultAccountId || hasAccountData(item) || item.workspace.rules.length > 0)
+    .sort(({ bridgeSource: first }, { bridgeSource: second }) => {
+      if (!first || !second) return Number(Boolean(first)) - Number(Boolean(second))
+      return first.address.localeCompare(second.address) ||
+        (first.terminalOrder ?? Number.MAX_SAFE_INTEGER) - (second.terminalOrder ?? Number.MAX_SAFE_INTEGER)
+    })
     .map((item) => {
       const { workspace, identity, bridgeSource } = item
       const hasData = hasAccountData(item)
@@ -179,6 +187,7 @@ export function createTradeWorkspace({
       const platform = workspace.report?.platform ?? identity?.platform
       const detail = [
         !bridgeSource && !backtest && platform?.toUpperCase(),
+        bridgeSource?.terminalLabel,
         !backtest && (identity?.server ?? workspace.report?.server),
         bridgeSource && new URL(bridgeSource.address).host,
         !hasData && translate('没有交易数据'),
@@ -306,16 +315,17 @@ export function createTradeWorkspace({
     search.value = ''
     currentPage.value = 1
   }
-  function switchAccount(id: string) {
+  async function switchAccount(id: string) {
     if (busy.value || !library.select(id)) return
     resetAccountView()
     mobile.value = false
+    await syncFirstSelection()
   }
   function accountFromImport(
     result: ImportResult,
     label: string,
     { resolveAnalyticsInitial, syncReportInitial }: typeof import('../lib/reports/importer.ts'),
-    bridgeSource?: BridgeBinding,
+    bridgeSource?: SavedBridgeSource,
   ): LocalAccount {
     const report = syncReportInitial(result.report)
     const reportIdentity = identityOf(report)
@@ -329,6 +339,8 @@ export function createTradeWorkspace({
         ? terminalId : fileId
     } else id = 'file:' + crypto.randomUUID()
     const previous = library.accounts.get(id)
+    const useSavedCurrency = previous && (!bridgeSource || previous.bridgeSource?.captured !== undefined ||
+      hasAccountData(previous) || previous.workspace.currency !== 'USD')
     return {
       id,
       identity,
@@ -339,7 +351,7 @@ export function createTradeWorkspace({
         sourceMode: result.dealMode ? 'deals' : 'positions',
         account: previous?.workspace.account || (reportIdentity ? accountReference(reportIdentity) : report.expert || label),
         initial: resolveAnalyticsInitial(report),
-        currency: previous?.workspace.currency ?? (isCurrency(report.currency) ? report.currency : 'USD'),
+        currency: useSavedCurrency ? previous.workspace.currency : isCurrency(report.currency) ? report.currency : 'USD',
         rules: previous?.workspace.rules ?? [],
       },
     }
@@ -368,14 +380,15 @@ export function createTradeWorkspace({
   async function bridgeAccount(profile: BridgeProfile, terminalId: string, expected: AccountIdentity) {
     const { binding, snapshot } = await bridgeConnections.snapshot(profile, terminalId)
     const importer = await import('../lib/reports/importer.ts')
-    const imported = accountFromImport(importer.importTerminalSnapshot(snapshot), binding.platform.toUpperCase(), importer, binding)
+    const previous = library.accounts.get(terminalAccountId(expected))?.bridgeSource
+    const imported = accountFromImport(importer.importTerminalSnapshot(snapshot), binding.platform.toUpperCase(), importer,
+      { ...previous, ...binding })
     if (imported.id !== terminalAccountId(expected) || binding.platform !== expected.platform) {
       throw new BridgeError(translate(profile.address.startsWith('http:')
-        ? '终端当前账户已变化。请重新获取终端账户，再选择要读取的账户。'
+        ? '终端当前账户已变化。请重新获取终端账户。'
         : '终端的账户与登记账户不同。'), 'account_mismatch')
     }
-    const previous = library.accounts.get(imported.id)?.bridgeSource
-    if (previous?.bridgeId === binding.bridgeId && previous.sourceId === binding.sourceId &&
+    if (previous?.captured !== undefined && previous.bridgeId === binding.bridgeId && previous.sourceId === binding.sourceId &&
         binding.captured < previous.captured) {
       throw new Error(translate('桥接快照比当前保存的数据更早。'))
     }
@@ -392,28 +405,88 @@ export function createTradeWorkspace({
       : { ...previous, id }
   }
 
-  function saveLinkedAccount(linked: LocalAccount) {
-    const report = legacyReportBeforeLink(linked.id)
-    return library.put(report ? [report, linked] : [linked], linked.id)
+  function syncFirstSelection() {
+    if (activeBridgeSource.value?.captured === undefined && !hasActiveData.value && connectedInTab.value) {
+      return refreshTerminal(true)
+    }
   }
 
-  async function loadBridgeAccount(profile: BridgeProfile, terminalId: string, expected: AccountIdentity) {
-    if (busy.value || !library.ready.value) return
+  async function loadBridgeAccounts({ host, port, pairingCode, remember }: {
+    host: string
+    port: string
+    pairingCode: string
+    remember: boolean
+  }) {
+    if (busy.value || !library.ready.value) return false
     busy.value = true
     terminalError.value = ''
     try {
-      const imported = await bridgeAccount(profile, terminalId, expected)
-      await saveLinkedAccount(imported)
+      const { profile, sources } = await bridgeConnections.connect(bridgeEndpoint(host, port), pairingCode, remember)
+      const terminals = new Map<string, { terminal: BridgeTerminal; order: number }>()
+      sources.forEach((terminal, terminalOrder) => {
+        if (!terminal.login || !terminal.server) return
+        const id = terminalAccountId(terminal)
+        const first = terminals.get(id)
+        // Keep the account's list position, but use a readable terminal if it is shared twice.
+        if (!first || (first.terminal.status !== 'ready' && terminal.status === 'ready')) {
+          terminals.set(id, { terminal, order: first?.order ?? terminalOrder })
+        }
+      })
+      const stillChecking = sources.some((terminal) => terminal.status === 'checking' && !terminal.login)
+      if (!terminals.size) {
+        if (!sources.length) {
+          terminalError.value = translate('暂无共享终端。请在 MetaTrader Analyzer Bridge 中勾选终端，再获取终端账户。')
+        } else if (stillChecking) {
+          terminalError.value = translate('桥接正在检查部分终端。请稍后重新获取终端账户。')
+        } else if (sources.some((terminal) => terminal.status === 'mt4_indicator_required')) {
+          terminalError.value = bridgeStatus('mt4_indicator_required')
+        } else {
+          terminalError.value = translate('没有可登记的终端账户。请确认终端已登录，再获取终端账户。')
+        }
+        return false
+      }
+      const reports: LocalAccount[] = []
+      const registered = [...terminals].map(([id, { terminal, order }]): LocalAccount => {
+        const { login, server, platform } = terminal
+        const identity = { login, server, platform }
+        const previous = library.accounts.get(id)
+        const previousSource = previous?.bridgeSource
+        const captured = previousSource?.bridgeId === profile.bridgeId && previousSource.sourceId === terminal.id
+          ? previousSource.captured : undefined
+        const report = legacyReportBeforeLink(id)
+        if (report) reports.push(report)
+        return {
+          id,
+          identity,
+          bridgeSource: { ...profile, sourceId: terminal.id, platform, captured, terminalLabel: terminal.label, terminalOrder: order },
+          workspace: previousSource && previous ? previous.workspace : {
+            ...emptyWorkspace(),
+            account: previous?.workspace.account || accountReference(identity),
+            currency: previous?.workspace.currency ?? 'USD',
+            rules: previous?.workspace.rules ?? [],
+          },
+        }
+      })
+      const previousAccounts = [...library.accounts.values()].flatMap((account) => {
+        const source = account.bridgeSource
+        return source?.address === profile.address && source.terminalOrder !== undefined && !terminals.has(account.id)
+          ? [{ ...account, bridgeSource: { ...source, terminalOrder: undefined } }] : []
+      })
+      await library.put([...reports, ...previousAccounts, ...registered], registered[0].id)
       refreshError.value = undefined
       statusIssue.value = undefined
       resetAccountView()
       terminalOpen.value = false
-      notify(translate('已读取 {account} 的交易历史。', { account: accountLabel(imported) }))
+      const summary = translate('已获取 {count} 个终端账户。', { count: registered.length })
+      notify(stillChecking ? summary + ' ' + translate('桥接正在检查部分终端。请稍后重新获取终端账户。') : summary)
     } catch (error) {
       terminalError.value = error instanceof Error ? error.message : translate('连接桥接失败。')
+      return false
     } finally {
       busy.value = false
     }
+    await syncFirstSelection()
+    return true
   }
 
   async function checkTerminalStatus() {
@@ -649,7 +722,7 @@ export function createTradeWorkspace({
     resetCorrelationFilters,
     resetCorrelationSettings,
     loadFile,
-    loadBridgeAccount,
+    loadBridgeAccounts,
     bridgeConnections,
     activeBridgeSource,
     activeBridgeEndpoint,

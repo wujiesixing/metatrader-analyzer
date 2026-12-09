@@ -728,6 +728,19 @@ main {
 .app-select.open .app-select-chevron {
   transform: rotate(180deg);
 }
+.app-select.account-picker-empty .app-select-trigger {
+  opacity: 1;
+  cursor: default;
+  background: var(--panel);
+  border-color: var(--border);
+  font-weight: 500;
+}
+.account-picker-empty .app-select-trigger .placeholder {
+  color: var(--muted);
+}
+.account-picker-empty .app-select-chevron {
+  display: none;
+}
 .app-select-panel {
   position: fixed;
   inset: auto;

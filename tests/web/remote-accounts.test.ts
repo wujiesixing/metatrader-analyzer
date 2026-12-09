@@ -12,6 +12,8 @@ const bridgeId = '03fd3881-7622-4f84-878c-6a5ebfad3510'
 const a = { login: '123', server: 'Broker-A', label: 'Terminal A', id: 'a', status: 'ready', checkedAt: 10, platform: 'mt5' as const }
 const b = { ...a, server: 'Broker-B', label: 'Terminal B', id: 'b' }
 const connectionsKey = 'metatrader-analyzer-bridge-connections'
+const remoteConnection = { host: 'vps.example', port: '8443', remember: true }
+const localConnection = { host: '127.0.0.1', port: '8765', remember: true }
 
 function browserStorage(items = new Map<string, string>()) {
   return { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => { items.set(key, value) } }
@@ -186,15 +188,18 @@ test('远程同号异服独立读取，账号不符和较旧的快照都不覆�
   }
   try {
     const workspace = scope.run(() => createTradeWorkspace({ storage: browserStorage(storage) }))!
-    const { profile, sources } = await workspace.bridgeConnections.connect(address, secret)
-    assert.equal(sources.length, 2)
+    assert.equal(await workspace.loadBridgeAccounts({ ...remoteConnection, pairingCode: secret }), true)
     assert.deepEqual([...storage.keys()].filter((key) => storage.get(key)?.includes(secret)), [connectionsKey])
-    await workspace.loadBridgeAccount(profile, a.id, a)
-    await workspace.loadBridgeAccount(profile, b.id, b)
+    assert.deepEqual(workspace.accountOptions.value.map((item) => item.id), [terminalAccountId(a), terminalAccountId(b)])
+    assert.equal(workspace.activeIdentity.value?.server, a.server)
+    assert.equal(workspace.report.value?.balance, 100)
+    assert.deepEqual(paths, ['/v1/sources', '/v1/sources/a/snapshot'])
+    await workspace.switchAccount(terminalAccountId(b))
     assert.equal(workspace.activeIdentity.value?.server, b.server)
     assert.equal(workspace.report.value?.balance, 200)
+    assert.deepEqual(paths.slice(2), ['/v1/sources/b/snapshot'])
     const reads = paths.length
-    workspace.switchAccount(terminalAccountId(a))
+    await workspace.switchAccount(terminalAccountId(a))
     assert.equal(paths.length, reads)
     assert.equal(workspace.report.value?.balance, 100)
     accountA = { ...accountA, captured: 210, snapshot: snapshot(b, 500) }
@@ -204,9 +209,6 @@ test('远程同号异服独立读取，账号不符和较旧的快照都不覆�
     accountA = { ...accountA, captured: 190, snapshot: snapshot(a, 800) }
     await workspace.refreshTerminal()
     assert.match(workspace.activeRefreshError.value, /更早/)
-    assert.equal(workspace.report.value?.balance, 100)
-    await workspace.loadBridgeAccount(profile, a.id, a)
-    assert.match(workspace.terminalError.value, /更早/)
     assert.equal(workspace.report.value?.balance, 100)
     accountA = { ...accountA, captured: 220, snapshot: snapshot(a, 120) }
     await workspace.refreshTerminal()
@@ -230,6 +232,57 @@ test('远程同号异服独立读取，账号不符和较旧的快照都不覆�
   }
 })
 
+test('首账户暂不可读时保留全部可识别账户，重开后仍按终端顺序排列', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const items = new Map<string, string>()
+  const storage = browserStorage(items)
+  const key = 'metatrader-analyzer-accounts'
+  const first = { ...a, label: 'MetaTrader 5-1', status: 'offline' }
+  const last = { ...b, label: 'MetaTrader 5-10' }
+  const blank = { ...a, id: 'blank', label: 'MetaTrader 5', status: 'not_signed_in', login: '', server: '' }
+  const duplicate = { ...last, id: 'duplicate', label: 'MetaTrader 5-2', status: 'offline' }
+  const paths: string[] = []
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const path = new URL(String(input)).pathname
+    paths.push(path)
+    if (path === '/v1/sources') return Response.json({
+      bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [last, duplicate, first, blank],
+    })
+    if (path === '/v1/sources/a/snapshot') {
+      const registered = JSON.parse(items.get(key)!)
+      assert.deepEqual(registered.accounts.filter((item: { id: string }) => item.id !== 'local')
+        .map((item: { id: string }) => item.id), [terminalAccountId(first), terminalAccountId(last)])
+      return Response.json({ code: 'offline' }, { status: 409 })
+    }
+    assert.equal(path, '/v1/sources/b/snapshot')
+    return Response.json({ bridgeId, sourceId: last.id, captured: 240, platform: last.platform, snapshot: snapshot(last, 200) })
+  })
+  const workspace = scope.run(() => createTradeWorkspace({ storage }))!
+  workspace.terminalOpen.value = true
+  assert.equal(await workspace.loadBridgeAccounts({ ...localConnection, pairingCode: 'a'.repeat(43), remember: false }), true)
+  assert.equal(workspace.terminalOpen.value, false)
+  assert.equal(workspace.activeAccountId.value, terminalAccountId(first))
+  assert.match(workspace.activeRefreshError.value, /终端未运行/)
+  assert.deepEqual(paths, ['/v1/sources', '/v1/sources/a/snapshot'])
+  const expectedIds = [terminalAccountId(first), terminalAccountId(last)]
+  assert.deepEqual(workspace.accountOptions.value.map(({ id }) => id), expectedIds)
+
+  // 保存顺序与 IndexedDB 键顺序可能不同，账户排序不能依赖载入顺序。
+  const saved = JSON.parse(items.get(key)!)
+  items.set(key, JSON.stringify({ ...saved, accounts: saved.accounts.toReversed() }))
+  const reopened = scope.run(() => createTradeWorkspace({ storage }))!
+  assert.deepEqual(reopened.accountOptions.value.map(({ id }) => id), expectedIds)
+  await reopened.switchAccount(terminalAccountId(last))
+  assert.equal(reopened.activeAccountId.value, terminalAccountId(last))
+  assert.equal(reopened.report.value, null)
+  assert.deepEqual(paths, ['/v1/sources', '/v1/sources/a/snapshot'])
+
+  await workspace.switchAccount(terminalAccountId(last))
+  assert.equal(workspace.report.value?.balance, 200)
+  assert.equal(paths[2], '/v1/sources/b/snapshot')
+})
+
 test('本机多终端只读，手动切换后旧账户刷新不覆盖历史', async () => {
   const storage = browserStorage()
   const scope = effectScope()
@@ -250,22 +303,19 @@ test('本机多终端只读，手动切换后旧账户刷新不覆盖历史', as
   }
   try {
     const workspace = scope.run(() => createTradeWorkspace({ storage }))!
-    const { profile, sources } = await workspace.bridgeConnections.connect(localBridgeAddress, code)
-    assert.equal(sources.length, 2)
-    await workspace.loadBridgeAccount(profile, a.id, a)
-    await workspace.loadBridgeAccount(profile, b.id, b)
+    await workspace.loadBridgeAccounts({ ...localConnection, pairingCode: code })
+    assert.equal(workspace.accountOptions.value.length, 2)
+    await workspace.switchAccount(terminalAccountId(b))
     assert.equal(workspace.report.value?.balance, 200)
     assert.equal(workspace.activeBridgeSource.value?.sourceId, b.id)
-    workspace.switchAccount(terminalAccountId(a))
+    await workspace.switchAccount(terminalAccountId(a))
     current = changed
     await workspace.refreshTerminal()
     assert.match(workspace.activeRefreshError.value, /账户已变化/)
     assert.equal(workspace.activeIdentity.value?.login, a.login)
     assert.equal(workspace.report.value?.balance, 100)
 
-    const listed = await workspace.bridgeConnections.connect(localBridgeAddress, '')
-    assert.equal(listed.sources[0].login, changed.login)
-    await workspace.loadBridgeAccount(listed.profile, changed.id, changed)
+    await workspace.loadBridgeAccounts({ ...localConnection, pairingCode: '' })
     assert.equal(workspace.activeIdentity.value?.login, changed.login)
     assert.equal(workspace.activeRefreshError.value, '')
     assert.ok(workspace.accountOptions.value.some((account) => account.id === terminalAccountId(a)))
@@ -298,8 +348,7 @@ test('只检查当前桥接账户，区分各类终端异常并在恢复后清�
   }
 
   const workspace = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
-  const { profile } = await workspace.bridgeConnections.connect(localBridgeAddress, code)
-  await workspace.loadBridgeAccount(profile, a.id, a)
+  await workspace.loadBridgeAccounts({ ...localConnection, pairingCode: code })
   const before = paths.length
   for (const [status, warning] of [
     ['offline', /终端未运行/],
@@ -370,12 +419,12 @@ test('合并并发终端状态请求，忽略已切走账户的迟到响应', as
       snapshot: snapshot(terminal, terminal.id === a.id ? 100 : 200) })
   }
   const workspace = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
-  const { profile } = await workspace.bridgeConnections.connect(address, 'f'.repeat(43))
-  await workspace.loadBridgeAccount(profile, b.id, b)
-  await workspace.loadBridgeAccount(profile, a.id, a)
+  await workspace.loadBridgeAccounts({ ...remoteConnection, pairingCode: 'f'.repeat(43) })
+  await workspace.switchAccount(terminalAccountId(b))
+  await workspace.switchAccount(terminalAccountId(a))
   deferRoster = true
   const checkA = workspace.checkTerminalStatus()
-  workspace.switchAccount(terminalAccountId(b))
+  await workspace.switchAccount(terminalAccountId(b))
   const checkB = workspace.checkTerminalStatus()
   assert.equal(polls, 1)
   assert.ok(resume)
@@ -414,8 +463,7 @@ test('同一个账户的报告与桥接历史独立保存，只有桥接历史�
     '<tr>' + row.map((cell) => `<td>${cell}</td>`).join('') + '</tr>').join('')}</table></body></html>`
   try {
     const workspace = scope.run(() => createTradeWorkspace({ storage: browserStorage(items) }))!
-    const { profile } = await workspace.bridgeConnections.connect(address, 'a'.repeat(43))
-    await workspace.loadBridgeAccount(profile, a.id, a)
+    await workspace.loadBridgeAccounts({ ...remoteConnection, pairingCode: 'a'.repeat(43) })
     await workspace.loadFile(new File([html], 'history.html', { type: 'text/html' }))
     assert.equal(workspace.activeAccountId.value, reportAccountId(a))
     assert.equal(workspace.trades.value.length, 1)
@@ -425,12 +473,12 @@ test('同一个账户的报告与桥接历史独立保存，只有桥接历史�
     assert.equal(workspace.canRefreshTerminal.value, false)
     assert.match(workspace.accountOptions.value.find((item) => item.id === reportAccountId(a))?.detail ?? '', /导入的报告/)
 
-    workspace.switchAccount(terminalAccountId(a))
+    await workspace.switchAccount(terminalAccountId(a))
     assert.equal(activeBinding()?.sourceId, a.id)
     assert.equal(workspace.trades.value.length, 0)
     await workspace.refreshTerminal()
     assert.equal(workspace.report.value?.balance, 100)
-    workspace.switchAccount(reportAccountId(a))
+    await workspace.switchAccount(reportAccountId(a))
     assert.equal(workspace.trades.value[0]?.net, 9)
 
     workspace.ruleName.value = 'Report strategy'
@@ -445,11 +493,11 @@ test('同一个账户的报告与桥接历史独立保存，只有桥接历史�
     const restored = scope.run(() => createTradeWorkspace({ storage: browserStorage(legacy) }))!
     assert.equal(restored.activeAccountId.value, legacyId)
     assert.equal(restored.trades.value[0]?.net, 9)
-    await restored.loadBridgeAccount(profile, a.id, a)
+    await restored.loadBridgeAccounts({ ...remoteConnection, pairingCode: '' })
     assert.equal(restored.activeAccountId.value, legacyId)
     assert.equal(restored.activeBridgeSource.value?.sourceId, a.id)
     assert.equal(restored.trades.value.length, 0)
-    restored.switchAccount(reportAccountId(a))
+    await restored.switchAccount(reportAccountId(a))
     assert.equal(restored.trades.value[0]?.net, 9)
     assert.deepEqual(restored.rules.value, [{ name: 'Report strategy', prefixes: ['Example'] }])
   } finally {
@@ -505,8 +553,7 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
     })
   }
   const workspace = openWorkspace()
-  const { profile } = await workspace.bridgeConnections.connect(address, token)
-  await workspace.loadBridgeAccount(profile, a.id, a)
+  await workspace.loadBridgeAccounts({ ...remoteConnection, pairingCode: token })
   const linkedId = terminalAccountId(a)
   assert.equal(workspace.activeAccountId.value, linkedId, workspace.terminalError.value)
   assert.equal(workspace.trades.value[0]?.net, 10)
@@ -534,7 +581,7 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
   assert.equal(workspace.canRefreshTerminal.value, false)
   assert.match(workspace.accountOptions.value.find((item) => item.id === fileId)?.detail ?? '', /导入的报告/)
 
-  workspace.switchAccount(linkedId)
+  await workspace.switchAccount(linkedId)
   const binding = { ...activeBinding() }
   const assertClearedLinked = (w: ReturnType<typeof openWorkspace>, initial?: number) => {
     assert.equal(w.activeAccountId.value, linkedId)
@@ -569,20 +616,20 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
   assert.equal(reopened.account.value, 'My connected account')
   assert.deepEqual(paths.slice(requestsBeforeClear), ['/v1/sources/a/snapshot'])
 
-  reopened.switchAccount(fileId)
+  await reopened.switchAccount(fileId)
   const beforeBulk = accountWrites
   await reopened.removeAllAccounts()
   assert.equal(accountWrites, beforeBulk + 1)
   binding.captured = captured
   assertClearedLinked(reopened)
-  assert.deepEqual(reopened.savedAccounts.value.map((item) => item.id), [linkedId])
+  assert.deepEqual(reopened.savedAccounts.value.map((item) => item.id), [linkedId, terminalAccountId(b)])
   const restored = openWorkspace()
   assertClearedLinked(restored)
-  assert.deepEqual(restored.accountOptions.value.map((item) => item.id), [linkedId])
+  assert.deepEqual(restored.accountOptions.value.map((item) => item.id), [linkedId, terminalAccountId(b)])
 })
 
 test('同交易账号和券商的 MT4 与 MT5 独立保存，并按 MT4 订单读取净额和现金流', async () => {
-  const mt4 = { ...a, id: 'mt4', platform: 'mt4' as const }
+  const mt4 = { ...a, id: 'mt4', label: 'MetaTrader 4', platform: 'mt4' as const }
   const code = 'd'.repeat(43)
   const scope = effectScope()
   const fetchBefore = globalThis.fetch
@@ -612,10 +659,8 @@ test('同交易账号和券商的 MT4 与 MT5 独立保存，并按 MT4 订单�
   }
   try {
     const workspace = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
-    const { profile, sources } = await workspace.bridgeConnections.connect(address, code)
-    assert.deepEqual(sources.map(({ platform }) => platform), ['mt5', 'mt4'])
-    await workspace.loadBridgeAccount(profile, a.id, a)
-    await workspace.loadBridgeAccount(profile, mt4.id, mt4)
+    await workspace.loadBridgeAccounts({ ...remoteConnection, pairingCode: code })
+    assert.deepEqual(workspace.accountOptions.value.map(({ id }) => id), [terminalAccountId(mt4), terminalAccountId(a)])
     assert.equal(workspace.terminalError.value, '')
     assert.equal(workspace.activeIdentity.value?.platform, 'mt4')
     assert.equal(workspace.report.value?.balance, 108)
@@ -624,7 +669,7 @@ test('同交易账号和券商的 MT4 与 MT5 独立保存，并按 MT4 订单�
     assert.equal(workspace.trades.value[0]?.net, 8)
     assert.equal(workspace.trades.value[0]?.comment, 'Strategy 101')
     assert.equal(workspace.trades.value[0]?.magic, '101')
-    workspace.switchAccount(terminalAccountId(a))
+    await workspace.switchAccount(terminalAccountId(a))
     assert.equal(workspace.activeIdentity.value?.platform, 'mt5')
     assert.equal(workspace.report.value?.balance, 200)
   } finally {

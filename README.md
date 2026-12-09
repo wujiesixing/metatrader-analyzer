@@ -100,12 +100,14 @@ If Windows Task Scheduler and MetaTrader Analyzer Bridge both start the same ter
 ### Read accounts in the browser
 
 1. Open **Connect MT4/MT5**. Enter the bridge's **Domain / IP** and **Port** in the corresponding fields. For the same computer, the form starts at `127.0.0.1` and `8765`. If the browser asks for permission to access the local network, allow it for this site. [Chrome local network access](https://developer.chrome.com/blog/local-network-access)
-2. Select and copy the text in the bridge's **Pairing code** field. Paste it into **Pairing code** on the website and select **Get terminal accounts**. Under **Choose an account**, select a running account, then select **Read account**.
-3. To read more accounts, reopen **Connect MT4/MT5**. Select an entry under **Saved connections** or fill in another address, then get the terminal list again. Switch between the histories you already read under **Analysis data**.
+2. Copy the bridge's **Pairing code** into the website and select **Get terminal accounts**. The browser saves the account list in terminal order and automatically selects the first account.
+3. Use **Analysis data** in the sidebar to switch between saved accounts and reports. The browser loads a linked account's history on its first selection, including when the first account is selected automatically. Later switches open the saved history. To add accounts from another bridge, repeat these steps with its address.
+
+Accounts already identified by the bridge can appear while their terminals are offline. To discover a missing account, start its terminal, sign in, and get the accounts again. For MT4, first make sure the reader is attached to a chart.
 
 **Remember pairing code** is on by default. The browser stores codes per address and port after successful pairing. Clear the checkbox to erase the saved code and keep using it in the current page session, or select **Remove connection** to clear the saved connection. MetaTrader Analyzer Bridge reads the selected terminals and their history. Sign in and change accounts directly in the terminal. A remote terminal stays bound to the first verified account after selection. After changing accounts in that terminal, clear its checkbox and select it again to bind the new account.
 
-You can select or deselect terminals while MetaTrader Analyzer Bridge starts or runs. Deselecting a terminal blocks further reads from it. Select **Get terminal accounts** again to load the current selection. Histories already saved in the browser remain available for analysis.
+You can select or deselect terminals while MetaTrader Analyzer Bridge starts or runs. Deselecting a terminal blocks further reads from it. Reopen **Connect MT4/MT5** and select **Get terminal accounts** to discover changes. Histories already saved in the browser remain available for analysis.
 
 ### How automatic HTTPS works
 
@@ -130,9 +132,9 @@ python .\MetaTraderAnalyzerBridge-Python-1.0.0.py --terminal "C:\Program Files (
 
 ## Refresh a linked account
 
-Select the account under **Analysis data**, then select **Refresh terminal data** at the top of the page. The terminal must be signed in to the same account and broker server. If the connection dialog opens, reconnect with the bridge's current pairing code. Refresh keeps strategy rules and applies the current filters to the updated history. A failed refresh leaves the last saved data available.
+To sync the current account again, select **Refresh terminal data** at the top of the page. The terminal must be signed in to the same account and broker server. If the connection dialog opens, reconnect with the bridge's current pairing code. Refresh keeps strategy rules and applies the current filters to the updated history. A failed sync leaves the last saved data available.
 
-After a successful read, you can enable **Auto-refresh every minute**. It starts off disabled and remembers your preference. It runs in a visible tab for the linked account. Refresh pauses during a connection issue and resumes after the status check confirms recovery. For a history-reading error, refresh manually or read the account again through its saved connection.
+After a successful read, you can enable **Auto-refresh every minute**. It starts off disabled and remembers your preference. It runs in a visible tab for the linked account. Refresh pauses during a connection issue and resumes after the status check confirms recovery. For a history-reading error, select **Refresh terminal data** to try again.
 
 ## Terminal status and email alerts
 

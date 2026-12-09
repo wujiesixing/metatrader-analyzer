@@ -8,10 +8,13 @@ export interface BridgeProfile {
   bridgeId: string
 }
 
-export interface BridgeBinding extends BridgeProfile {
+export interface BridgeSource extends BridgeProfile {
   sourceId: string
-  captured: number
   platform: MetaTraderPlatform
+}
+
+interface BridgeBinding extends BridgeSource {
+  captured: number
 }
 
 export interface BridgeTerminal extends AccountIdentity {
@@ -30,20 +33,12 @@ const accessKey = /^[A-Za-z0-9_-]{43}$/
 const route = '/v1/sources'
 const maxResponseBytes = 34 * 1024 * 1024
 
-const terminalLabels = {
-  ready: '在线',
-  checking: '检查中',
-  offline: '未运行',
-  disconnected: '服务器已断开',
-  not_signed_in: '未登录',
-  terminal_unavailable: '暂不可读',
-  mt4_indicator_required: '需要 MT4 读取器',
-  account_mismatch: '账户不符',
-  terminal_mismatch: '终端不符',
-  history_unavailable: '历史不可读',
-} as const
+const terminalStatuses = [
+  'ready', 'checking', 'offline', 'disconnected', 'not_signed_in', 'terminal_unavailable',
+  'mt4_indicator_required', 'account_mismatch', 'terminal_mismatch', 'history_unavailable',
+] as const
 
-export type BridgeTerminalStatus = keyof typeof terminalLabels
+type BridgeTerminalStatus = typeof terminalStatuses[number]
 
 const errors: Record<string, string> = {
   bridge_unavailable: '无法连接桥接。请确认桥接正在运行，并检查网络连接。',
@@ -66,10 +61,6 @@ const errors: Record<string, string> = {
 export function bridgeStatus(status: string) {
   return translate(status === 'ready' ? '终端运行中' : status === 'checking' ? '正在检查终端状态…' :
     errors[status] ?? '交易数据暂时不可用。')
-}
-
-export function bridgeTerminalLabel(status: BridgeTerminalStatus) {
-  return translate(terminalLabels[status])
 }
 
 export class BridgeError extends Error {
@@ -133,12 +124,18 @@ export function readBridgeProfile(value: unknown): BridgeProfile | undefined {
   } catch {}
 }
 
-export function readBridgeBinding(value: unknown): BridgeBinding | undefined {
+export function readBridgeSource(value: unknown): BridgeSource | undefined {
   const profile = readBridgeProfile(value)
   if (!profile || !isRecord(value) || !isMetaTraderPlatform(value.platform) ||
-      typeof value.sourceId !== 'string' || !sourceId.test(value.sourceId) ||
-      typeof value.captured !== 'number' || !Number.isSafeInteger(value.captured) || value.captured <= 0) return
-  return { ...profile, sourceId: value.sourceId, captured: value.captured, platform: value.platform }
+      typeof value.sourceId !== 'string' || !sourceId.test(value.sourceId)) return
+  return { ...profile, sourceId: value.sourceId, platform: value.platform }
+}
+
+function readBridgeBinding(value: unknown): BridgeBinding | undefined {
+  const source = readBridgeSource(value)
+  if (!source || !isRecord(value) || typeof value.captured !== 'number' ||
+      !Number.isSafeInteger(value.captured) || value.captured <= 0) return
+  return { ...source, captured: value.captured }
 }
 
 function isTerminal(value: unknown, local: boolean): value is BridgeTerminal {
@@ -147,8 +144,24 @@ function isTerminal(value: unknown, local: boolean): value is BridgeTerminal {
     ((typeof value.login === 'string' && /^[1-9][0-9]{0,18}$/.test(value.login) &&
       typeof value.server === 'string' && !!value.server.trim() && value.server.length <= 255) ||
       (local && value.status !== 'ready' && value.login === '' && value.server === '')) &&
-    typeof value.status === 'string' && Object.hasOwn(terminalLabels, value.status) &&
+    terminalStatuses.some((status) => status === value.status) &&
     (value.checkedAt === null || (typeof value.checkedAt === 'number' && Number.isSafeInteger(value.checkedAt)))
+}
+
+function compareTerminalLabels(left: BridgeTerminal, right: BridgeTerminal) {
+  // Match the desktop's natural directory-name order. Equal labels keep the bridge's order.
+  const leftParts = left.label.toLowerCase().split(/([0-9]+)/)
+  const rightParts = right.label.toLowerCase().split(/([0-9]+)/)
+  for (let index = 0; index < Math.min(leftParts.length, rightParts.length); index++) {
+    const leftPart = leftParts[index]
+    const rightPart = rightParts[index]
+    if (leftPart === rightPart) continue
+    if (index % 2 === 0) return leftPart < rightPart ? -1 : 1
+    const leftNumber = BigInt(leftPart)
+    const rightNumber = BigInt(rightPart)
+    if (leftNumber !== rightNumber) return leftNumber < rightNumber ? -1 : 1
+  }
+  return leftParts.length - rightParts.length
 }
 
 async function responseJson(response: Response): Promise<unknown> {
@@ -215,7 +228,7 @@ export async function listBridgeTerminals(address: string, token: string) {
       new Set(value.sources.map((source) => source.id)).size !== value.sources.length) {
     throw new BridgeError(bridgeStatus('bridge_response_invalid'), 'bridge_response_invalid')
   }
-  return { bridgeId: value.bridgeId, sources: value.sources }
+  return { bridgeId: value.bridgeId, sources: value.sources.sort(compareTerminalLabels) }
 }
 
 export async function readBridgeSnapshot(profile: BridgeProfile, terminalId: string, token: string) {

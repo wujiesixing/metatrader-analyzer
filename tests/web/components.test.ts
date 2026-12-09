@@ -137,9 +137,9 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       assert.deepEqual(warnings, [], name)
       if (name === 'layout/AppSidebar') {
         assert.match(html, />MetaTrader Analyzer<\/span>/)
-        assert.match(html, /class="[^"]*account-picker/)
+        assert.match(html, /class="[^"]*\baccount-picker-empty\b/)
         assert.match(html, /<button[^>]+class="app-select-trigger"[^>]+disabled[^>]+aria-expanded="false"/)
-        assert.match(html, /<span class="(?=[^"]*\bplaceholder\b)(?=[^"]*\bselect-text\b)[^"]*"><span><\/span>/)
+        assert.match(html, /<span class="(?=[^"]*\bplaceholder\b)(?=[^"]*\bselect-text\b)[^"]*"><span>暂无账户或报告<\/span>/)
       }
       if (name === 'layout/PageHeading') assert.doesNotMatch(html, /backtest-tag/)
       if (name === 'layout/AppTopbar') {
@@ -149,6 +149,8 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       if (name === 'import/TerminalConnectDialog') {
         assert.match(html, /MetaTrader Analyzer Bridge/)
         assert.match(html, /href="[^"]*\/bridge-downloads\/MetaTraderAnalyzerBridge-Python-[\d.]+\.py"/)
+        assert.match(html, /获取终端账户/)
+        assert.doesNotMatch(html, /选择账户|读取账户/)
       }
     }
 

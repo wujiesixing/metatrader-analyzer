@@ -11,19 +11,20 @@ import { translate } from '../i18n.ts'
 
 const storageKey = 'metatrader-analyzer-accounts'
 
-function emptyAccount(): LocalAccount {
+export function emptyWorkspace(): SavedWorkspace {
   return {
-    id: defaultAccountId,
-    workspace: {
-      trades: [],
-      initial: 50000,
-      currency: 'USD',
-      rules: [],
-      account: '本地账户',
-      sourceMode: 'positions',
-      report: null,
-    },
+    trades: [],
+    initial: 50000,
+    currency: 'USD',
+    rules: [],
+    account: '本地账户',
+    sourceMode: 'positions',
+    report: null,
   }
+}
+
+function emptyAccount(): LocalAccount {
+  return { id: defaultAccountId, workspace: emptyWorkspace() }
 }
 
 export function hasAccountData({ workspace }: LocalAccount) {

@@ -1,8 +1,7 @@
 import { isMetaTraderPlatform, type AccountReport, type MetaTraderPlatform, type SavedWorkspace } from '../../types/trading.ts'
 import { isRecord, parseSavedWorkspace } from '../workspaceValidation.ts'
 import { translate } from '../../i18n.ts'
-import { readBridgeBinding } from './bridgeClient.ts'
-import type { BridgeBinding } from './bridgeClient.ts'
+import { readBridgeSource, type BridgeSource } from './bridgeClient.ts'
 
 export interface AccountIdentity {
   login: string
@@ -13,8 +12,14 @@ export interface AccountIdentity {
 export interface LocalAccount {
   id: string
   identity?: AccountIdentity
-  bridgeSource?: BridgeBinding
+  bridgeSource?: SavedBridgeSource
   workspace: SavedWorkspace
+}
+
+export interface SavedBridgeSource extends BridgeSource {
+  captured?: number
+  terminalLabel?: string
+  terminalOrder?: number
 }
 
 export const defaultAccountId = 'local'
@@ -73,6 +78,20 @@ function restoreBacktestReport(workspace: SavedWorkspace): SavedWorkspace {
   return platform ? { ...workspace, report: { ...report, platform, kind: 'backtest' } } : workspace
 }
 
+function readSavedBridgeSource(value: unknown): SavedBridgeSource | undefined {
+  const source = readBridgeSource(value)
+  if (!source || !isRecord(value)) return
+  const { captured, terminalLabel, terminalOrder } = value
+  if (captured !== undefined && (typeof captured !== 'number' || !Number.isSafeInteger(captured) || captured <= 0)) return
+  return {
+    ...source,
+    ...(captured !== undefined ? { captured } : {}),
+    ...(typeof terminalLabel === 'string' && terminalLabel.length <= 80 ? { terminalLabel } : {}),
+    ...(typeof terminalOrder === 'number' && Number.isInteger(terminalOrder) && terminalOrder >= 0 && terminalOrder < 100
+      ? { terminalOrder } : {}),
+  }
+}
+
 export function readAccount(value: unknown): LocalAccount | null {
   if (!isRecord(value) || typeof value.id !== 'string') return null
   const workspace = parseSavedWorkspace(value.workspace)
@@ -93,7 +112,7 @@ export function readAccount(value: unknown): LocalAccount | null {
     return null
   }
   const bridgeSource = identity?.server && !fileAccount
-    ? readBridgeBinding(value.bridgeSource)
+    ? readSavedBridgeSource(value.bridgeSource)
     : undefined
   return {
     id: value.id,
