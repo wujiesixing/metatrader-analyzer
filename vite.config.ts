@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig } from 'vite'
@@ -19,13 +20,17 @@ function validateReleaseDownloads(publicDir: string) {
   } catch (error) {
     throw new Error(packageCommand, { cause: error })
   }
-  if (!manifest || typeof manifest !== 'object' || Object.keys(manifest).length !== Object.keys(expected).length ||
+  if (!manifest || typeof manifest !== 'object' || Object.keys(manifest).length !== Object.keys(expected).length + 1 ||
       Object.entries(expected).some(([key, value]) => (manifest as Record<string, unknown>)[key] !== value)) {
     throw new Error(`The bridge manifest must match production release ${version}. ${packageCommand}`)
   }
   for (const name of Object.values(packages)) {
     const file = statSync(resolve(downloads, name), { throwIfNoEntry: false })
     if (!file?.isFile() || !file.size) throw new Error(`Missing bridge package ${name}. ${packageCommand}`)
+  }
+  const windowsSha256 = createHash('sha256').update(readFileSync(resolve(downloads, packages.windows))).digest('hex')
+  if ((manifest as Record<string, unknown>).windowsSha256 !== windowsSha256) {
+    throw new Error(`The Windows bridge package does not match the SHA-256 in the manifest. ${packageCommand}`)
   }
 }
 

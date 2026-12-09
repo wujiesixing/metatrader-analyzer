@@ -26,7 +26,7 @@ Vite serves the development site at [http://127.0.0.1:5173/](http://127.0.0.1:51
 
 ## Build MetaTrader Analyzer Bridge
 
-Build the MetaTrader Analyzer Bridge downloads on Windows x64 with Python 3.13. Each build writes the Windows executable, macOS and Linux Wine packages, Python script, and release manifest to `public/bridge-downloads/`. The packager defaults to production, and the Pages and Release workflows use that profile.
+Build the MetaTrader Analyzer Bridge downloads on Windows x64 with Python 3.13. Each build writes the Windows executable, macOS and Linux Wine packages, Python script, and release manifest to `public/bridge-downloads/`. The manifest records the Windows executable's SHA-256. The site build and Release workflow verify it against the packaged file. The packager defaults to production, and the Pages and Release workflows use that profile.
 
 ```powershell
 python -m pip install --only-binary=:all: -r bridge/requirements-build.txt

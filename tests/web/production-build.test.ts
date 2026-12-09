@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -8,23 +9,27 @@ import { createServer as createViteServer, resolveConfig } from 'vite'
 import { version } from '../../package.json'
 import { bridgePackageNames } from '../../src/lib/metatrader/bridgeDownloads.ts'
 
-test('production website needs all four production downloads', async (t) => {
+test('production website needs all four production downloads and a matching Windows checksum', async (t) => {
   const publicDir = await mkdtemp(join(tmpdir(), 'metatrader-analyzer-downloads-'))
   t.after(() => rm(publicDir, { recursive: true, force: true }))
   const downloads = join(publicDir, 'bridge-downloads')
   await mkdir(downloads)
   const packages = bridgePackageNames()
+  const windowsSha256 = createHash('sha256').update('fixture').digest('hex')
   const manifestPath = join(downloads, 'manifest.json')
   const build = () => resolveConfig({ publicDir, logLevel: 'silent' }, 'build', 'production')
 
-  await writeFile(manifestPath, JSON.stringify({ version, profile: 'development', ...packages }))
+  await writeFile(manifestPath, JSON.stringify({ version, profile: 'development', ...packages, windowsSha256 }))
   await assert.rejects(build, /must match production release/)
 
-  await writeFile(manifestPath, JSON.stringify({ version, profile: 'production', ...packages }))
+  await writeFile(manifestPath, JSON.stringify({ version, profile: 'production', ...packages, windowsSha256 }))
   await assert.rejects(build, /Missing bridge package/)
   await Promise.all(Object.values(packages).map((name) => writeFile(join(downloads, name), 'fixture')))
 
   assert.equal((await build()).base, '/metatrader-analyzer/')
+
+  await writeFile(join(downloads, packages.windows), 'changed fixture')
+  await assert.rejects(build, /does not match the SHA-256/)
 })
 
 test('development Python download includes the exact compiled MT4 reader', async () => {

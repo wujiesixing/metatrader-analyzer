@@ -26,7 +26,7 @@ pnpm test
 
 ## 构建 MetaTrader Analyzer Bridge
 
-使用 Windows x64 的 Python 3.13 环境构建 MetaTrader Analyzer Bridge。每次打包将 Windows 程序、macOS 和 Linux Wine 包、Python 脚本及发布清单一并写入 `public/bridge-downloads/`。打包脚本默认使用正式配置，Pages 和 Release 工作流也使用这一配置。
+使用 Windows x64 的 Python 3.13 环境构建 MetaTrader Analyzer Bridge。每次打包将 Windows 程序、macOS 和 Linux Wine 包、Python 脚本及发布清单一并写入 `public/bridge-downloads/`。发布清单包含 Windows 程序的 SHA-256，网站构建和 Release 工作流会与打包文件核对。打包脚本默认使用正式配置，Pages 和 Release 工作流也使用这一配置。
 
 ```powershell
 python -m pip install --only-binary=:all: -r bridge/requirements-build.txt

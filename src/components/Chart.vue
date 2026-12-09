@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
 import type { ECharts, EChartsOption } from 'echarts'
+import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
+
+const { loadPageModule } = useTradeWorkspace()
 const props = withDefaults(
   defineProps<{
     option: EChartsOption
@@ -135,9 +138,9 @@ function applySize() {
 }
 
 onMounted(async () => {
-  const { init } = await import('echarts')
-  if (!el.value) return
-  chart = init(el.value)
+  const echarts = await loadPageModule(() => import('echarts'))
+  if (!el.value || !echarts) return
+  chart = echarts.init(el.value)
   chart.setOption(props.option)
   bindPin()
   applySize()

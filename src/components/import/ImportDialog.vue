@@ -10,6 +10,7 @@ import {
 } from 'lucide-vue-next'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { accountReference } from '../../lib/metatrader/localAccounts.ts'
+import PageReloadNotice from '../layout/PageReloadNotice.vue'
 const {
   exportExcel,
   uploadOpen,
@@ -102,6 +103,7 @@ function downloadTemplate() {
         />
       </div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
+      <PageReloadNotice class="error" />
       <div class="import-info">
         <ShieldCheck :size="17" /><span
           >{{ translate('文件只在浏览器内解析。未识别到券商服务器或账号时，会另存为独立账户。') }}</span

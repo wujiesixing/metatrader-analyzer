@@ -62,6 +62,7 @@ const rosterRecoverableErrors = new Set([
   'mt4_indicator_required', 'mt5_ipc_unavailable', 'account_mismatch', 'terminal_mismatch', 'remote_source_not_found',
   'remote_key_invalid', 'remote_origin_forbidden',
 ])
+const pageAssetLoadError = /^(?:failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed|unable to preload CSS for)\b/i
 
 export function createTradeWorkspace({
   storage = browserLocalStorage(),
@@ -77,6 +78,7 @@ export function createTradeWorkspace({
     error = ref(''),
     terminalError = ref(''),
     notice = ref(''),
+    pageReloadRequired = ref(false),
     search = ref(''),
     currentPage = ref(1),
     drawdown = ref(false),
@@ -152,6 +154,11 @@ export function createTradeWorkspace({
   })
   if (getCurrentScope()) {
     const visible = typeof document !== 'undefined'
+    const browserWindow = typeof window !== 'undefined' ? window : undefined
+    const onPreloadError = (event: Event & { payload?: unknown }) => {
+      recordPageAssetFailure(event.payload)
+    }
+    browserWindow?.addEventListener('vite:preloadError', onPreloadError)
     function checkWhileVisible() {
       if (document.visibilityState === 'visible' && !terminalOpen.value && !uploadOpen.value) {
         void checkTerminalStatus()
@@ -174,6 +181,7 @@ export function createTradeWorkspace({
       clearInterval(statusTimer)
       clearInterval(historyTimer)
       if (visible) document.removeEventListener('visibilitychange', checkWhileVisible)
+      browserWindow?.removeEventListener('vite:preloadError', onPreloadError)
     })
   }
   const savedAccounts = computed(() => [...library.accounts.values()]
@@ -273,10 +281,28 @@ export function createTradeWorkspace({
   function printReport() {
     print()
   }
+  function recordPageAssetFailure(error: unknown) {
+    if (!(error instanceof Error) || !pageAssetLoadError.test(error.message)) return false
+    pageReloadRequired.value = true
+    return true
+  }
+  async function loadPageModule<T>(load: () => Promise<T>) {
+    try {
+      return await load()
+    } catch (error) {
+      if (!recordPageAssetFailure(error)) throw error
+    }
+  }
+  function reloadPage() {
+    if (!busy.value) globalThis.location?.reload()
+  }
+  function loadReportImporter() {
+    return loadPageModule(() => import('../lib/reports/importer.ts'))
+  }
   async function exportExcel(trades: readonly Trade[], filename?: string, platform?: MetaTraderPlatform) {
     try {
-      const { exportExcel: writeWorkbook } = await import('../lib/reports/importer.ts')
-      writeWorkbook(trades, filename, platform)
+      const importer = await loadReportImporter()
+      importer?.exportExcel(trades, filename, platform)
     } catch {
       notify(translate('无法导出 Excel 文件。'))
     }
@@ -364,7 +390,8 @@ export function createTradeWorkspace({
     busy.value = true
     error.value = ''
     try {
-      const importer = await import('../lib/reports/importer.ts')
+      const importer = await loadReportImporter()
+      if (!importer) return
       const result = await importer.importFile(file)
       const name = file instanceof File ? file.name.replace(/\.[^.]+$/, '') : translate('已导入账户')
       const imported = accountFromImport(result, name, importer)
@@ -381,8 +408,9 @@ export function createTradeWorkspace({
     }
   }
   async function bridgeAccount(profile: BridgeProfile, terminalId: string, expected: AccountIdentity) {
+    const importer = await loadReportImporter()
+    if (!importer) return
     const { binding, snapshot } = await bridgeConnections.snapshot(profile, terminalId)
-    const importer = await import('../lib/reports/importer.ts')
     const previous = library.accounts.get(terminalAccountId(expected))?.bridgeSource
     const imported = accountFromImport(importer.importTerminalSnapshot(snapshot), binding.platform.toUpperCase(), importer,
       { ...previous, ...binding })
@@ -536,6 +564,7 @@ export function createTradeWorkspace({
     busy.value = refreshingTerminal.value = true
     try {
       const refreshed = await bridgeAccount(binding, binding.sourceId, identity)
+      if (!refreshed) return
       await library.put([refreshed])
       refreshError.value = undefined
       statusIssue.value = undefined
@@ -731,6 +760,9 @@ export function createTradeWorkspace({
     ...charts,
     printReport,
     notify,
+    pageReloadRequired,
+    reloadPage,
+    loadPageModule,
     resetFilters,
     resetCorrelationFilters,
     resetCorrelationSettings,

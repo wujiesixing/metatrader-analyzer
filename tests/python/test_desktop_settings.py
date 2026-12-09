@@ -97,9 +97,68 @@ class DesktopLifecycleTests(unittest.TestCase):
 
     def test_closing_a_stopped_bridge_minimizes_when_the_tray_is_enabled(self):
         window = SimpleNamespace(server=None, minimize_to_tray=Mock(get=lambda: True), minimize=Mock(), exit=Mock())
+        window.update_in_progress = False
         self.desktop.close(window)
         window.minimize.assert_called_once()
         window.exit.assert_not_called()
+
+    def test_update_prompt_waits_for_an_open_dialog_and_skips_seen_versions(self):
+        release = SimpleNamespace(version="42.0.0")
+        window = SimpleNamespace(check_updates=Mock(get=lambda: True), update_dialog=None, offered_updates=set(),
+                                 grab_current=Mock(return_value=object()), after=Mock(), offer_update=Mock())
+        self.desktop.offer_update(window, release)
+        window.after.assert_called_once_with(250, window.offer_update, release)
+        self.assertEqual(window.offered_updates, set())
+
+        window.after.reset_mock()
+        window.grab_current.reset_mock()
+        window.offered_updates = {release.version}
+        self.desktop.offer_update(window, release)
+        window.after.assert_not_called()
+        window.grab_current.assert_not_called()
+
+    @patch("bridge.local.desktop.Thread", side_effect=lambda *, target, daemon: Mock(start=target))
+    @patch("bridge.local.desktop.discard_update")
+    @patch("bridge.local.desktop.download_update")
+    def test_failed_update_handoff_discards_the_download_and_allows_retry(self, download, discard, _thread):
+        release = SimpleNamespace(version="42.0.0")
+        staged = Path("fixture.exe")
+        launcher = Mock()
+        launcher.install_update.side_effect = OSError("Launcher unavailable")
+
+        def stage(_release, *, progress):
+            progress(100, 200)
+            return staged
+
+        download.side_effect = stage
+        window = SimpleNamespace(update_in_progress=False, update_later=Mock(), update_now=Mock(),
+                                 update_note=Mock(), update_progress=Mock(), t=lambda text: text,
+                                 launcher=launcher, events=SimpleQueue())
+
+        self.desktop.begin_update(window, release)
+        self.desktop.begin_update(window, release)
+
+        launcher.install_update.assert_called_once_with(staged, release)
+        download.assert_called_once()
+        discard.assert_called_once_with(staged)
+        self.assertEqual(window.events.get_nowait(), ("update-progress", (100, 200)))
+        self.assertEqual(window.events.get_nowait(), ("update-installing", None))
+        event, detail = window.events.get_nowait()
+        self.assertEqual(event, "update-error")
+        self.desktop.update_failed(window, detail)
+        self.assertFalse(window.update_in_progress)
+        window.update_now.configure.assert_called_once_with(text="Retry")
+        window.update_now.state.assert_called_with(["!disabled"])
+        window.update_later.state.assert_called_with(["!disabled"])
+
+    def test_update_handoff_uses_normal_exit_to_keep_the_bridge_state(self):
+        window = SimpleNamespace(update_in_progress=True, events=SimpleQueue(), exit=Mock(), stop=Mock())
+        window.events.put(("exit", None))  # An earlier tray request must not interrupt the handoff.
+        window.events.put(("update-installed", None))
+        self.desktop.poll(window)
+        self.assertFalse(window.update_in_progress)
+        window.exit.assert_called_once_with()
+        window.stop.assert_not_called()
 
     def test_terminal_order_uses_the_installation_name_and_numeric_suffix(self):
         from bridge.local.desktop import terminal_sort_key

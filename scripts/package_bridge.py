@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import zipfile
 from base64 import b64encode
+from hashlib import file_digest
 from importlib.metadata import distribution
 from os import pathsep
 from pathlib import Path
@@ -216,10 +217,14 @@ def main():
                 temporary.replace(target / name)
             finally:
                 temporary.unlink(missing_ok=True)
+        with (target / packages["windows"]).open("rb") as windows_package:
+            windows_sha256 = file_digest(windows_package, "sha256").hexdigest()
         manifest = target / "manifest.json"
         temporary = manifest.with_suffix(".tmp")
         try:
-            temporary.write_text(json.dumps({"version": VERSION, "profile": args.profile, **packages}), encoding="utf-8")
+            temporary.write_text(json.dumps({
+                "version": VERSION, "profile": args.profile, **packages, "windowsSha256": windows_sha256,
+            }), encoding="utf-8")
             temporary.replace(manifest)
         finally:
             temporary.unlink(missing_ok=True)

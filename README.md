@@ -80,7 +80,9 @@ Edge may show a SmartScreen notice when the Windows executable has little downlo
 
 The bridge starts in the stopped state on first use. Later launches restore the last successful start or explicit stop, including at sign-in. With **Minimize to tray** enabled, the icon is available as soon as MetaTrader Analyzer Bridge opens, whether the bridge is running or stopped. Minimizing or closing the window sends it to the tray. Choose **Exit** from the tray menu to quit MetaTrader Analyzer Bridge and keep the saved bridge state for the next launch.
 
-The update check reads the published version manifest. If a newer build is available, **Download update** opens the matching package. A second launch brings the existing window forward. After replacing or moving the executable, open it from its new location and start the bridge to update the sign-in path.
+When the desktop app offers an update, confirm it to download and verify the new executable. The app closes, replaces its executable in the same location, and reopens. If the new app fails to start, the updater attempts to restore the previous executable. The filename stays the same, and the app shows the installed version. On Wine, the existing launcher continues to open the bridge in the same prefix.
+
+For version 1.1.0 or earlier, download the current package, exit the old app from the tray, and open the new one to get in-app updates. Update the standalone Python script and source checkout manually. A second launch of the desktop app brings the existing window forward. After manually moving the executable, open it from its new location and start the bridge to update the sign-in path.
 
 ### Set up the MT4 reader
 

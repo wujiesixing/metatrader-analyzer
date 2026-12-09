@@ -14,6 +14,7 @@ if __name__ == "__main__":
 import tkinter as tk
 import webbrowser
 from dataclasses import asdict
+from http.client import HTTPException
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic
@@ -32,6 +33,7 @@ if not getattr(sys, "frozen", False):
 from bridge.branding import BRIDGE_FILE_STEM, BRIDGE_NAME, REPOSITORY_URL, WEBSITE_URL
 from bridge.bridge_release import DOWNLOAD_BASE, VERSION, check_for_update
 from bridge.desktop_instance import run_desktop
+from bridge.local.bridge_update import apply_update, clean_finished_update, discard_update, download_update, mark_update_ready
 from bridge.local.desktop_email import show_email_settings
 from bridge.local.desktop_language import LANGUAGES, display_language, message
 from bridge.local.desktop_settings import AUTOMATIC, CERTIFICATE_MODES, NONE, PEM, endpoint
@@ -96,7 +98,8 @@ def terminal_sort_key(path):
 
 
 class ReaderWindow(tk.Tk):
-    def __init__(self, background, terminals, *, terminal=None, origin=None, launcher=None, launcher_error=""):
+    def __init__(self, background, terminals, *, terminal=None, origin=None, launcher=None, launcher_error="",
+                 finishing_update=False):
         super().__init__()
         self.title(f"{TITLE} {VERSION}")
         self.icon = tk.PhotoImage(file=str(LOGO))
@@ -120,7 +123,9 @@ class ReaderWindow(tk.Tk):
         self.tray = None
         self.tray_ready = False
         self.minimize_pending = False
-        self.available_update = None
+        self.update_dialog = None
+        self.offered_updates = set()
+        self.update_in_progress = False
         self.startup_registered = False
         self.pending_terminals = None
         self.next_terminal_probe = 0
@@ -203,7 +208,7 @@ class ReaderWindow(tk.Tk):
         self.after(0, self.discover_terminals)
         self.after(150, self.poll)
         self.after(10_000, self.reload_certificate)
-        if self.check_updates.get():
+        if self.check_updates.get() and getattr(sys, "frozen", False) and self.launcher and not finishing_update:
             Thread(target=self.check_latest_release, daemon=True).start()
         self.after_idle(lambda: self.restore_desktop_state(background))
 
@@ -341,9 +346,6 @@ class ReaderWindow(tk.Tk):
         self.add_link(links, "Licenses", self.show_licenses).pack(side="left", padx=(0, 8))
         self.add_link(links, "GitHub", lambda: self.open_project_link(REPOSITORY_URL)).pack(side="left", padx=(0, 8))
         self.add_link(links, "MetaTrader Analyzer website", lambda: self.open_project_link(WEBSITE_URL)).pack(side="left")
-        self.update_button = ttk.Button(footer, command=self.download_update)
-        self.update_button.grid(row=0, column=0, sticky="w", pady=(0, 4))
-        self.update_display()
         self.update_table()
         self.update_controls()
         self.show_status()
@@ -1135,7 +1137,6 @@ class ReaderWindow(tk.Tk):
         }) and self.stored.get("origin"):
             self.register_startup()
         self.update_tray()
-        self.update_display()
 
     def register_startup(self):
         try:
@@ -1144,20 +1145,123 @@ class ReaderWindow(tk.Tk):
             self.set_status("Could not register startup.", str(error))
 
     def check_latest_release(self):
-        self.events.put(("update", check_for_update(DOWNLOAD_BASE, os.environ.get("METATRADER_ANALYZER_BRIDGE_HOST"))))
+        release = check_for_update(DOWNLOAD_BASE)
+        if release:
+            self.events.put(("update-available", release))
 
-    def update_display(self):
-        if self.check_updates.get() and self.available_update:
-            version, _ = self.available_update
-            self.update_button.configure(text=self.t("Download update ({version})", version=version))
-            self.update_button.grid()
-        else:
-            self.update_button.grid_remove()
-        self.after_idle(self.fit_window)
+    def offer_update(self, release):
+        if not self.check_updates.get() or self.update_dialog or release.version in self.offered_updates:
+            return
+        if self.grab_current():
+            self.after(250, self.offer_update, release)
+            return
+        self.offered_updates.add(release.version)
+        previous_window_state = self.state()
+        self.minimize_pending = False
+        self.deiconify()
+        self.lift()
 
-    def download_update(self):
-        if self.available_update:
-            self.open_project_link(self.available_update[1])
+        self.update_dialog = dialog = tk.Toplevel(self)
+        dialog.title(self.t("Bridge update"))
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        panel = ttk.Frame(dialog, style="Card.TFrame", padding=18)
+        panel.pack(fill="both", expand=True)
+        panel.columnconfigure(0, weight=1)
+        wrap = round(self.winfo_fpixels("270p"))
+        ttk.Label(panel, text=self.t("Version {version} is available.", version=release.version),
+                  style="Heading.TLabel").grid(row=0, column=0, sticky="ew")
+        ttk.Label(panel, text=self.t("The bridge will restart after the update."), style="Card.TLabel", wraplength=wrap,
+                  justify="left").grid(row=1, column=0, sticky="ew", pady=(4, 12))
+
+        self.update_progress = ttk.Progressbar(panel, length=wrap, mode="indeterminate")
+        self.update_progress.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        self.update_progress.grid_remove()
+        self.update_note = tk.StringVar(dialog)
+        ttk.Label(panel, textvariable=self.update_note, style="Hint.TLabel", wraplength=wrap,
+                  justify="left").grid(row=3, column=0, sticky="ew")
+        actions = ttk.Frame(panel, style="Field.TFrame")
+        actions.grid(row=4, column=0, sticky="e", pady=(8, 0))
+
+        def later():
+            if self.update_in_progress:
+                return
+            dialog.destroy()
+            self.update_dialog = None
+            if previous_window_state == "withdrawn":
+                self.withdraw()
+            elif previous_window_state == "iconic":
+                self.iconify()
+
+        self.update_later = ttk.Button(actions, text=self.t("Later"), width=-1, command=later)
+        self.update_later.pack(side="left", padx=(0, 8))
+        self.update_now = ttk.Button(actions, text=self.t("Update now"), width=-1,
+                                     style="Primary.TButton", default="active", command=lambda: self.begin_update(release))
+        self.update_now.pack(side="left")
+        dialog.protocol("WM_DELETE_WINDOW", later)
+        dialog.bind("<Escape>", lambda _event: later())
+        dialog.grab_set()
+        self.update_later.focus_set()
+
+    def begin_update(self, release):
+        if self.update_in_progress:
+            return
+        self.update_in_progress = True
+        self.update_later.state(["disabled"])
+        self.update_now.state(["disabled"])
+        self.update_note.set(self.t("Downloading the update…"))
+        self.update_progress.configure(mode="indeterminate", value=0)
+        self.update_progress.grid()
+        self.update_progress.start(12)
+
+        def work():
+            staged = None
+            last_report = 0
+
+            def progress(received, total):
+                nonlocal last_report
+                now = monotonic()
+                if now - last_report >= 0.15:
+                    self.events.put(("update-progress", (received, total)))
+                    last_report = now
+
+            try:
+                staged = download_update(release, progress=progress)
+                self.events.put(("update-installing", None))
+                self.launcher.install_update(staged, release)
+            except (EOFError, HTTPException, OSError, ValueError) as error:
+                if staged is not None:
+                    try:
+                        discard_update(staged)
+                    except (OSError, ValueError):
+                        pass
+                self.events.put(("update-error", str(error)))
+            else:
+                self.events.put(("update-installed", None))
+
+        try:
+            Thread(target=work, daemon=True).start()
+        except RuntimeError as error:
+            self.update_failed(str(error))
+
+    def show_update_progress(self, received, total):
+        if total:
+            if self.update_progress.cget("mode") != "determinate":
+                self.update_progress.stop()
+                self.update_progress.configure(mode="determinate", maximum=100)
+            percent = min(100, int(100 * received / total))
+            self.update_progress.configure(value=percent)
+            self.update_note.set(self.t("Downloading the update… {percent}%", percent=percent))
+
+    def update_failed(self, detail):
+        self.update_in_progress = False
+        self.update_progress.stop()
+        self.update_progress.grid_remove()
+        reason = self.t("Could not update the bridge.")
+        self.update_note.set(f"{reason}\n{self.t(detail)}" if detail else reason)
+        self.update_later.state(["!disabled"])
+        self.update_now.configure(text=self.t("Retry"))
+        self.update_now.state(["!disabled"])
 
     def open_project_link(self, url):
         def open_link():
@@ -1366,16 +1470,23 @@ class ReaderWindow(tk.Tk):
                 self.copy_code()
             elif event == "project-link-error":
                 self.set_status("Could not open the project link.", value)
-            elif event == "update":
-                self.available_update = value
-                self.update_display()
-                if (value and self.check_updates.get() and self.tray_ready and self.tray.visible
-                        and self.state() == "withdrawn" and self.tray.HAS_NOTIFICATION):
-                    try:
-                        self.tray.notify(self.t("Version {version} is available.", version=value[0]), TITLE)
-                    except (OSError, NotImplementedError):
-                        pass
+            elif event == "update-available":
+                self.offer_update(value)
+            elif event == "update-progress":
+                self.show_update_progress(*value)
+            elif event == "update-installing":
+                self.update_note.set(self.t("Preparing to restart…"))
+                self.update_progress.configure(mode="indeterminate")
+                self.update_progress.start(12)
+            elif event == "update-error":
+                self.update_failed(value)
+            elif event == "update-installed":
+                self.update_in_progress = False
+                self.exit()
+                return
             elif event == "exit":
+                if self.update_in_progress:
+                    continue
                 self.exit()
                 return
         if self.server and self.server.started and not self.server.should_exit and not self.startup_registered:
@@ -1472,6 +1583,8 @@ class ReaderWindow(tk.Tk):
             self.minimize()
 
     def close(self):
+        if self.update_in_progress:
+            return
         if self.minimize_to_tray.get():
             self.minimize()
         else:
@@ -1493,7 +1606,18 @@ def main():
     parser.add_argument("--terminal")
     parser.add_argument("--origin")
     parser.add_argument("--background", action="store_true")
+    parser.add_argument("--apply-update", nargs=3, metavar=("EXE", "PID", "SHA256"), help=argparse.SUPPRESS)
+    parser.add_argument("--finish-update", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.apply_update:
+        executable, pid, digest = args.apply_update
+        try:
+            apply_update(executable, int(pid), digest)
+        except (OSError, ValueError) as error:
+            language = display_language(read_preferences(SETTINGS).get("language"))
+            messagebox.showerror(TITLE, message(language, "Could not update the bridge.") + "\n\n" + message(language, str(error)))
+            sys.exit(1)
+        return
     launcher = None
 
     def create_window():
@@ -1504,8 +1628,12 @@ def main():
             launcher = TerminalLauncher()
         except OSError as error:
             launch_error = str(error)
-        return ReaderWindow(args.background, open_windows_reader(), terminal=args.terminal, origin=args.origin,
-                            launcher=launcher, launcher_error=launch_error)
+        window = ReaderWindow(args.background, open_windows_reader(), terminal=args.terminal, origin=args.origin,
+                              launcher=launcher, launcher_error=launch_error, finishing_update=bool(args.finish_update))
+        if args.finish_update:
+            directory = mark_update_ready(args.finish_update)
+            Thread(target=clean_finished_update, args=(directory,), daemon=True).start()
+        return window
 
     try:
         run_desktop(args.background, create_window)

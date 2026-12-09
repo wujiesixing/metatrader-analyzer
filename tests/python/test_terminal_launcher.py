@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, Mock, call, patch
 
 from bridge.branding import REPOSITORY_URL, WEBSITE_URL
 from bridge.bridge_release import DOWNLOAD_BASE, package_names
-from bridge.local.terminal_launcher import launch_missing_terminals, serve_launch_requests
+from bridge.local.terminal_launcher import INSTALL_UPDATE, launch_missing_terminals, serve_launch_requests
 
 
 class TerminalLauncherTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class TerminalLauncherTests(unittest.TestCase):
         path.touch()
         return path.resolve()
 
-    def test_worker_opens_only_project_pages_and_versioned_downloads(self):
+    def test_worker_opens_only_project_pages(self):
         package = package_names("1.2.3")["windows"]
         download = DOWNLOAD_BASE + package
         requests = [REPOSITORY_URL, WEBSITE_URL, download, *(
@@ -33,8 +33,21 @@ class TerminalLauncherTests(unittest.TestCase):
         channel.recv.side_effect = [*requests, EOFError()]
         with patch("bridge.local.terminal_launcher.webbrowser.open_new_tab", return_value=True) as open_tab:
             serve_launch_requests(channel)
-        self.assertEqual(open_tab.call_args_list, [call(url) for url in requests[:3]])
-        self.assertEqual(channel.send.call_args_list, [call(True)] * 3 + [call(False)] * 4)
+        self.assertEqual(open_tab.call_args_list, [call(url) for url in requests[:2]])
+        self.assertEqual(channel.send.call_args_list, [call(True)] * 2 + [call(False)] * 5)
+
+    @patch("bridge.local.terminal_launcher.launch_installer")
+    def test_the_unguarded_launcher_starts_the_installer_and_reports_handoff_errors(self, launch):
+        channel = MagicMock()
+        candidate, release, pid = self.root / "download.exe", Mock(), 107
+        request = INSTALL_UPDATE, str(candidate), release, pid
+        channel.recv.side_effect = [request, request, EOFError()]
+        launch.side_effect = [None, OSError("The installer did not start.")]
+
+        serve_launch_requests(channel)
+
+        self.assertEqual(launch.call_args_list, [call(candidate, release, pid)] * 2)
+        self.assertEqual(channel.send.call_args_list, [call(""), call("The installer did not start.")])
 
     def saved_mt4_chart(self, folder):
         profile = folder / "profiles" / "Broker"

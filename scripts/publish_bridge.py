@@ -4,6 +4,7 @@ import argparse
 import json
 import subprocess
 import sys
+from hashlib import file_digest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -17,12 +18,18 @@ def release_assets(directory, tag):
         raise ValueError(f"The release tag must be v{VERSION}. Received {tag!r}.")
     packages = package_names(VERSION)
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    if manifest != {"version": VERSION, "profile": "production", **packages}:
+    expected = {"version": VERSION, "profile": "production", **packages}
+    if (not isinstance(manifest, dict) or manifest.keys() != expected.keys() | {"windowsSha256"}
+            or any(manifest[key] != value for key, value in expected.items())):
         raise ValueError(f"The {BRIDGE_NAME} download manifest must match the production release.")
     files = [directory / name for name in packages.values()]
     missing = [file.name for file in files if not file.is_file() or not file.stat().st_size]
     if missing:
         raise ValueError("The release is missing downloads. " + ", ".join(missing))
+    with (directory / packages["windows"]).open("rb") as windows_package:
+        windows_sha256 = file_digest(windows_package, "sha256").hexdigest()
+    if manifest["windowsSha256"] != windows_sha256:
+        raise ValueError("The Windows bridge package does not match the SHA-256 in the download manifest.")
     return files
 
 

@@ -3,11 +3,12 @@ import json
 import subprocess
 import tempfile
 import unittest
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import URLError
 
-from bridge.bridge_release import VERSION, check_for_update, package_names, remove_previous_packages
+from bridge.bridge_release import BridgeUpdate, VERSION, check_for_update, package_names, remove_previous_packages
 from scripts.publish_bridge import publish_release, release_assets
 
 
@@ -17,38 +18,40 @@ NEWER_VERSION = f"{major}.{minor + 10}.0"
 
 
 class BridgeReleaseTests(unittest.TestCase):
+    manifest = {"version": NEWER_VERSION, "profile": "production", **package_names(NEWER_VERSION),
+                "windowsSha256": sha256(b"executable").hexdigest()}
+
     def response(self, manifest, url=DOWNLOAD_BASE + "manifest.json"):
         stream = io.BytesIO(json.dumps(manifest).encode("utf-8"))
         stream.geturl = lambda: url
         return stream
 
     @patch("bridge.bridge_release.urlopen")
-    def test_newer_version_uses_validated_package_for_each_desktop(self, open_url):
-        manifest = {"version": NEWER_VERSION, **package_names(NEWER_VERSION)}
-        for host, platform in ((None, "windows"), ("Darwin", "mac"), ("Linux", "linux")):
-            with self.subTest(host=host):
-                open_url.return_value = self.response(manifest)
-                self.assertEqual(check_for_update(DOWNLOAD_BASE, host), (NEWER_VERSION, DOWNLOAD_BASE + manifest[platform]))
-                request = open_url.call_args.args[0]
-                self.assertEqual(request.full_url, DOWNLOAD_BASE + "manifest.json")
-                self.assertEqual(request.get_method(), "GET")
-                self.assertIsNone(request.data)
+    def test_newer_production_release_offers_the_verified_portable_executable(self, open_url):
+        open_url.return_value = self.response(self.manifest)
+        self.assertEqual(check_for_update(DOWNLOAD_BASE), BridgeUpdate(
+            NEWER_VERSION, DOWNLOAD_BASE + self.manifest["windows"], self.manifest["windowsSha256"],
+        ))
+        request = open_url.call_args.args[0]
+        self.assertEqual(request.full_url, DOWNLOAD_BASE + "manifest.json")
+        self.assertEqual(request.get_method(), "GET")
+        self.assertIsNone(request.data)
 
     @patch("bridge.bridge_release.urlopen")
     def test_current_or_older_versions_do_not_offer_a_download(self, open_url):
         for version in (VERSION, "0.9.9"):
-            open_url.return_value = self.response({"version": version, **package_names(version)})
-            self.assertIsNone(check_for_update(DOWNLOAD_BASE, None))
+            open_url.return_value = self.response({**self.manifest, "version": version, **package_names(version)})
+            self.assertIsNone(check_for_update(DOWNLOAD_BASE))
 
     @patch("bridge.bridge_release.urlopen")
     def test_corrupt_or_redirected_manifests_and_offline_checks_are_ignored(self, open_url):
-        manifest = {"version": NEWER_VERSION, **package_names(NEWER_VERSION)}
-        open_url.return_value = self.response({**manifest, "windows": "my-backup.exe"})
-        self.assertIsNone(check_for_update(DOWNLOAD_BASE, None))
-        open_url.return_value = self.response(manifest, "https://other.example/manifest.json")
-        self.assertIsNone(check_for_update(DOWNLOAD_BASE, None))
+        for fields in ({"windows": "my-backup.exe"}, {"windowsSha256": None}, {"profile": "development"}):
+            open_url.return_value = self.response({**self.manifest, **fields})
+            self.assertIsNone(check_for_update(DOWNLOAD_BASE))
+        open_url.return_value = self.response(self.manifest, "https://other.example/manifest.json")
+        self.assertIsNone(check_for_update(DOWNLOAD_BASE))
         open_url.side_effect = URLError("offline")
-        self.assertIsNone(check_for_update(DOWNLOAD_BASE, None))
+        self.assertIsNone(check_for_update(DOWNLOAD_BASE))
 
     def test_build_cleanup_keeps_current_packages_and_unrelated_files(self):
         keep = {*package_names(VERSION).values(), "my-backup.exe", "manifest.json"}
@@ -76,7 +79,9 @@ class PublishBridgeTests(unittest.TestCase):
         packages = package_names(VERSION)
         self.files = [self.directory / name for name in packages.values()]
         self.manifest = self.directory / "manifest.json"
-        self.manifest.write_text(json.dumps({"version": VERSION, "profile": "production", **packages}), encoding="utf-8")
+        self.manifest.write_text(json.dumps({
+            "version": VERSION, "profile": "production", **packages, "windowsSha256": sha256(b"package").hexdigest(),
+        }), encoding="utf-8")
         for file in self.files:
             file.write_bytes(b"package")
 
@@ -92,6 +97,11 @@ class PublishBridgeTests(unittest.TestCase):
         manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
         self.manifest.write_text(json.dumps({**manifest, "profile": "development"}), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "production release"):
+            release_assets(self.directory, self.tag)
+
+    def test_release_rejects_a_windows_package_that_no_longer_matches_the_manifest(self):
+        (self.directory / package_names(VERSION)["windows"]).write_bytes(b"changed package")
+        with self.assertRaisesRegex(ValueError, "does not match the SHA-256"):
             release_assets(self.directory, self.tag)
 
     @patch("scripts.publish_bridge.subprocess.run")

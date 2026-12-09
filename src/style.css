@@ -1572,6 +1572,24 @@ tr:hover td {
   flex-shrink: 0;
   color: #35c99c;
 }
+.page-reload-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.page-reload-notice > div {
+  flex: 1 1 14rem;
+}
+.page-reload-notice p {
+  margin: 0;
+}
+.page-reload-notice p + p {
+  margin-top: 4px;
+}
+.modal > .page-reload-notice {
+  margin: 12px 0 0;
+}
 .modal-overlay {
   position: fixed;
   inset: 0;

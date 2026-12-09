@@ -9,6 +9,7 @@ import {
 } from '../../lib/metatrader/bridgeClient.ts'
 import { isRecord } from '../../lib/workspaceValidation.ts'
 import AppSelect from '../AppSelect.vue'
+import PageReloadNotice from '../layout/PageReloadNotice.vue'
 import mt4Reader from '../../../bridge/mt4/MetaTraderAnalyzerReader.ex4?url'
 
 const { terminalOpen, activeBridgeSource, terminalError, busy, accountsReady, bridgeConnections, loadBridgeAccounts } = useTradeWorkspace()
@@ -171,6 +172,7 @@ function forget() {
           </button>
         </div>
       </form>
+      <PageReloadNotice class="error" />
       <p v-if="terminalError" class="error" role="alert">{{ terminalError }}</p>
       <ul v-if="terminalWarnings.length" class="error terminal-warnings" role="alert">
         <li v-for="terminal in terminalWarnings" :key="terminal.id">

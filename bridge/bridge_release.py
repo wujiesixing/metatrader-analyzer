@@ -2,14 +2,16 @@
 
 import json
 import re
+from dataclasses import dataclass
 from http.client import HTTPException
 from urllib.request import Request, urlopen
 
 from bridge.branding import BRIDGE_FILE_STEM, WEBSITE_URL
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 DOWNLOAD_BASE = WEBSITE_URL + "bridge-downloads/"
 MANIFEST_LIMIT = 16_384
+SHA256 = re.compile(r"[0-9a-f]{64}")
 PACKAGE_SUFFIXES = {
     "windows": ("Windows-x64", "exe"),
     "mac": ("macOS-Wine", "zip"),
@@ -42,7 +44,14 @@ def remove_previous_packages(directory):
             path.unlink(missing_ok=True)
 
 
-def check_for_update(download_base, host):
+@dataclass(frozen=True)
+class BridgeUpdate:
+    version: str
+    url: str
+    sha256: str
+
+
+def check_for_update(download_base):
     manifest_url = download_base + "manifest.json"
     request = Request(manifest_url, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
     try:
@@ -63,8 +72,10 @@ def check_for_update(download_base, host):
     if published is None or published <= version_parts(VERSION):
         return None
 
-    platform = {"Darwin": "mac", "Linux": "linux"}.get(host, "windows")
-    filename = package_names(version)[platform]
-    if manifest.get(platform) == filename:
-        return version, download_base + filename
+    filename = package_names(version)["windows"]
+    digest = manifest.get("windowsSha256")
+    if manifest.get("profile") == "production" and manifest.get("windows") == filename and (
+        isinstance(digest, str) and SHA256.fullmatch(digest)
+    ):
+        return BridgeUpdate(version, download_base + filename, digest)
     return None

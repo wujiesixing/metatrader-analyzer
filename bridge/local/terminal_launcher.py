@@ -3,13 +3,15 @@
 import ctypes
 from ctypes import wintypes
 from multiprocessing import get_context
+import os
+from pathlib import Path
 import subprocess
 import sys
 from threading import Lock
 import webbrowser
 
 from bridge.branding import REPOSITORY_URL, WEBSITE_URL
-from bridge.bridge_release import DOWNLOAD_BASE, VERSIONED_PACKAGE
+from bridge.local.bridge_update import launch_installer
 from bridge.mt4.reader_setup import install_mt4_reader_for_terminal, mt4_reader_payload
 from bridge.remote.terminal_reader import terminal_path, terminal_platform
 from bridge.remote.windows_terminals import terminal_processes
@@ -18,6 +20,7 @@ from bridge.local.windows_firewall import configure_windows_firewall
 
 CONFIGURE_FIREWALL = "configure-firewall"
 PREPARE_TERMINALS = "prepare-terminals"
+INSTALL_UPDATE = "install-update"
 
 
 def launch_missing_terminals(paths, launches, *, start_missing=True):
@@ -70,6 +73,14 @@ def serve_launch_requests(channel):
         while True:
             try:
                 request = channel.recv()
+                if isinstance(request, tuple) and len(request) == 4 and request[0] == INSTALL_UPDATE:
+                    try:
+                        launch_installer(Path(request[1]), request[2], request[3])
+                    except (OSError, ValueError) as error:
+                        channel.send(str(error))
+                    else:
+                        channel.send("")
+                    continue
                 if isinstance(request, tuple) and len(request) == 3 and request[0] == CONFIGURE_FIREWALL:
                     try:
                         configure_windows_firewall(request[1], request[2])
@@ -79,12 +90,9 @@ def serve_launch_requests(channel):
                         channel.send("")
                     continue
                 if isinstance(request, str):
-                    # Open only project pages and versioned downloads on the project site.
+                    # Open only the bridge's two project links.
                     opened = False
-                    if request in (REPOSITORY_URL, WEBSITE_URL) or (
-                        request.startswith(DOWNLOAD_BASE)
-                        and VERSIONED_PACKAGE.fullmatch(request.removeprefix(DOWNLOAD_BASE))
-                    ):
+                    if request in (REPOSITORY_URL, WEBSITE_URL):
                         try:
                             opened = webbrowser.open_new_tab(request)
                         except (OSError, webbrowser.Error):
@@ -129,6 +137,10 @@ class TerminalLauncher:
 
     def open_project_link(self, url):
         return self._request(url)
+
+    def install_update(self, path, release):
+        if error := self._request((INSTALL_UPDATE, str(path), release, os.getpid())):
+            raise OSError(error)
 
     def close(self):
         self.channel.close()
