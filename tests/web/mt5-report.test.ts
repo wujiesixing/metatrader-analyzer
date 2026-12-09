@@ -492,6 +492,44 @@ test('桥接成交按持仓合并部分成交，并从当前余额反推账本',
   assert.deepEqual(result.report.balanceCurve?.map((p) => p.cashFlow), [1000, 0, 0, 0, 0, 0, 0, -200])
   assert.equal(result.report.balanceCurve?.at(-2)?.balance, 1046.94)
 })
+test('根据成交重建持仓时，单笔及相同价格成交保留原始报价精度', () => {
+  const header = ['Ticket', 'Position ID', 'Time', 'Symbol', 'Type', 'Entry', 'Volume', 'Price', 'Profit']
+  for (const price of [3747.83, 174.29, 25841.8, 1.2345678901234567, 0.00000000123, 0]) {
+    const { trades } = parseRows([
+      header,
+      ['1', '42', '2026.01.02 10:00:00', 'TEST', 'buy', 'in', 0.05, price, 0],
+      ['2', '42', '2026.01.02 10:01:00', 'TEST', 'buy', 'in', 0.03, price, 0],
+      ['3', '42', '2026.01.02 10:02:00', 'TEST', 'sell', 'out', 0.08, price, 0],
+    ], { balance: 1000 })
+    assert.deepEqual(trades.map(({ openPrice, closePrice, volume }) => [openPrice, closePrice, volume]),
+      [[price, price, 0.08]])
+  }
+})
+
+test('合并平仓均价时，只按已知价格对应的实际成交量加权', () => {
+  const rows = [
+    ['Ticket', 'Position ID', 'Time', 'Symbol', 'Type', 'Entry', 'Volume', 'Price', 'Profit'],
+    ['1', '42', '2026.01.02 10:00:00', 'XAUUSD', 'buy', 'in', 0.6, 100, 0],
+    ['2', '42', '2026.01.02 10:01:00', 'XAUUSD', 'buy', 'in', 0.4, 110, 0],
+    ['3', '42', '2026.01.02 10:02:00', 'XAUUSD', 'sell', 'out', 0.2, 120, 10],
+    ['4', '42', '2026.01.02 10:03:00', 'XAUUSD', 'sell', 'out', 0.4, '', 20],
+  ]
+  const cases = [
+    { exitVolume: 0.4, closed: 1, remaining: [], openPrice: 104, closePrice: 76 / 0.6 },
+    { exitVolume: 0.1, closed: 0.7, remaining: [0.3], openPrice: 71 / 0.7, closePrice: 37 / 0.3 },
+  ]
+  for (const { exitVolume, closed, remaining, openPrice, closePrice } of cases) {
+    const result = parseRows([...rows, ['5', '42', '2026.01.02 10:04:00', 'XAUUSD', 'sell', 'out', exitVolume, 130, 30]])
+    assert.equal(result.trades.length, 1)
+    const [trade] = result.trades
+    assert.equal(trade.volume, closed)
+    assert.equal(trade.net, 60)
+    assert.ok(Math.abs(trade.openPrice! - openPrice) < 1e-12)
+    assert.ok(Math.abs(trade.closePrice! - closePrice) < 1e-12)
+    assert.deepEqual(result.report.openPositions.map(({ volume }) => volume), remaining)
+  }
+})
+
 test('混合策略的净额持仓保留完整盈亏，归类为未分配', () => {
   const result = parseRows([
     ['Orders'],

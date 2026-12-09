@@ -43,7 +43,9 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
               time: '2026-10-01T00:00:00',
               symbol: 'EURUSD',
               direction: 'buy',
-              volume: 0.1,
+              volume: 0.30000000000000004,
+              openPrice: 3747.8299999999995,
+              closePrice: 3753.21,
               profit: 10,
               commission: 0,
               swap: 0,
@@ -53,6 +55,11 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
               comment: '示例策略',
             },
           ]
+          if (id === 'trades') {
+            w.trades.value = [...w.trades.value, {
+              ...w.trades.value[0], id: '2', openPrice: null, closePrice: 1.23456789, volume: 0,
+            }]
+          }
           if (id === 'dashboard')
             w.report.value = {
               closedProfit: 50,
@@ -105,6 +112,13 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
         const reset = html.match(/<button\b[^>]*aria-label="重置相关性设置"[^>]*>/)?.[0]
         assert.ok(reset)
         assert.doesNotMatch(reset, /\bdisabled\b/)
+      }
+      if (id === 'trades') {
+        assert.match(html, /<td>3747\.83 \/ 3753\.21<\/td>/)
+        assert.match(html, /<td>— \/ 1\.23456789<\/td>/)
+        assert.match(html, /<td class="numeric">0\.3<\/td>/)
+        assert.match(html, /<td class="numeric">—<\/td>/)
+        assert.doesNotMatch(html, /3747\.8299999999995|0\.30000000000000004/)
       }
     }
     for (const name of [

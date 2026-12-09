@@ -108,3 +108,30 @@ test('回测交易导出为醒目的工作表，且重新导入时保留 MT4 或
     assert.equal(unmarked.trades[0].net, 17.5)
   }
 })
+
+test('Excel 导出清除浮点尾数并保留数值单元格和高精度报价', (t) => {
+  const { trades: [trade] } = parseRows([
+    ['Open Time', 'Close Time', 'Order', 'Symbol', 'Type', 'Profit'],
+    ['2026.01.02 10:00:00', '2026.01.02 10:01:00', '123456789012345678', 'XAUUSD', 'buy', 20],
+  ])
+  let exported: Uint8Array | undefined
+  XLSX.set_fs({ writeFileSync: (_: string, bytes: Uint8Array) => { exported = bytes } })
+  t.after(() => XLSX.set_fs(undefined))
+
+  exportExcel([
+    { ...trade, volume: 0.30000000000000004, profit: 20.000000000000004,
+      openPrice: 3747.8299999999995, closePrice: 25841.800000000003 },
+    { ...trade, openPrice: 1.2345678901234567, closePrice: null },
+  ], 'prices.xlsx')
+  assert.ok(exported)
+  const workbook = XLSX.read(exported)
+  const sheet = workbook.Sheets[workbook.SheetNames[0]]
+  for (const [cell, expected] of [
+    ['F2', 0.3], ['G2', 20], ['M2', 3747.83], ['N2', 25841.8], ['M3', 1.2345678901234567],
+  ] as const) {
+    assert.equal(sheet[cell].v, expected)
+    assert.equal(sheet[cell].t, 'n')
+  }
+  assert.equal(sheet.C2.v, trade.id)
+  assert.equal(sheet.N3.v, '')
+})

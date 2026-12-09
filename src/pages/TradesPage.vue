@@ -3,6 +3,7 @@ import { translate } from "../i18n.ts"
 
 import { Download, Search } from 'lucide-vue-next'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
+import { formatTradeNumber } from '../lib/reports/tradeNumbers.ts'
 const { search, currentPage, money, signed, tableTrades, pageCount, rows, exportTrades } =
   useTradeWorkspace()
 import TradeFilters from '../components/analysis/TradeFilters.vue'
@@ -47,7 +48,7 @@ import TradeFilters from '../components/analysis/TradeFilters.vue'
             <td>{{ t.time.replace('T', ' ') }}</td>
             <td class="subtle">{{ t.id }}</td>
             <td>{{ t.openTime?.replace('T', ' ') || '—' }}</td>
-            <td>{{ t.openPrice ?? '—' }} / {{ t.closePrice ?? '—' }}</td>
+            <td>{{ formatTradeNumber(t.openPrice) }} / {{ formatTradeNumber(t.closePrice) }}</td>
             <td>
               <b>{{ t.symbol }}</b>
             </td>
@@ -56,7 +57,7 @@ import TradeFilters from '../components/analysis/TradeFilters.vue'
                 t.direction === 'buy' ? translate('多单') : translate('空单')
               }}</span>
             </td>
-            <td class="numeric">{{ t.volume || '—' }}</td>
+            <td class="numeric">{{ formatTradeNumber(t.volume || undefined) }}</td>
             <td>{{ t.strategy === '未分配' ? translate(t.strategy) : t.strategy }}</td>
             <td class="numeric">{{ money(t.commission) }}</td>
             <td class="numeric">{{ money(t.swap) }}</td>

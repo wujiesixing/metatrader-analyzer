@@ -11,6 +11,7 @@ import { mt4TesterRows } from './mt4TesterReport.ts'
 import { language, translate } from '../../i18n.ts'
 import { balanceChange, buildBalanceLedger, compareDeals, isExternalCashFlow, roundLedgerAmount } from './balanceLedger.ts'
 import { confirmedOpeningTime } from '../analytics/openingOverlap.ts'
+import { cleanTradeNumber } from './tradeNumbers.ts'
 
 const openingTimeHeaders = ['开仓时间', '开价时间', 'open time', 'opening time']
 const aliases = {
@@ -300,8 +301,27 @@ interface OpenLot {
   fee: number
   closeTime: string
   closeTimeMsc?: number
-  closeValue: number
-  pricedVolume: number
+  closeAverage: WeightedPrice
+}
+interface WeightedPrice {
+  reference: number | null
+  offset: number
+  volume: number
+}
+function emptyWeightedPrice(): WeightedPrice {
+  return { reference: null, offset: 0, volume: 0 }
+}
+function addWeightedPrice(average: WeightedPrice, price: number | null | undefined, volume: number) {
+  if (price === null || price === undefined || volume <= 0) return
+  average.reference ??= price
+  // Use differences from the first price so identical fills keep their exact quote.
+  average.offset += (price - average.reference) * volume
+  average.volume += volume
+}
+function averagePrice(average: WeightedPrice) {
+  if (average.reference === null || average.volume <= 0) return null
+  if (average.offset === 0) return average.reference
+  return cleanTradeNumber(average.reference + average.offset / average.volume)
 }
 function entryKind(entry: string) {
   if (ENTRY_IN.has(entry)) return 'in' as const
@@ -368,8 +388,7 @@ function pairDealPositions(deals: LedgerRecord[], ordersById: ReadonlyMap<string
       swap: 0,
       fee: 0,
       closeTime: deal.time,
-      closeValue: 0,
-      pricedVolume: 0,
+      closeAverage: emptyWeightedPrice(),
     })
   }
   const opposite = (deal: LedgerRecord) => deal.direction === 'buy' ? 'sell' : 'buy'
@@ -403,10 +422,7 @@ function pairDealPositions(deals: LedgerRecord[], ordersById: ReadonlyMap<string
       lot.remaining -= used
       lot.closeTime = exit.time
       lot.closeTimeMsc = exit.timeMsc
-      if (exit.openPrice !== null && exit.openPrice !== undefined) {
-        lot.closeValue += exit.openPrice * used
-        lot.pricedVolume += used
-      }
+      addWeightedPrice(lot.closeAverage, exit.openPrice, used)
       left -= used
       if (lot.remaining <= VOLUME_EPS) {
         lot.remaining = 0
@@ -468,7 +484,7 @@ function pairDealPositions(deals: LedgerRecord[], ordersById: ReadonlyMap<string
         )
       }
     }
-  const completedPositions = new Map<LedgerRecord, LedgerRecord[]>()
+  const completedPositions = new Map<LedgerRecord, { record: LedgerRecord; closePriceVolume: number }[]>()
   for (const lot of finished) {
     if (lot.closedVolume <= VOLUME_EPS) continue
     const fully = lot.remaining <= VOLUME_EPS
@@ -478,7 +494,7 @@ function pairDealPositions(deals: LedgerRecord[], ordersById: ReadonlyMap<string
       ...lot.deal,
       time: lot.closeTime,
       timeMsc: lot.closeTimeMsc,
-      closePrice: lot.pricedVolume > 0 ? lot.closeValue / lot.pricedVolume : null,
+      closePrice: averagePrice(lot.closeAverage),
       entry: 'out',
       balance: null,
     }, fully ? lot.deal.volume : lot.closedVolume,
@@ -491,30 +507,26 @@ function pairDealPositions(deals: LedgerRecord[], ordersById: ReadonlyMap<string
       continue
     }
     const lots = completedPositions.get(lot.positionStart) ?? []
-    lots.push(record)
+    lots.push({ record, closePriceVolume: lot.closeAverage.volume })
     completedPositions.set(lot.positionStart, lots)
   }
-  for (const lots of completedPositions.values()) {
+  for (const fills of completedPositions.values()) {
+    const lots = fills.map(({ record }) => record)
     const first = lots.reduce((earliest, lot) => lot.openTime < earliest.openTime ? lot : earliest)
     const last = lots.reduce((latest, lot) => compareDeals(lot, latest) > 0 ? lot : latest)
     const comment = lots.every((lot) => lot.comment === first.comment) ? first.comment : ''
     const magic = lots.every((lot) => lot.magic === first.magic) ? first.magic : ''
     const total = (key: 'volume' | 'profit' | 'commission' | 'swap' | 'fee') =>
       lots.reduce((sum, lot) => sum + (lot[key] ?? 0), 0)
-    const weightedPrice = (key: 'openPrice' | 'closePrice') => {
-      let amount = 0
-      let volume = 0
-      for (const lot of lots) {
-        const price = lot[key]
-        if (price === undefined || price === null) continue
-        amount += price * lot.volume
-        volume += lot.volume
-      }
-      return volume > VOLUME_EPS ? amount / volume : null
+    const openAverage = emptyWeightedPrice()
+    const closeAverage = emptyWeightedPrice()
+    for (const { record, closePriceVolume } of fills) {
+      addWeightedPrice(openAverage, record.openPrice, record.volume)
+      addWeightedPrice(closeAverage, record.closePrice, closePriceVolume)
     }
     const merged = scaledDeal({
       ...first, time: last.time, timeMsc: last.timeMsc, comment, magic,
-      openPrice: weightedPrice('openPrice'), closePrice: weightedPrice('closePrice'),
+      openPrice: averagePrice(openAverage), closePrice: averagePrice(closeAverage),
     }, total('volume'), total('profit'), total('commission'), total('swap'), total('fee'))
     resolvedMetadata.add(merged)
     closed.push(merged)
@@ -947,11 +959,13 @@ export function exportExcel(
   const headers = language.value === 'zh'
     ? ['开仓时间', '平仓时间', '订单', '品种', '类型', '手数', '利润', '手续费', '库存费', '费用', 'Magic', '备注', '开仓价', '平仓价', '策略']
     : ['Open Time', 'Close Time', 'Order', 'Symbol', 'Type', 'Volume', 'Profit', 'Commission', 'Swap', 'Fee', 'Magic', 'Comment', 'Price', 'Close Price', 'Strategy']
+  const numericCell = (value: number | null | undefined) => value == null ? '' : cleanTradeNumber(value)
   const rows = trades.map((t) => [
     confirmedOpeningTime(t)?.replace('T', ' ') ?? '',
     t.time.replace('T', ' '),
-    t.id, t.symbol, t.direction, t.volume || '', t.profit, t.commission, t.swap, t.fee || 0,
-    t.magic, t.comment, t.openPrice ?? '', t.closePrice ?? '', t.strategy,
+    t.id, t.symbol, t.direction, numericCell(t.volume || undefined),
+    numericCell(t.profit), numericCell(t.commission), numericCell(t.swap), numericCell(t.fee || 0),
+    t.magic, t.comment, numericCell(t.openPrice), numericCell(t.closePrice), t.strategy,
   ])
   XLSX.utils.book_append_sheet(
     wb,

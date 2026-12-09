@@ -66,11 +66,16 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
         pending = asyncio.create_task(self.request(f"{BRIDGE_ROUTE}/{source.id}/snapshot"))
         try:
             async with asyncio.timeout(2):
-                while not (self.directory / "request.txt").is_file():
+                request_file = self.directory / "request.txt"
+                while True:
+                    try:
+                        return pending, request_file.read_text(encoding="ascii")
+                    except (FileNotFoundError, PermissionError):
+                        # Windows can briefly lock the request during atomic publication.
+                        pass
                     if pending.done():
                         self.fail(f"Snapshot ended before publishing a request: {pending.result()}")
                     await asyncio.sleep(0.01)
-            return pending, (self.directory / "request.txt").read_text(encoding="ascii")
         except BaseException:
             pending.cancel()
             raise
