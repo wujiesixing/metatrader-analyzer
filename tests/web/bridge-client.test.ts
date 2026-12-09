@@ -23,4 +23,18 @@ test('终端列表按桥接界面的自然顺序排列，名称相同时保持�
   assert.deepEqual(result.sources.map(({ id }) => id), [
     'mt4-1', 'mt4-10', 'mt5', 'mt5-1', 'mt5-2-a', 'mt5-2-b', 'mt5-10',
   ])
+  assert.deepEqual(result.pending, [])
+})
+
+test('未绑定终端可以独立报告异常，并且与已绑定终端的标识不重复', async (t) => {
+  const pending = { id: 'mt5-1', label: 'MT5-1', platform: 'mt5', status: 'mt5_ipc_unavailable', checkedAt: 10 }
+  const sources: Array<typeof pending & { login: string; server: string }> = []
+  const response = { bridgeId: '03fd3881-7622-4f84-878c-6a5ebfad3510', protocol: 'metatrader-analyzer-bridge', version: 1,
+    sources, pending: [pending] }
+  t.mock.method(globalThis, 'fetch', async () => Response.json(response))
+  const address = 'https://bridge.example:8765'
+  const code = 'a'.repeat(43)
+  assert.deepEqual((await listBridgeTerminals(address, code)).pending, [pending])
+  sources.push({ ...pending, status: 'ready', login: '123', server: 'Broker' })
+  await assert.rejects(listBridgeTerminals(address, code), /终端列表格式不正确/)
 })

@@ -36,7 +36,7 @@ from bridge.local.desktop_email import show_email_settings
 from bridge.local.desktop_language import LANGUAGES, display_language, message
 from bridge.local.desktop_settings import AUTOMATIC, CERTIFICATE_MODES, NONE, PEM, endpoint
 from bridge.local.email_alerts import (
-    ACCOUNT_ALERT_STATUSES, AccountAlerts, read_email_settings, send_alert_email, smtp_settings,
+    ALERT_CATEGORIES, TerminalAlerts, read_email_settings, send_alert_email, smtp_settings,
 )
 from bridge.local.startup import configure_startup
 from bridge.local.terminal_launcher import TerminalLauncher
@@ -62,10 +62,12 @@ ACCOUNT_CHECK_INTERVAL = 10
 TERMINAL_STATUS = {
     "ready": "Connected", "offline": "Offline", "disconnected": "Disconnected",
     "not_signed_in": "Not signed in", "terminal_unavailable": "Read unavailable",
+    "mt5_ipc_unavailable": "MT5 connection failed",
     "mt4_indicator_required": "MT4 reader inactive", "terminal_mismatch": "Terminal mismatch",
     "account_mismatch": "Account changed", "connection_unknown": "Connection unknown",
     "checking": "Checking…",
 }
+MT5_IPC_HINT = "In MT5, check Python integration under Tools > Options > Community."
 
 
 def build_profile():
@@ -128,7 +130,7 @@ class ReaderWindow(tk.Tk):
         self.email_config = None
         self.email_window = None
         self.sending_email = False
-        self.email_alerts = AccountAlerts()
+        self.email_alerts = TerminalAlerts()
         self.running = {}
         self.installed = set()
         self.status_message = ("", "", {})
@@ -399,7 +401,7 @@ class ReaderWindow(tk.Tk):
         if not self.save_changes({"emailAlerts": stored}):
             return False
         self.email_config = config
-        self.email_alerts = AccountAlerts()
+        self.email_alerts = TerminalAlerts()
         self.email_alerts_enabled.set(config is not None)
         return True
 
@@ -458,7 +460,7 @@ class ReaderWindow(tk.Tk):
         for path, (source, row) in latest.items():
             previous = self.terminal_health.get(path)
             if (row["status"] == "checking" and previous and previous[0] == source
-                    and previous[1]["status"] in ACCOUNT_ALERT_STATUSES):
+                    and previous[1]["status"] in ALERT_CATEGORIES):
                 continue
             self.terminal_health[path] = (source, row)
         self.terminal_health = {path: health for path, health in self.terminal_health.items() if path in latest}
@@ -471,12 +473,16 @@ class ReaderWindow(tk.Tk):
         due = tracker.due(statuses, monotonic())
         if not due or self.sending_email:
             return
-        lines = [self.t("Selected MetaTrader terminals reported these issues:"), ""]
+        lines = [self.t("Selected MetaTrader terminals reported these issues:")]
         for path in sorted(due, key=terminal_sort_key):
             _, row = latest[path]
+            status = row["status"]
             account = f"#…{row['login'][-4:]}" if len(row.get("login", "")) > 4 else ""
+            lines.append("")
             lines.append(" · ".join(filter(None, (row["label"], row["platform"].upper(), account,
-                                                 self.t(TERMINAL_STATUS[row["status"]])))))
+                                                 self.t(ALERT_CATEGORIES[status]), self.t(TERMINAL_STATUS[status])))))
+            if status == "mt5_ipc_unavailable":
+                lines.append(self.t(MT5_IPC_HINT))
 
         def complete(success):
             tracker.complete(due, success, monotonic())
@@ -727,12 +733,17 @@ class ReaderWindow(tk.Tk):
 
     def update_details(self, _event=None):
         selected = self.table.selection()
+        detail = ""
         if selected:
             path = Path(selected[0])
             source = self.sources.get(path)
             detail = str(path.parent)
             if isinstance(source, Source):
                 detail += f"\n#{source.login} · {source.server}"
+        if any(path in self.selected_terminals and row["status"] == "mt5_ipc_unavailable"
+               for path, (_, row) in self.terminal_health.items()):
+            detail = "\n".join(filter(None, (detail, self.t(MT5_IPC_HINT))))
+        if detail:
             self.terminal_detail.configure(text=detail)
             self.terminal_detail.grid()
         else:
@@ -759,19 +770,19 @@ class ReaderWindow(tk.Tk):
             item = str(path)
             status = "Offline"
             code = ""
-            if path in pending_paths:
-                status = "Checking…"
-            elif path in self.running:
+            if path in self.running:
                 status = "Awaiting account" if not self.local and path in self.remote_pending else "Running"
                 health = self.terminal_health.get(path) if path in selected else None
                 if health and health[0] == (self.sources.get(path) or LocalSource.from_path(path)):
                     code = health[1]["status"]
                     if code not in ("ready", "offline") or status == "Running":
                         status = TERMINAL_STATUS.get(code, "Checking…") if code != "offline" else "Checking…"
+                if path in pending_paths and code not in ALERT_CATEGORIES:
+                    status = "Checking…"
             platform = terminal_platform(path)
             values = (path.parent.name or str(path.parent), platform.upper() if platform else "", self.t(status))
             image = self.share_images["checked" if path in selected else "empty"]
-            tags = ("offline",) if status == "Offline" else ("issue",) if code in ACCOUNT_ALERT_STATUSES else ()
+            tags = ("offline",) if status == "Offline" else ("issue",) if code in ALERT_CATEGORIES else ()
             if self.table.exists(item):
                 self.table.item(item, image=image, values=values, tags=tags)
                 self.table.move(item, "", index)
@@ -963,6 +974,7 @@ class ReaderWindow(tk.Tk):
             if len(sources) + len(pending) > MAX_SOURCES:
                 raise ValueError("The bridge supports up to 100 shared terminals.")
             indexed = index_sources(sources.values())
+            pending_sources = index_sources([LocalSource.from_path(path) for path in pending])
         except ValueError as error:
             self.set_status(str(error))
             self.update_table()
@@ -974,6 +986,7 @@ class ReaderWindow(tk.Tk):
         if saved:
             if reader is not None:
                 reader.sources = indexed
+                reader.pending_sources = pending_sources
             if local:
                 self.local_sources = sources
             else:
@@ -1195,7 +1208,8 @@ class ReaderWindow(tk.Tk):
                                   sources=list(self.local_sources.values()))
             else:
                 app = RemoteReader(**args, address=address.address, origin=config["origin"],
-                                   sources=list(self.remote_sources.values()))
+                                   sources=self.remote_sources.values(),
+                                   pending_sources=[LocalSource.from_path(path) for path in self.remote_pending])
             setup = self.tls_setup(address, config)
             if setup is None:
                 return

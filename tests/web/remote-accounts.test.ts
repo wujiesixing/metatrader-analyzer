@@ -325,7 +325,7 @@ test('本机多终端只读，手动切换后旧账户刷新不覆盖历史', as
   }
 })
 
-test('只检查当前桥接账户，区分各类终端异常并在恢复后清除提示', async (t) => {
+test('轮询区分当前桥接账户异常，取消共享或恢复后清除提示', async (t) => {
   const scope = effectScope()
   const fetchBefore = globalThis.fetch
   t.after(() => { scope.stop(); globalThis.fetch = fetchBefore })
@@ -355,6 +355,7 @@ test('只检查当前桥接账户，区分各类终端异常并在恢复后清�
     ['disconnected', /交易服务器断开/],
     ['not_signed_in', /终端尚未登录/],
     ['terminal_unavailable', /暂时无法读取终端/],
+    ['mt5_ipc_unavailable', /工具 → 选项 → 社区.*与 Python 集成/],
   ] as const) {
     sources = [{ ...a, status, login: '', server: '' }, b]
     await workspace.checkTerminalStatus()
@@ -362,7 +363,8 @@ test('只检查当前桥接账户，区分各类终端异常并在恢复后清�
   }
   sources = [b]
   await workspace.checkTerminalStatus()
-  assert.match(workspace.activeBridgeWarning.value, /终端已从.*移除/)
+  assert.equal(workspace.activeBridgeWarning.value, '')
+  assert.deepEqual(workspace.bridgeConnections.terminalIssues(workspace.activeBridgeSource.value), [])
   sources = [{ ...a, login: '456' }, b]
   await workspace.checkTerminalStatus()
   assert.match(workspace.activeBridgeWarning.value, /账户已变化/)
@@ -380,7 +382,16 @@ test('只检查当前桥接账户，区分各类终端异常并在恢复后清�
   assert.equal(workspace.activeIdentity.value?.login, a.login)
   assert.equal(workspace.activeBridgeSource.value?.captured, 240)
   assert.equal(workspace.report.value?.balance, 100)
-  assert.deepEqual(paths.slice(before), Array(9).fill('/v1/sources'))
+  assert.deepEqual(paths.slice(before), Array(10).fill('/v1/sources'))
+
+  sources = [b]
+  snapshotFailure = 'remote_source_not_found'
+  await workspace.refreshTerminal()
+  await workspace.checkTerminalStatus()
+  assert.match(workspace.activeRefreshError.value, /终端已从.*移除/)
+  await workspace.refreshTerminal(true)
+  assert.equal(workspace.activeRefreshError.value, '')
+  sources = [a, b]
 
   snapshotFailure = 'disconnected'
   await workspace.refreshTerminal(true)
@@ -394,6 +405,62 @@ test('只检查当前桥接账户，区分各类终端异常并在恢复后清�
   assert.match(workspace.activeRefreshError.value, /未能完整返回历史/)
   assert.equal(workspace.activeBridgeSource.value?.captured, 240)
   assert.equal(workspace.report.value?.balance, 100)
+})
+
+test('远程未绑定终端和已绑定账户的异常同时保留，状态检查不读取交易历史', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const blocked = { id: 'pending', label: 'MT5 Pending', platform: 'mt5', status: 'mt5_ipc_unavailable', checkedAt: 30 }
+  let sources: typeof a[] = []
+  let pending = [blocked]
+  const paths: string[] = []
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const path = new URL(String(input)).pathname
+    paths.push(path)
+    if (path === '/v1/sources') {
+      return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources, pending })
+    }
+    assert.equal(path, '/v1/sources/a/snapshot')
+    return Response.json({ bridgeId, sourceId: a.id, platform: a.platform, captured: 240, snapshot: snapshot(a, 100) })
+  })
+
+  const workspace = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
+  workspace.terminalOpen.value = true
+  const connection = { ...remoteConnection, pairingCode: 'a'.repeat(43) }
+  assert.equal(await workspace.loadBridgeAccounts(connection), false)
+  assert.equal(workspace.terminalOpen.value, true)
+  const [profile] = workspace.bridgeConnections.profiles.value
+  assert.deepEqual(workspace.bridgeConnections.terminalIssues(profile), [blocked])
+  assert.deepEqual(workspace.accountOptions.value, [])
+  assert.deepEqual(paths, ['/v1/sources'])
+
+  pending = [{ ...blocked, status: 'ready' }]
+  assert.equal(await workspace.loadBridgeAccounts(connection), false)
+  assert.match(workspace.terminalError.value, /正在检查部分终端/)
+  assert.deepEqual(workspace.bridgeConnections.terminalIssues(profile), [])
+
+  sources = [a, { ...b, status: 'disconnected' }]
+  pending = [blocked]
+  assert.equal(await workspace.loadBridgeAccounts(connection), true)
+  assert.equal(workspace.terminalOpen.value, false)
+  const checkFrom = paths.length
+  sources = [{ ...a, status: 'account_mismatch' }, { ...b, status: 'disconnected' }]
+  await workspace.checkTerminalStatus()
+  assert.match(workspace.activeBridgeWarning.value, /登记账户不同/)
+  assert.deepEqual(workspace.bridgeConnections.terminalIssues(profile).map(({ status }) => status), [
+    'account_mismatch', 'disconnected', 'mt5_ipc_unavailable',
+  ])
+
+  sources = [a, { ...b, status: 'checking' }]
+  pending = []
+  await workspace.checkTerminalStatus()
+  assert.equal(workspace.activeBridgeWarning.value, '')
+  assert.deepEqual(workspace.bridgeConnections.terminalIssues(profile).map(({ id, status }) => [id, status]), [[b.id, 'disconnected']])
+  sources = [a, b]
+  await workspace.checkTerminalStatus()
+  assert.deepEqual(workspace.bridgeConnections.terminalIssues(profile), [])
+  assert.equal(workspace.report.value?.balance, 100)
+  assert.deepEqual(paths.slice(checkFrom), Array(3).fill('/v1/sources'))
 })
 
 test('合并并发终端状态请求，忽略已切走账户的迟到响应', async (t) => {

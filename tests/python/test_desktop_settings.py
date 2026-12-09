@@ -216,7 +216,7 @@ class DesktopLifecycleTests(unittest.TestCase):
 
     @patch("bridge.local.desktop.monotonic")
     def test_terminal_health_emails_confirmed_faults_and_masks_account_numbers(self, clock):
-        from bridge.local.email_alerts import AccountAlerts
+        from bridge.local.email_alerts import TerminalAlerts
         from bridge.remote.terminal_reader import LocalSource
 
         window = self.selection_window()
@@ -225,7 +225,7 @@ class DesktopLifecycleTests(unittest.TestCase):
         window.local = True
         window.local_sources = {terminal: source}
         window.email_config = object()
-        window.email_alerts = AccountAlerts()
+        window.email_alerts = TerminalAlerts()
         window.sending_email = False
         window.send_email = Mock()
         rows = {source.id: {"status": "disconnected", "label": source.label, "platform": "mt5", "login": "12345678"}}
@@ -237,12 +237,28 @@ class DesktopLifecycleTests(unittest.TestCase):
         window.update_terminal_health(window.local_sources, rows)
         config, _, body, complete = window.send_email.call_args.args
         self.assertIs(config, window.email_config)
+        self.assertIn("Account issue", body)
         self.assertIn("5678", body)
         self.assertNotIn("12345678", body)
         complete(True)
         clock.return_value = 60
         window.update_terminal_health(window.local_sources, rows)
         window.send_email.assert_called_once()
+
+        rows[source.id]["status"] = "mt5_ipc_unavailable"
+        window.update_terminal_health(window.local_sources, rows)
+        clock.return_value = 90
+        window.update_terminal_health(window.local_sources, rows)
+        self.assertEqual(window.send_email.call_count, 2)
+        body = window.send_email.call_args.args[2]
+        self.assertIn("Terminal issue", body)
+        self.assertIn("Tools > Options > Community", body)
+
+        window.local_sources.clear()
+        clock.return_value = 120
+        window.update_terminal_health({terminal: source}, rows)
+        self.assertEqual(window.send_email.call_count, 2)
+        self.assertEqual(window.terminal_health, {})
 
     def test_multiple_checked_mt4_readers_can_be_chosen_with_mt5_highlighted(self):
         first = Path.cwd() / "MT4 fixture 2" / "terminal.exe"
@@ -283,6 +299,7 @@ class DesktopLifecycleTests(unittest.TestCase):
         self.assertEqual(window.selected_terminals, {terminal})
         self.assertEqual(window.remote_sources, {})
         self.assertEqual(window.server.config.app.sources, {})
+        self.assertEqual(len(window.server.config.app.pending_sources), 1)
         window.save_changes.assert_called_with({"remoteSources": [], "remotePendingTerminals": [str(terminal)]})
         window.terminals.identify.assert_not_called()
 
@@ -299,6 +316,7 @@ class DesktopLifecycleTests(unittest.TestCase):
         self.assertEqual(window.remote_sources[terminal].login, "123")
         self.assertEqual(window.remote_pending, set())
         self.assertEqual(len(window.server.config.app.sources), 1)
+        self.assertEqual(window.server.config.app.pending_sources, {})
         self.assertEqual(window.save_changes.call_args.args[0]["remotePendingTerminals"], [])
 
         window.check_pending_terminals(immediate=True)

@@ -7,7 +7,7 @@ from urllib.request import Request, urlopen
 
 from bridge.branding import BRIDGE_FILE_STEM, WEBSITE_URL
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DOWNLOAD_BASE = WEBSITE_URL + "bridge-downloads/"
 MANIFEST_LIMIT = 16_384
 PACKAGE_SUFFIXES = {

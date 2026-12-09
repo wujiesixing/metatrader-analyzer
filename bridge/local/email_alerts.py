@@ -18,9 +18,15 @@ from bridge.remote.pairing_code import dpapi
 ALERT_DELAY = 30
 SMTP_RETRY_DELAY = 300
 SMTP_MODES = ("TLS", "STARTTLS")
-ACCOUNT_ALERT_STATUSES = {
-    "offline", "disconnected", "not_signed_in", "terminal_unavailable", "mt4_indicator_required",
-    "terminal_mismatch", "account_mismatch",
+ALERT_CATEGORIES = {
+    "offline": "Terminal issue",
+    "terminal_unavailable": "Terminal issue",
+    "mt5_ipc_unavailable": "Terminal issue",
+    "mt4_indicator_required": "Terminal issue",
+    "terminal_mismatch": "Terminal issue",
+    "disconnected": "Account issue",
+    "not_signed_in": "Account issue",
+    "account_mismatch": "Account issue",
 }
 
 
@@ -113,28 +119,42 @@ def send_alert_email(settings, subject, body):
             connection.close()
 
 
-class AccountAlerts:
-    """Group concurrent failures and send once per outage until a healthy check."""
+@dataclass
+class TerminalOutage:
+    category: str
+    since: float
+    sent: set[str] = field(default_factory=set)
+
+
+class TerminalAlerts:
+    """Send once per issue category until the terminal's account is healthy."""
 
     def __init__(self):
-        self.since = {}
-        self.sent = set()
+        self.outages = {}
         self.retry_after = 0
 
     def due(self, statuses, now):
-        unhealthy = {key for key, state in statuses.items() if state in ACCOUNT_ALERT_STATUSES}
-        unresolved = {key for key, state in statuses.items() if state != "ready"}
-        self.sent.intersection_update(unresolved)
-        self.since = {key: self.since[key] for key in unresolved & self.since.keys()}
-        for key in unhealthy:
-            self.since.setdefault(key, now)
-        if now < self.retry_after:
-            return {}
-        return {key: self.since[key] for key in unhealthy - self.sent if now - self.since[key] >= ALERT_DELAY}
+        self.outages = {key: outage for key, outage in self.outages.items()
+                        if key in statuses and statuses[key] != "ready"}
+        due = {}
+        for key, state in statuses.items():
+            category = ALERT_CATEGORIES.get(state)
+            if not category:
+                continue
+            outage = self.outages.get(key)
+            if outage is None:
+                outage = self.outages[key] = TerminalOutage(category, now)
+            elif outage.category != category:
+                outage.category, outage.since = category, now
+            if category not in outage.sent and now - outage.since >= ALERT_DELAY and now >= self.retry_after:
+                due[key] = outage, category
+        return due
 
     def complete(self, outages, success, now):
         if success:
-            self.sent.update(key for key, since in outages.items() if self.since.get(key) == since)
+            for key, (outage, category) in outages.items():
+                if self.outages.get(key) is outage:
+                    outage.sent.add(category)
             self.retry_after = 0
         else:
             self.retry_after = now + SMTP_RETRY_DELAY

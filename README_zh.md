@@ -11,6 +11,7 @@
 - [连接 MT4/MT5](#连接-mt4mt5)
   - [设置 MetaTrader Analyzer Bridge](#设置-metatrader-analyzer-bridge)
   - [设置 MT4 读取器](#设置-mt4-读取器)
+  - [设置 MT5 连接](#设置-mt5-连接)
   - [登录系统后自动启动终端](#登录系统后自动启动终端)
   - [在浏览器中读取账户](#在浏览器中读取账户)
   - [自动 HTTPS 证书原理](#自动-https-证书原理)
@@ -49,8 +50,8 @@
 
 ### 设置 MetaTrader Analyzer Bridge
 
-1. 在网页点「连接 MT4/MT5」，下载适用于运行终端的电脑的 MetaTrader Analyzer Bridge。Windows x64 用户在终端所在的 Windows 会话中打开 `MetaTraderAnalyzerBridge-Windows-x64-1.0.0.exe`。
-2. 在「MT4/MT5 终端」中勾选要共享的终端。点第一列表头的复选框可以全选或取消全选。未运行的终端可以先勾选。远程模式下，新勾选的终端启动并通过账户验证后才会对网页开放。找不到安装时，点「添加终端」，MT4 选 `terminal.exe`，MT5 选 `terminal64.exe`。同时运行多个终端时，每个终端使用独立的安装目录。
+1. 在网页点「连接 MT4/MT5」，下载适用于运行终端的电脑的 MetaTrader Analyzer Bridge。Windows x64 用户在终端所在的 Windows 会话中打开下载的 EXE。
+2. 在「MT4/MT5 终端」中勾选要共享的终端。点第一列表头的复选框可以全选或取消全选。未运行的终端可以先勾选。远程模式下，终端启动且桥接验证已登录的账户后，该账户才会出现在网页账户列表中。找不到安装时，点「添加终端」，MT4 选 `terminal.exe`，MT5 选 `terminal64.exe`。同时运行多个终端时，每个终端使用独立的安装目录。
 3. 填写「桥接地址（域名 / IP）」和「端口」。桥接地址指运行 MetaTrader Analyzer Bridge 的电脑，必须能从查看数据的浏览器访问。填写远程地址后会显示「HTTPS 证书」。
 
    | 浏览器所在位置 | 桥接地址 | 端口 | HTTPS 证书 |
@@ -68,8 +69,8 @@ MetaTrader Analyzer Bridge 首次使用时自动生成配对码，通过当前 W
 | 平台 | 启动 MetaTrader Analyzer Bridge |
 | --- | --- |
 | Windows x64 | 双击下载的 `.exe`，程序已包含 Python 和桥接依赖。 |
-| macOS（Wine 试用） | 解压 `MetaTraderAnalyzerBridge-macOS-Wine-1.0.0.zip` 并打开 `MetaTraderAnalyzerBridge.command`，使用终端所在的 64 位 Wine 环境。 |
-| Linux（Wine 试用） | 解压 `MetaTraderAnalyzerBridge-Linux-Wine-1.0.0.tar.gz`，运行 `MetaTraderAnalyzerBridge.desktop`，或将 `MetaTraderAnalyzerBridge.sh` 作为程序运行。使用终端所在的 64 位 Wine 前缀。 |
+| macOS（Wine 试用） | 解压下载的 ZIP 并打开 `MetaTraderAnalyzerBridge.command`，使用终端所在的 64 位 Wine 环境。 |
+| Linux（Wine 试用） | 解压下载的 `.tar.gz`，运行 `MetaTraderAnalyzerBridge.desktop`，或将 `MetaTraderAnalyzerBridge.sh` 作为程序运行。使用终端所在的 64 位 Wine 前缀。 |
 
 同时存在 MT4 和 MT5 的默认前缀时，启动器优先选 MT5。要连接单独前缀中的 MT4，或使用自定义 Wine 安装，可通过 `WINEPREFIX` 和 `METATRADER_ANALYZER_BRIDGE_WINE` 指定。 [MT4 macOS 安装说明](https://www.metatrader4.com/en/trading-platform/help/userguide/install_mac) · [MT4 Linux 安装说明](https://www.metatrader4.com/en/trading-platform/help/userguide/install_linux) · [MT5 macOS 安装说明](https://www.metatrader5.com/en/terminal/help/start_advanced/install_mac) · [MT5 Linux 安装说明](https://www.metatrader5.com/en/terminal/help/start_advanced/install_linux)
 
@@ -87,7 +88,13 @@ Windows 程序的下载记录较少时，Edge 可能显示 SmartScreen 提示。
 2. 在每套要共享的 MT4 中，首次设置时在「导航器 → 指标」刷新列表，再手动把 **MetaTraderAnalyzerReader** 挂到一张图表。自己打开的终端和桥接程序启动的终端都按这一步操作。 [MT4 自定义指标说明](https://www.metatrader4.com/en/trading-platform/help/autotrading/custom_indicators/custom_indicators_setup)
 3. 确认 MT4 登录了要读取的账户。在「账户历史」中选择「全部历史」，以读取终端可用的完整历史。读取期间保持终端和读取器图表运行。 [MQL4 历史范围说明](https://docs.mql4.com/en/trading/ordershistorytotal)
 
-MT4 读取器是只读指标，桥接请求时才通过终端的本地文件区读取交易。MT5 采用官方 Python 接口直接读取。 [MT5 Python 接口](https://www.mql5.com/en/docs/python_metatrader5)
+MT4 读取器是只读指标。它在本机定期发送心跳，让桥接判断读取器是否仍在运行、券商连接是否正常。只有桥接发起请求时才读取交易历史。
+
+### 设置 MT5 连接
+
+在每个要共享的 MT5 终端中，打开「工具 → 选项 → 社区」，勾选「与 Python 集成（Python integration）」，点「确定」。桥接使用这个接口读取当前账户和交易历史。「EA 交易」中的「禁止通过外部 Python API 自动交易」可以保持勾选，只读访问仍可使用。 [MT5 平台设置](https://www.metatrader5.com/zh/terminal/help/startworking/settings#community) · [MT5 Python 接口](https://www.mql5.com/en/docs/python_metatrader5)
+
+如果应用设置后桥接仍无法读取正在运行的 MT5，请在适合重启时重新打开该终端。登录要共享的账户，再在网页点击「获取终端账户」。
 
 ### 登录系统后自动启动终端
 
@@ -123,11 +130,11 @@ MT4 读取器是只读指标，桥接请求时才通过终端的本地文件区�
 
 使用 MT4 时，脚本找到数据目录后会自动安装内置读取器。安装后，首次设置时手动将 **MetaTraderAnalyzerReader** 挂到一张图表。需要手动安装时，可从连接弹窗下载「MT4 读取器」，放入终端的 `MQL4/Indicators` 目录。 [设置 MT4 读取器](#设置-mt4-读取器)
 
-在「连接 MT4/MT5」中下载「Python 脚本」，然后在下载目录打开 PowerShell。可使用与桥接打包环境一致的 64 位 Windows Python 3.13。脚本监听 `127.0.0.1:8765`。将路径换成自己的安装位置。用多个 `--terminal` 参数指定多个终端，可重复填写 `--origin` 指定允许的网站。首次运行时，把命令行显示的配对码填入网页。脚本之后会沿用这个配对码，可用 `--reset-pairing-code` 重置。
+在「连接 MT4/MT5」中下载「Python 脚本」，然后在下载目录打开 PowerShell。可使用与桥接打包环境一致的 64 位 Windows Python 3.13。脚本监听 `127.0.0.1:8765`。将 `VERSION` 换成下载文件名中的版本号，将终端路径换成自己的安装位置。用多个 `--terminal` 参数指定多个终端，可重复填写 `--origin` 指定允许的网站。首次运行时，把命令行显示的配对码填入网页。脚本之后会沿用这个配对码，可用 `--reset-pairing-code` 重置。
 
 ```powershell
 python -m pip install MetaTrader5==5.0.6231 uvicorn==0.55.0
-python .\MetaTraderAnalyzerBridge-Python-1.0.0.py --terminal "C:\Program Files (x86)\MetaTrader 4\terminal.exe" --terminal "C:\Program Files\MetaTrader 5\terminal64.exe"
+python .\MetaTraderAnalyzerBridge-Python-VERSION.py --terminal "C:\Program Files (x86)\MetaTrader 4\terminal.exe" --terminal "C:\Program Files\MetaTrader 5\terminal64.exe"
 ```
 
 ## 刷新已连接的账户
@@ -138,9 +145,11 @@ python .\MetaTraderAnalyzerBridge-Python-1.0.0.py --terminal "C:\Program Files (
 
 ## 终端状态与邮件提醒
 
-桌面桥接程序运行时会检查已勾选的终端。最小化到托盘后仍会继续检查。状态列会区分终端未运行、券商连接断开、未登录、终端无法读取及 MT4 读取器未就绪。远程终端当前账户与绑定账户不同时也会提示。要监控 MT4 券商连接，请通过「设置 MT4 读取器」更新读取器。若图表已经挂载旧读取器，更新后手动移除旧读取器，再挂载新版。 [MT4 连接状态](https://docs.mql4.com/check/isconnected) · [MT5 终端信息](https://www.mql5.com/en/docs/python_metatrader5/mt5terminalinfo_py)
+**桌面程序**打开时会检查已勾选的终端。程序在托盘中或桥接服务停止时也会继续检查。终端列表的状态列会显示运行、券商连接、账户登录和读取状态。远程终端当前账户与绑定账户不同时也会提示。如果正在运行的 MT5 无法读取，检查 [MT5 连接设置](#设置-mt5-连接)。如果 MT4 读取器未就绪，通过「设置 MT4 读取器」安装，再手动挂载到一张图表。图表上已有旧版时，先移除旧版。
 
-网页打开已连接的账户且有可用配对码时，约每 30 秒检查一次状态。预警会区分桥接程序无法连接和终端异常，恢复后自动消失。状态检查独立于交易历史的每分钟刷新。
+**网页**点击「获取终端账户」时，可看到已勾选但暂时无法提供账户的终端异常。查看已连接的账户时，若当前标签页可见且有可用配对码，网页约每 30 秒检查当前桥接上已勾选的终端。提示会区分桥接无法连接、终端异常和账户异常。终端恢复或取消勾选后，对应的预警会消失。状态检查独立于交易历史刷新。
+
+**邮件提醒**可按需开启。关闭网页后，只要桌面程序仍然打开，就会继续监控已勾选的终端。
 
 1. 在「启动与运行」中，勾选「自动启动选中的 MT4/MT5」左侧的「终端异常时发送邮件」，打开「邮件提醒」窗口。
 2. 填写邮箱服务商提供的 SMTP 服务器、端口和加密方式，以及发件邮箱、收件邮箱。需要认证时，填写 SMTP 用户名和邮箱授权码。
@@ -148,7 +157,7 @@ python .\MetaTraderAnalyzerBridge-Python-1.0.0.py --terminal "C:\Program Files (
 
 取消勾选「终端异常时发送邮件」可关闭提醒，已保存的设置会保留。再次勾选会打开已保存的设置，点击「保存」后重新开启提醒。
 
-授权码由当前 Windows 用户或 Wine 配置加密保存。异常持续至少 30 秒才会发送，同一次异常只发送一次，恢复后再次异常才会重新提醒。关闭网页后，桌面程序仍可发送提醒。
+授权码由当前 Windows 用户或 Wine 配置加密保存。异常持续至少 30 秒才会发送提醒。多个异常可合并在一封邮件里。同一终端恢复前，每种异常只提醒一次。恢复后出现新的异常可以重新提醒。
 
 ## 备份与恢复数据
 

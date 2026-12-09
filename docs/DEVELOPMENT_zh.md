@@ -57,21 +57,24 @@ python tests/integration/mt4_startup_smoke.py --terminal "C:\Program Files (x86)
 
 ## 发布 MetaTrader Analyzer Bridge Release
 
-给要发布的提交打上版本标签。标签与 `package.json` 和 `bridge/bridge_release.py` 中的版本号一致。以 `1.0.0` 为例，将提交推送到 `main` 后执行以下命令。
+正式发布采用 `A.B.C` 版本号。底层架构、兼容性等重大变更递增 `A`，功能迭代递增 `B`，Bug 修复递增 `C`。所递增位右边的各位归零。
 
-```sh
-git tag v1.0.0
-git push origin v1.0.0
+发布前同步更新 `package.json` 和 `bridge/bridge_release.py` 中的版本。将发布提交推送到 `main` 后，为该提交打上对应的 `vA.B.C` 标签。在 PowerShell 里从 `package.json` 读取当前版本。
+
+```powershell
+$releaseVersion = node -p "require('./package.json').version"
+git tag "v$releaseVersion"
+git push origin "v$releaseVersion"
 ```
 
 **Build and release MetaTrader Analyzer Bridge** 会测试并构建桥接程序，先将四个下载文件上传到草稿，再发布到 **Releases**。上传中断时，重跑可继续完成草稿。正式发布后，重跑会检查下载文件是否齐全。发布更新后的程序时，请使用新的版本号和标签。 [GitHub CLI 发布文档](https://cli.github.com/manual/gh_release_create)
 
 | 平台 | 发布文件 |
 | --- | --- |
-| Windows x64 | `MetaTraderAnalyzerBridge-Windows-x64-1.0.0.exe` |
-| macOS（Wine） | `MetaTraderAnalyzerBridge-macOS-Wine-1.0.0.zip` |
-| Linux（Wine） | `MetaTraderAnalyzerBridge-Linux-Wine-1.0.0.tar.gz` |
-| Windows x64（Python） | `MetaTraderAnalyzerBridge-Python-1.0.0.py` |
+| Windows x64 | `MetaTraderAnalyzerBridge-Windows-x64-A.B.C.exe` |
+| macOS（Wine） | `MetaTraderAnalyzerBridge-macOS-Wine-A.B.C.zip` |
+| Linux（Wine） | `MetaTraderAnalyzerBridge-Linux-Wine-A.B.C.tar.gz` |
+| Windows x64（Python） | `MetaTraderAnalyzerBridge-Python-A.B.C.py` |
 
 ## 项目目录
 

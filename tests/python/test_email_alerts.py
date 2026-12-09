@@ -2,7 +2,7 @@ import unittest
 from smtplib import SMTPServerDisconnected
 from unittest.mock import MagicMock, call, patch
 
-from bridge.local.email_alerts import AccountAlerts, read_email_settings, save_email_settings, send_alert_email, smtp_settings
+from bridge.local.email_alerts import TerminalAlerts, read_email_settings, save_email_settings, send_alert_email, smtp_settings
 
 
 EXAMPLE = {
@@ -11,31 +11,50 @@ EXAMPLE = {
 }
 
 
-class AccountAlertTests(unittest.TestCase):
+class TerminalAlertTests(unittest.TestCase):
     def test_sends_after_a_stable_issue_and_rearms_on_recovery(self):
-        alerts = AccountAlerts()
+        alerts = TerminalAlerts()
         self.assertEqual(alerts.due({"terminal": "disconnected"}, 10), {})
         self.assertEqual(alerts.due({"terminal": "ready"}, 30), {})
         self.assertEqual(alerts.due({"terminal": "disconnected"}, 35), {})
         self.assertEqual(alerts.due({"terminal": "checking"}, 80), {})
         due = alerts.due({"terminal": "not_signed_in"}, 85)
-        self.assertEqual(due, {"terminal": 35})
+        self.assertEqual(set(due), {"terminal"})
         alerts.complete(due, True, 85)
         self.assertEqual(alerts.due({"terminal": "checking"}, 100), {})
-        self.assertEqual(alerts.due({"terminal": "offline"}, 120), {})
+        self.assertEqual(alerts.due({"terminal": "disconnected"}, 120), {})
         self.assertEqual(alerts.due({"terminal": "ready"}, 130), {})
         self.assertEqual(alerts.due({"terminal": "disconnected"}, 135), {})
-        self.assertEqual(alerts.due({"terminal": "disconnected"}, 165), {"terminal": 135})
+        self.assertEqual(set(alerts.due({"terminal": "disconnected"}, 165)), {"terminal"})
 
     def test_groups_issues_and_waits_to_retry_smtp_failures(self):
-        alerts = AccountAlerts()
+        alerts = TerminalAlerts()
         statuses = {"one": "offline", "two": "account_mismatch", "three": "checking"}
         self.assertEqual(alerts.due(statuses, 0), {})
         due = alerts.due(statuses, 30)
-        self.assertEqual(due, {"one": 0, "two": 0})
+        self.assertEqual(set(due), {"one", "two"})
         alerts.complete(due, False, 30)
         self.assertEqual(alerts.due(statuses, 329), {})
-        self.assertEqual(alerts.due({"two": "account_mismatch"}, 330), {"two": 0})
+        self.assertEqual(set(alerts.due({"two": "account_mismatch"}, 330)), {"two"})
+
+    def test_sends_each_issue_category_once_until_the_terminal_recovers_or_is_unshared(self):
+        alerts = TerminalAlerts()
+        terminal_issue = {"terminal": "mt5_ipc_unavailable"}
+        account_issue = {"terminal": "disconnected"}
+        self.assertEqual(alerts.due(terminal_issue, 0), {})
+        terminal_email = alerts.due(terminal_issue, 30)
+        self.assertEqual(terminal_email["terminal"][1], "Terminal issue")
+        self.assertEqual(alerts.due(account_issue, 35), {})
+        alerts.complete(terminal_email, True, 36)
+        self.assertEqual(alerts.due(account_issue, 64), {})
+        account_email = alerts.due(account_issue, 65)
+        self.assertEqual(account_email["terminal"][1], "Account issue")
+        alerts.complete(account_email, True, 65)
+        self.assertEqual(alerts.due(terminal_issue, 70), {})
+        self.assertEqual(alerts.due(terminal_issue, 100), {})
+        self.assertEqual(alerts.due({}, 110), {})
+        self.assertEqual(alerts.due(terminal_issue, 120), {})
+        self.assertEqual(set(alerts.due(terminal_issue, 150)), {"terminal"})
 
     def test_saved_password_is_protected(self):
         with patch("bridge.local.email_alerts.dpapi", return_value=b"ciphertext") as dpapi:

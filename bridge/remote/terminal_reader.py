@@ -277,9 +277,13 @@ class ReadOnlyTerminals:
                 raise TerminalError("offline", "Open the selected MT5 terminal under this Windows session.")
             try:
                 timeout = HEALTH_IPC_TIMEOUT if monitoring else IPC_TIMEOUT
-                if not self.api.initialize(str(executable), timeout=timeout):
+                try:
+                    initialized = self.api.initialize(str(executable), timeout=timeout)
+                except UnicodeError:
+                    initialized = False
+                if not initialized:
                     self.check_process(executable, pid)
-                    raise TerminalError("terminal_unavailable", "Could not inspect the running MT5 terminal.")
+                    raise TerminalError("mt5_ipc_unavailable", "Could not connect to the running MT5 terminal in this session.")
                 yield pid
             finally:
                 self.api.shutdown()

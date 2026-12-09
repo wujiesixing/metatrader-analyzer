@@ -4,14 +4,17 @@ import { Upload, Cable, RefreshCw } from 'lucide-vue-next'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { titles } from '../../config/navigation.ts'
 import { language, translate } from '../../i18n.ts'
+import { bridgeStatus } from '../../lib/metatrader/bridgeClient.ts'
 
 const {
   page, trades, report, openImport, openTerminalConnection, busy, canRefreshTerminal,
   autoRefreshTerminal, connectedInTab, refreshingTerminal, refreshTerminal, lastRefresh, activeRefreshError,
   activeBridgeSource, activeBridgeEndpoint, activeBridgeWarning,
-  hasActiveData,
+  hasActiveData, bridgeConnections,
 } = useTradeWorkspace()
-const terminalWarning = computed(() => activeBridgeWarning.value || activeRefreshError.value)
+const activeWarnings = computed(() => [...new Set([activeBridgeWarning.value, activeRefreshError.value].filter(Boolean))])
+const terminalWarnings = computed(() => bridgeConnections.terminalIssues(activeBridgeSource.value)
+  .filter(({ id }) => id !== activeBridgeSource.value?.sourceId || !activeWarnings.value.length))
 </script>
 
 <template>
@@ -42,9 +45,14 @@ const terminalWarning = computed(() => activeBridgeWarning.value || activeRefres
     <span v-else-if="lastRefresh" role="status">
       {{ translate('上次刷新 {time}', { time: lastRefresh.toLocaleTimeString(language === 'zh' ? 'zh-CN' : 'en') }) }}
     </span>
-    <p v-if="terminalWarning" class="error" role="alert">
-      {{ terminalWarning }}
+    <div v-if="activeWarnings.length" class="error terminal-warnings" role="alert">
+      <p v-for="warning in activeWarnings" :key="warning">{{ warning }}</p>
       <span v-if="connectedInTab && autoRefreshTerminal && hasActiveData">{{ translate('自动刷新已暂停。') }}</span>
-    </p>
+    </div>
+    <ul v-if="terminalWarnings.length" class="error terminal-warnings" role="alert">
+      <li v-for="terminal in terminalWarnings" :key="terminal.id">
+        <strong>{{ terminal.label }}</strong> · {{ bridgeStatus(terminal.status) }}
+      </li>
+    </ul>
   </div>
 </template>

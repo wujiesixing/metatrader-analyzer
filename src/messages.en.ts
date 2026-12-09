@@ -469,6 +469,8 @@ export const english: Readonly<Record<string, string>> = {
   "终端尚未登录。请在终端登录要读取的账户。": "The terminal is signed out. Sign in to the account you want to read.",
   "桥接暂时无法读取终端。请检查终端是否正常运行。": "The bridge cannot read this terminal right now. Check that the terminal is working.",
   "暂无共享终端。请在 MetaTrader Analyzer Bridge 中勾选终端，再获取终端账户。": "No terminals are shared. Select terminals in MetaTrader Analyzer Bridge, then get the terminal accounts again.",
+  "没有可登记的终端账户。": "No terminal accounts could be saved.",
+  "无法初始化 MT5 的 Python 接口。请在该 MT5 终端打开「工具 → 选项 → 社区」，检查「与 Python 集成」是否已启用，再重试。": "The MT5 Python interface could not initialize. In that MT5 terminal, go to Tools → Options → Community, check that Python integration is enabled, and try again.",
   "没有可登记的终端账户。请确认终端已登录，再获取终端账户。": "No accounts found. Sign in to the trading terminal, then get the terminal accounts again.",
   "桥接正在检查部分终端。请稍后重新获取终端账户。": "The bridge is still checking some terminals. Get the terminal accounts again in a moment.",
   "只读连接 · {endpoint}": "Read-only connection · {endpoint}",

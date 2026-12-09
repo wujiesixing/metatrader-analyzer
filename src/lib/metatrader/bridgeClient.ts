@@ -17,13 +17,15 @@ interface BridgeBinding extends BridgeSource {
   captured: number
 }
 
-export interface BridgeTerminal extends AccountIdentity {
+export interface BridgeTerminalHealth {
   id: string
   label: string
   status: BridgeTerminalStatus
   checkedAt: number | null
   platform: MetaTraderPlatform
 }
+
+export type BridgeTerminal = BridgeTerminalHealth & AccountIdentity
 
 export const defaultBridgeHost = '127.0.0.1'
 export const defaultBridgePort = '8765'
@@ -35,7 +37,7 @@ const maxResponseBytes = 34 * 1024 * 1024
 
 const terminalStatuses = [
   'ready', 'checking', 'offline', 'disconnected', 'not_signed_in', 'terminal_unavailable',
-  'mt4_indicator_required', 'account_mismatch', 'terminal_mismatch', 'history_unavailable',
+  'mt4_indicator_required', 'mt5_ipc_unavailable', 'account_mismatch', 'terminal_mismatch', 'history_unavailable',
 ] as const
 
 type BridgeTerminalStatus = typeof terminalStatuses[number]
@@ -53,6 +55,7 @@ const errors: Record<string, string> = {
   not_signed_in: '终端尚未登录。请在终端登录要读取的账户。',
   terminal_unavailable: '桥接暂时无法读取终端。请检查终端是否正常运行。',
   mt4_indicator_required: '请确认 MT4 已登录，并在图表上加载只读读取器，再获取账户。',
+  mt5_ipc_unavailable: '无法初始化 MT5 的 Python 接口。请在该 MT5 终端打开「工具 → 选项 → 社区」，检查「与 Python 集成」是否已启用，再重试。',
   account_mismatch: '终端的账户与登记账户不同。',
   terminal_mismatch: '终端的安装或数据目录与登记信息不同。请在 MetaTrader Analyzer Bridge 重新绑定。',
   history_unavailable: '终端未能完整返回历史或持仓。请重新读取。',
@@ -138,17 +141,21 @@ function readBridgeBinding(value: unknown): BridgeBinding | undefined {
   return { ...source, captured: value.captured }
 }
 
-function isTerminal(value: unknown, local: boolean): value is BridgeTerminal {
+function isTerminalHealth(value: unknown): value is BridgeTerminalHealth {
   return isRecord(value) && isMetaTraderPlatform(value.platform) && typeof value.id === 'string' && sourceId.test(value.id) &&
     typeof value.label === 'string' && value.label.length <= 80 &&
-    ((typeof value.login === 'string' && /^[1-9][0-9]{0,18}$/.test(value.login) &&
-      typeof value.server === 'string' && !!value.server.trim() && value.server.length <= 255) ||
-      (local && value.status !== 'ready' && value.login === '' && value.server === '')) &&
     terminalStatuses.some((status) => status === value.status) &&
     (value.checkedAt === null || (typeof value.checkedAt === 'number' && Number.isSafeInteger(value.checkedAt)))
 }
 
-function compareTerminalLabels(left: BridgeTerminal, right: BridgeTerminal) {
+function isTerminal(value: unknown, local: boolean): value is BridgeTerminal {
+  return isRecord(value) && isTerminalHealth(value) &&
+    ((typeof value.login === 'string' && /^[1-9][0-9]{0,18}$/.test(value.login) &&
+      typeof value.server === 'string' && !!value.server.trim() && value.server.length <= 255) ||
+      (local && value.status !== 'ready' && value.login === '' && value.server === ''))
+}
+
+function compareTerminalLabels(left: BridgeTerminalHealth, right: BridgeTerminalHealth) {
   // Match the desktop's natural directory-name order. Equal labels keep the bridge's order.
   const leftParts = left.label.toLowerCase().split(/([0-9]+)/)
   const rightParts = right.label.toLowerCase().split(/([0-9]+)/)
@@ -224,11 +231,15 @@ export async function listBridgeTerminals(address: string, token: string) {
   if (!isRecord(value) || value.protocol !== 'metatrader-analyzer-bridge' ||
       value.version !== 1 || typeof value.bridgeId !== 'string' || !bridgeId.test(value.bridgeId) ||
       !Array.isArray(value.sources) || value.sources.length > 100 ||
-      !value.sources.every((item): item is BridgeTerminal => isTerminal(item, local)) ||
-      new Set(value.sources.map((source) => source.id)).size !== value.sources.length) {
+      !value.sources.every((item): item is BridgeTerminal => isTerminal(item, local))) {
     throw new BridgeError(bridgeStatus('bridge_response_invalid'), 'bridge_response_invalid')
   }
-  return { bridgeId: value.bridgeId, sources: value.sources.sort(compareTerminalLabels) }
+  const pending = value.pending === undefined ? [] : value.pending
+  if (!Array.isArray(pending) || pending.length + value.sources.length > 100 || !pending.every(isTerminalHealth) ||
+    new Set([...value.sources, ...pending].map(({ id }) => id)).size !== value.sources.length + pending.length) {
+    throw new BridgeError(bridgeStatus('bridge_response_invalid'), 'bridge_response_invalid')
+  }
+  return { bridgeId: value.bridgeId, sources: value.sources.sort(compareTerminalLabels), pending: pending.sort(compareTerminalLabels) }
 }
 
 export async function readBridgeSnapshot(profile: BridgeProfile, terminalId: string, token: string) {

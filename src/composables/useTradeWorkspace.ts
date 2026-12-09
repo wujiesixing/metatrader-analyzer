@@ -59,7 +59,7 @@ const defaultCorrelationGrouping: CorrelationKey = 'strategySymbol'
 const defaultCorrelationView: CorrelationView = 'pnl'
 const rosterRecoverableErrors = new Set([
   'bridge_unavailable', 'offline', 'disconnected', 'not_signed_in', 'terminal_unavailable',
-  'mt4_indicator_required', 'account_mismatch', 'terminal_mismatch', 'remote_source_not_found',
+  'mt4_indicator_required', 'mt5_ipc_unavailable', 'account_mismatch', 'terminal_mismatch', 'remote_source_not_found',
   'remote_key_invalid', 'remote_origin_forbidden',
 ])
 
@@ -126,10 +126,12 @@ export function createTradeWorkspace({
     return binding ? JSON.stringify([library.activeId.value, binding.address, binding.bridgeId, binding.sourceId]) : ''
   })
   const statusIssue = ref<{ key: string; code: string }>()
+  const activeStatusCode = computed(() => statusIssue.value?.key === activeStatusKey.value ? statusIssue.value.code : undefined)
   let latestStatusCheck = 0
   const activeBridgeWarning = computed(() => {
     if (!activeStatusKey.value) return ''
-    const code = statusIssue.value?.key === activeStatusKey.value ? statusIssue.value.code : undefined
+    const code = activeStatusCode.value
+    if (code === 'remote_source_not_found') return ''
     if (!connectedInTab.value && code !== 'remote_key_invalid' && code !== 'bridge_identity_changed') {
       return bridgeStatus('bridge_pairing_required')
     }
@@ -161,7 +163,8 @@ export function createTradeWorkspace({
     }
     const statusTimer = visible ? setInterval(checkWhileVisible, 30000) : undefined
     const historyTimer = visible ? setInterval(() => {
-      if (hasActiveData.value && autoRefreshTerminal.value && connectedInTab.value && !activeBridgeWarning.value && !activeRefreshError.value &&
+      if (hasActiveData.value && autoRefreshTerminal.value && connectedInTab.value && activeStatusCode.value !== 'remote_source_not_found' &&
+          !activeBridgeWarning.value && !activeRefreshError.value &&
           document.visibilityState === 'visible' && !terminalOpen.value && !uploadOpen.value) {
         void refreshTerminal(true)
       }
@@ -421,7 +424,7 @@ export function createTradeWorkspace({
     busy.value = true
     terminalError.value = ''
     try {
-      const { profile, sources } = await bridgeConnections.connect(bridgeEndpoint(host, port), pairingCode, remember)
+      const { profile, sources, pending } = await bridgeConnections.connect(bridgeEndpoint(host, port), pairingCode, remember)
       const terminals = new Map<string, { terminal: BridgeTerminal; order: number }>()
       sources.forEach((terminal, terminalOrder) => {
         if (!terminal.login || !terminal.server) return
@@ -432,14 +435,15 @@ export function createTradeWorkspace({
           terminals.set(id, { terminal, order: first?.order ?? terminalOrder })
         }
       })
-      const stillChecking = sources.some((terminal) => terminal.status === 'checking' && !terminal.login)
+      const stillChecking = sources.some((terminal) => terminal.status === 'checking' && !terminal.login) ||
+        pending.some(({ status }) => status === 'checking' || status === 'ready')
       if (!terminals.size) {
-        if (!sources.length) {
+        if (!sources.length && !pending.length) {
           terminalError.value = translate('暂无共享终端。请在 MetaTrader Analyzer Bridge 中勾选终端，再获取终端账户。')
+        } else if (bridgeConnections.terminalIssues(profile).length) {
+          terminalError.value = translate('没有可登记的终端账户。')
         } else if (stillChecking) {
           terminalError.value = translate('桥接正在检查部分终端。请稍后重新获取终端账户。')
-        } else if (sources.some((terminal) => terminal.status === 'mt4_indicator_required')) {
-          terminalError.value = bridgeStatus('mt4_indicator_required')
         } else {
           terminalError.value = translate('没有可登记的终端账户。请确认终端已登录，再获取终端账户。')
         }
@@ -502,8 +506,11 @@ export function createTradeWorkspace({
       const roster = await bridgeConnections.roster(binding)
       requestedAt = roster.requestedAt
       const terminal = roster.sources.find((item) => item.id === binding.sourceId)
-      if (!terminal) code = 'remote_source_not_found'
-      else if (terminal.platform !== binding.platform) code = 'terminal_mismatch'
+      if (!terminal) {
+        const pendingStatus = roster.pending.find((item) => item.id === binding.sourceId)?.status
+        if (pendingStatus === 'checking') return
+        code = pendingStatus && pendingStatus !== 'ready' ? pendingStatus : 'remote_source_not_found'
+      } else if (terminal.platform !== binding.platform) code = 'terminal_mismatch'
       else if (terminal.status === 'checking') return
       else if (terminal.status !== 'ready') code = terminal.status
       else if (terminalAccountId(terminal) !== terminalAccountId(expected)) code = 'account_mismatch'
@@ -512,9 +519,9 @@ export function createTradeWorkspace({
     }
     if (check !== latestStatusCheck || activeStatusKey.value !== key || activeBridgeSource.value !== binding) return
     statusIssue.value = code ? { key, code } : undefined
-    if (!code && previousError?.accountId === library.activeId.value && refreshError.value === previousError &&
-        requestedAt > previousError.failedAt &&
-        rosterRecoverableErrors.has(previousError.code ?? '')) refreshError.value = undefined
+    if (previousError?.accountId === library.activeId.value && refreshError.value === previousError && requestedAt > previousError.failedAt &&
+        ((!code && rosterRecoverableErrors.has(previousError.code ?? '')) ||
+          (code === 'remote_source_not_found' && previousError.code !== 'remote_source_not_found'))) refreshError.value = undefined
   }
 
   async function refreshTerminal(automatic = false) {
@@ -534,11 +541,17 @@ export function createTradeWorkspace({
       statusIssue.value = undefined
       if (!automatic) notify(translate('已刷新 {account} 的交易历史。', { account: accountLabel(refreshed) }))
     } catch (e) {
-      refreshError.value = {
-        accountId: id,
-        message: e instanceof Error ? e.message : translate('刷新失败。'),
-        code: e instanceof BridgeError ? e.code : undefined,
-        failedAt: performance.now(),
+      const code = e instanceof BridgeError ? e.code : undefined
+      if (automatic && code === 'remote_source_not_found') {
+        statusIssue.value = { key: activeStatusKey.value, code }
+        refreshError.value = undefined
+      } else {
+        refreshError.value = {
+          accountId: id,
+          message: e instanceof Error ? e.message : translate('刷新失败。'),
+          code,
+          failedAt: performance.now(),
+        }
       }
     } finally {
       busy.value = refreshingTerminal.value = false

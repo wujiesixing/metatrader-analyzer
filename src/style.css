@@ -369,6 +369,17 @@ main {
   flex-basis: 100%;
   margin: 0;
 }
+.terminal-warnings {
+  list-style: none;
+}
+ul.terminal-warnings {
+  max-height: min(16rem, 40vh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.terminal-warnings > * + * {
+  margin-top: 6px;
+}
 .button {
   display: inline-flex;
   justify-content: center;

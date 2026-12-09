@@ -57,21 +57,24 @@ If `build-site` succeeded and `deploy` failed, use **Re-run jobs → Re-run fail
 
 ## Publish a MetaTrader Analyzer Bridge release
 
-Push a version tag from the commit you want to release. The tag must match the version in `package.json` and `bridge/bridge_release.py`. For version `1.0.0`, run these commands after pushing the commit to `main`.
+Use `A.B.C` for releases. Increment `A` for major changes such as replacing core architecture or changing compatibility, `B` for new features and improvements, and `C` for bug fixes. Reset the fields to the right of the incremented field to zero.
 
-```sh
-git tag v1.0.0
-git push origin v1.0.0
+Update the version in both `package.json` and `bridge/bridge_release.py` before releasing. After pushing the release commit to `main`, tag that commit with the matching `vA.B.C`. In PowerShell, read the current version from `package.json`.
+
+```powershell
+$releaseVersion = node -p "require('./package.json').version"
+git tag "v$releaseVersion"
+git push origin "v$releaseVersion"
 ```
 
 **Build and release MetaTrader Analyzer Bridge** tests and builds the bridge, uploads the four downloads to a draft, then publishes it under **Releases**. A rerun can finish a draft after an upload failure. Once the release is published, reruns check that the downloads are present. Use a new version and tag when releasing updated packages. [GitHub CLI release documentation](https://cli.github.com/manual/gh_release_create)
 
 | Platform | Release file |
 | --- | --- |
-| Windows x64 | `MetaTraderAnalyzerBridge-Windows-x64-1.0.0.exe` |
-| macOS with Wine | `MetaTraderAnalyzerBridge-macOS-Wine-1.0.0.zip` |
-| Linux with Wine | `MetaTraderAnalyzerBridge-Linux-Wine-1.0.0.tar.gz` |
-| Windows x64 with Python | `MetaTraderAnalyzerBridge-Python-1.0.0.py` |
+| Windows x64 | `MetaTraderAnalyzerBridge-Windows-x64-A.B.C.exe` |
+| macOS with Wine | `MetaTraderAnalyzerBridge-macOS-Wine-A.B.C.zip` |
+| Linux with Wine | `MetaTraderAnalyzerBridge-Linux-Wine-A.B.C.tar.gz` |
+| Windows x64 with Python | `MetaTraderAnalyzerBridge-Python-A.B.C.py` |
 
 ## Project layout
 

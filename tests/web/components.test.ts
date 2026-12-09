@@ -207,6 +207,34 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
     assert.match(html.match(/<small>([^<]*)<\/small>/)?.[1] ?? '', /Example-Live.*127\.0\.0\.1:8765/)
     assert.ok(/刷新终端数据\s*<\/button>/.test(html), 'Empty linked account offers refresh on the dashboard')
     assert.ok(!html.includes('<span class="tag">导入的报告</span>'))
+
+    const fetchBefore = globalThis.fetch
+    globalThis.fetch = async () => Response.json({
+      bridgeId: linked.bridgeSource.bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
+      sources: [
+        { id: 'a', label: 'MT5-1', platform: 'mt5', status: 'disconnected', login: '123', server: 'Example-Live', checkedAt: 3 },
+        { id: 'b', label: 'MT5-2', platform: 'mt5', status: 'mt5_ipc_unavailable', login: '', server: '', checkedAt: 3 },
+      ],
+    })
+    try {
+      const profiles = JSON.stringify([{ ...linked.bridgeSource, rememberPairingCode: true, pairingCode: 'f'.repeat(43) }])
+      const warningsApp = createSSRApp({
+        async setup() {
+          const w = provideTradeWorkspace(createTradeWorkspace({ storage: {
+            getItem: (key: string) => key === 'metatrader-analyzer-accounts' ? browserData
+              : key === 'metatrader-analyzer-bridge-connections' ? profiles : null,
+            setItem() {},
+          } }))
+          await w.checkTerminalStatus()
+          return () => h(PageHeading)
+        },
+      })
+      const warningsHtml = await renderToString(warningsApp)
+      assert.match(warningsHtml, /交易服务器断开/)
+      assert.match(warningsHtml, /MT5-2<\/strong> · .*工具 → 选项 → 社区.*与 Python 集成/)
+    } finally {
+      globalThis.fetch = fetchBefore
+    }
   } finally {
     await server.close()
   }

@@ -236,10 +236,33 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.api, "initialize", return_value=False):
             self.terminals.health.clear()
             _, _, roster = await self.request()
-            self.assertEqual(roster["sources"][0]["status"], "terminal_unavailable")
+            self.assertEqual(roster["sources"][0]["status"], "mt5_ipc_unavailable")
+            status, _, error = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+            self.assertEqual((status, error), (409, {"code": "mt5_ipc_unavailable"}))
         with patch.object(self.terminals, "processes", side_effect=OSError("Process scan failed")):
             _, _, roster = await self.request()
             self.assertEqual(roster["sources"][0]["status"], "terminal_unavailable")
+        self.assertEqual(self.api.history_calls, [])
+
+    async def test_unbound_remote_terminal_reports_issues_without_exposing_account_or_history(self):
+        pending = LocalSource.from_path(Path(self.a.terminal))
+        self.app.sources = index_sources([self.b])
+        self.app.pending_sources = index_sources([pending])
+        self.running.pop(Path(self.b.terminal))
+        with patch.object(self.api, "initialize", return_value=False):
+            self.assertEqual((await self.request(token=False))[0], 401)
+            status, _, roster = await self.request()
+            self.assertEqual(status, 200)
+            self.assertEqual([row["id"] for row in roster["sources"]], [self.b.id])
+            self.assertEqual(roster["pending"], [{
+                "id": pending.id, "label": pending.label, "platform": "mt5",
+                "status": "mt5_ipc_unavailable", "checkedAt": roster["pending"][0]["checkedAt"],
+            }])
+            self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{pending.id}/snapshot"))[0], 404)
+        self.terminals.health.clear()
+        self.assertEqual((await self.request())[2]["pending"][0]["status"], "ready")
+        self.app.pending_sources = {}
+        self.assertNotIn("pending", (await self.request())[2])
         self.assertEqual(self.api.history_calls, [])
 
     async def test_desktop_and_http_rosters_share_probe_and_never_cache_history_authority(self):

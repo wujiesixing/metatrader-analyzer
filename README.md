@@ -11,6 +11,7 @@ Analyze MetaTrader 4 and MetaTrader 5 trade history in your browser. Your trade 
 - [Connect MT4/MT5](#connect-mt4mt5)
   - [Set up MetaTrader Analyzer Bridge](#set-up-metatrader-analyzer-bridge)
   - [Set up the MT4 reader](#set-up-the-mt4-reader)
+  - [Set up the MT5 connection](#set-up-the-mt5-connection)
   - [Start terminals automatically at sign-in](#start-terminals-automatically-at-sign-in)
   - [Read accounts in the browser](#read-accounts-in-the-browser)
   - [How automatic HTTPS works](#how-automatic-https-works)
@@ -49,8 +50,8 @@ For a spreadsheet you prepared yourself, use **Download template** in the import
 
 ### Set up MetaTrader Analyzer Bridge
 
-1. On the website, select **Connect MT4/MT5** and download MetaTrader Analyzer Bridge for the computer running the terminal. On Windows x64, open `MetaTraderAnalyzerBridge-Windows-x64-1.0.0.exe` in the same Windows session as the terminals.
-2. In **MT4/MT5 terminals**, check each terminal you want to share. Use the checkbox in the first column header to select or clear the list. Closed terminals can be selected in advance. On a remote bridge, a newly selected terminal becomes available after it starts and MetaTrader Analyzer Bridge verifies its signed-in account. To add a missing installation, select **Add terminal** and choose `terminal.exe` for MT4 or `terminal64.exe` for MT5. Use a separate installation folder for each running terminal.
+1. On the website, select **Connect MT4/MT5** and download MetaTrader Analyzer Bridge for the computer running the terminal. On Windows x64, open the downloaded EXE in the same Windows session as the terminals.
+2. In **MT4/MT5 terminals**, check each terminal you want to share. Use the checkbox in the first column header to select or clear the list. Closed terminals can be selected in advance. On a remote bridge, the account becomes available on the website after the terminal starts and MetaTrader Analyzer Bridge verifies the signed-in account. To add a missing installation, select **Add terminal** and choose `terminal.exe` for MT4 or `terminal64.exe` for MT5. Use a separate installation folder for each running terminal.
 3. Set **Bridge address (domain / IP)** and **Port**. The address identifies the computer running MetaTrader Analyzer Bridge and must be reachable from the viewing browser. **HTTPS certificate** appears for remote addresses.
 
    | Browser location | Bridge address | Port | HTTPS certificate |
@@ -68,8 +69,8 @@ MetaTrader Analyzer Bridge automatically generates a pairing code on first use, 
 | Platform | Open MetaTrader Analyzer Bridge |
 | --- | --- |
 | Windows x64 | Double-click the downloaded `.exe`. It includes Python and the bridge dependencies. |
-| macOS (Wine preview) | Extract `MetaTraderAnalyzerBridge-macOS-Wine-1.0.0.zip` and open `MetaTraderAnalyzerBridge.command`. Use a 64-bit Wine environment that runs your terminals. |
-| Linux (Wine preview) | Extract `MetaTraderAnalyzerBridge-Linux-Wine-1.0.0.tar.gz`. Run `MetaTraderAnalyzerBridge.desktop` or `MetaTraderAnalyzerBridge.sh` as a program in the same 64-bit Wine prefix as your terminals. |
+| macOS (Wine preview) | Extract the downloaded ZIP and open `MetaTraderAnalyzerBridge.command`. Use a 64-bit Wine environment that runs your terminals. |
+| Linux (Wine preview) | Extract the downloaded `.tar.gz`. Run `MetaTraderAnalyzerBridge.desktop` or `MetaTraderAnalyzerBridge.sh` as a program in the same 64-bit Wine prefix as your terminals. |
 
 The launcher selects the standard MT5 prefix when both prefixes are installed. To connect to MT4 in a separate prefix, or use a custom Wine installation, set `WINEPREFIX` and `METATRADER_ANALYZER_BRIDGE_WINE`. [MT4 for macOS](https://www.metatrader4.com/en/trading-platform/help/userguide/install_mac) · [MT4 for Linux](https://www.metatrader4.com/en/trading-platform/help/userguide/install_linux) · [MT5 for macOS](https://www.metatrader5.com/en/terminal/help/start_advanced/install_mac) · [MT5 for Linux](https://www.metatrader5.com/en/terminal/help/start_advanced/install_linux)
 
@@ -87,7 +88,13 @@ The update check reads the published version manifest. If a newer build is avail
 2. In each MT4 terminal you want to share, refresh **Navigator → Indicators** and manually attach **MetaTraderAnalyzerReader** to one chart on first use. Follow this step whether you opened the terminal yourself or the bridge started it. [MT4 custom indicators](https://www.metatrader4.com/en/trading-platform/help/autotrading/custom_indicators/custom_indicators_setup)
 3. Sign in to the account you want to share. Under **Account History**, select **All History** for the full history available to the terminal. Leave the reader chart and terminal open while reading the account. [MQL4 history scope](https://docs.mql4.com/en/trading/ordershistorytotal)
 
-The MT4 reader is a read-only indicator. It returns trade data to the bridge on demand using the terminal's local file area. The bridge uses the official Python interface for MT5. [MT5 Python integration](https://www.mql5.com/en/docs/python_metatrader5)
+The MT4 reader is a read-only indicator. It sends a local heartbeat so the bridge can check whether the reader is active and the broker is connected. It reads trade history on demand from the terminal.
+
+### Set up the MT5 connection
+
+In each MT5 terminal you want to share, open **Tools → Options → Community**, enable **Python integration**, and select **OK**. The bridge uses this interface to read the current account and its history. Read-only access works with **Disable automatic trading through the external Python API** enabled under **Expert Advisors**. [MT5 platform settings](https://www.metatrader5.com/en/terminal/help/startworking/settings#community) · [MT5 Python interface](https://www.mql5.com/en/docs/python_metatrader5)
+
+If the bridge still cannot read a running MT5 terminal after you apply the setting, reopen that terminal when it is safe to restart it. Sign in to the account you want to share, then select **Get terminal accounts** again in the browser.
 
 ### Start terminals automatically at sign-in
 
@@ -123,11 +130,11 @@ With Wine, remote access uses the host's firewall. On macOS, allow incoming conn
 
 For MT4, the script installs its bundled reader when it can identify the data folder. Once installed, manually attach **MetaTraderAnalyzerReader** to one chart for first-time setup. If installation needs to be done manually, download **MT4 reader** from the connection dialog and place it in the terminal's `MQL4/Indicators` folder. [MT4 reader setup](#set-up-the-mt4-reader)
 
-Download **Python script** from **Connect MT4/MT5** and open PowerShell in the download folder. Use 64-bit Python 3.13 on Windows, as used for the packaged bridge. The script listens on `127.0.0.1:8765`. Replace each terminal path with your own. Repeat `--terminal` for additional terminals or `--origin` for additional allowed websites. Use the pairing code printed on first launch to connect from the website. The script reuses its code on later launches. Use `--reset-pairing-code` to replace it.
+Download **Python script** from **Connect MT4/MT5** and open PowerShell in the download folder. Use 64-bit Python 3.13 on Windows, as used for the packaged bridge. The script listens on `127.0.0.1:8765`. Replace `VERSION` with the version in the downloaded filename and use your own terminal paths. Repeat `--terminal` for additional terminals or `--origin` for additional allowed websites. Use the pairing code printed on first launch to connect from the website. The script reuses its code on later launches. Use `--reset-pairing-code` to replace it.
 
 ```powershell
 python -m pip install MetaTrader5==5.0.6231 uvicorn==0.55.0
-python .\MetaTraderAnalyzerBridge-Python-1.0.0.py --terminal "C:\Program Files (x86)\MetaTrader 4\terminal.exe" --terminal "C:\Program Files\MetaTrader 5\terminal64.exe"
+python .\MetaTraderAnalyzerBridge-Python-VERSION.py --terminal "C:\Program Files (x86)\MetaTrader 4\terminal.exe" --terminal "C:\Program Files\MetaTrader 5\terminal64.exe"
 ```
 
 ## Refresh a linked account
@@ -138,9 +145,11 @@ After a successful read, you can enable **Auto-refresh every minute**. It starts
 
 ## Terminal status and email alerts
 
-The desktop bridge checks selected terminals while the app is open, including in the tray. Its status column distinguishes a stopped terminal, a broker disconnection, a missing account, and an unreadable terminal or MT4 reader. A remote terminal also shows when its signed-in account differs from its registered account. To monitor the MT4 broker connection, use **MT4 reader setup** and manually reattach the updated reader to one chart if an older copy was already attached. [MT4 connection status](https://docs.mql4.com/check/isconnected) · [MT5 terminal information](https://www.mql5.com/en/docs/python_metatrader5/mt5terminalinfo_py)
+**In the desktop app**, MetaTrader Analyzer Bridge checks selected terminals while the app is open, including in the tray and while the bridge server is stopped. The terminal list shows whether each terminal is running, connected to its broker, signed in, and readable. A remote terminal also shows when its current account differs from the one registered with the bridge. If a running MT5 terminal has a read issue, check [the MT5 connection settings](#set-up-the-mt5-connection). For an inactive MT4 reader, use **MT4 reader setup**, then manually attach the current reader to one chart. Remove the older copy from the chart first if one is attached.
 
-While viewing a linked account with a usable pairing code, the webpage checks its status about every 30 seconds, independently of trade-history refresh. A warning distinguishes an unreachable bridge from a terminal issue and clears after the connection recovers.
+**In the browser**, **Get terminal accounts** can show an issue for a checked terminal before its account is available. While you view a linked account in a visible tab with a pairing code, the site checks the selected terminals on that bridge about every 30 seconds. Warnings distinguish an unreachable bridge, terminal issues, and account issues. Terminal and account warnings clear on recovery or when you uncheck the terminal in the bridge. Status checks run separately from trade history refresh.
+
+**Email alerts** are optional and keep working when the browser is closed. Keep the desktop app open to monitor the selected terminals.
 
 1. Under **Startup and behavior**, check **Send email on terminal issues** to the left of **Start selected MT4/MT5**. The **Email alerts** window opens.
 2. Enter your mail provider’s SMTP host, port and encryption mode, along with the sender and recipient addresses. If your provider requires authentication, enter the SMTP username and app password.
@@ -148,7 +157,7 @@ While viewing a linked account with a usable pairing code, the webpage checks it
 
 Uncheck **Send email on terminal issues** to turn off alerts and keep the saved settings. Check it again to review the saved settings, then select **Save** to turn alerts back on.
 
-The app password is encrypted under the Windows user account or Wine profile. An issue must persist for at least 30 seconds. The bridge sends one alert per outage and can alert again after recovery. The browser can be closed.
+The app password is encrypted under the Windows user account or Wine profile. An issue must persist for at least 30 seconds. The bridge can group several issues in one email and sends each type of alert once per terminal until that terminal recovers. A new issue after recovery can trigger another email.
 
 ## Back up and restore data
 

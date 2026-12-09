@@ -105,7 +105,7 @@ class ReloadableCertificate:
 class RemoteReader:
     """Expose registered MetaTrader accounts and history behind an origin and key check."""
 
-    def __init__(self, *, bridge_id, address, origin, access_digest, sources, terminals):
+    def __init__(self, *, bridge_id, address, origin, access_digest, sources, terminals, pending_sources=()):
         self.bridge_id = str(UUID(bridge_id))
         self.authority = urlsplit(normalize_url(address)).netloc
         self.origins = {value.encode("ascii") for value in normalize_website_origins([origin])}
@@ -115,6 +115,7 @@ class RemoteReader:
         self.access_digest = access_digest
         # The desktop replaces this mapping so a request can retain its original bindings.
         self.sources = index_sources(sources)
+        self.pending_sources = index_sources(pending_sources)
         self.terminals = terminals
         self.read_slots = asyncio.Semaphore(2)
         self.roster_slot = asyncio.Semaphore(1)
@@ -198,14 +199,25 @@ class RemoteReader:
         elif path == BRIDGE_ROUTE:
             async with self.roster_slot:
                 sources = self.sources
-                listed = await asyncio.to_thread(self.roster, sources.values()) if sources else []
+                pending = self.pending_sources
+                selected = (*sources.values(), *pending.values())
+                listed = await asyncio.to_thread(self.roster, selected) if selected else []
                 current = self.sources
                 data = {
                     "protocol": BRIDGE_PROTOCOL,
                     "version": 1,
                     "bridgeId": self.bridge_id,
-                    "sources": [item for item in listed if current.get(item["id"]) is sources[item["id"]]],
+                    "sources": [item for item in listed if item["id"] in sources
+                                and current.get(item["id"]) is sources[item["id"]]],
                 }
+                if pending:
+                    current_pending = self.pending_sources
+                    # A selected terminal can report problems before a remote account is bound.
+                    data["pending"] = [
+                        {key: item[key] for key in ("id", "label", "platform", "status", "checkedAt")}
+                        for item in listed
+                        if item["id"] in pending and current_pending.get(item["id"]) == pending[item["id"]]
+                    ]
         else:
             status, payload = await self.snapshot_response(match.group(1))
             await self.respond(send, status, response_headers, payload)

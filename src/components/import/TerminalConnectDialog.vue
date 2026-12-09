@@ -5,7 +5,7 @@ import { translate } from '../../i18n.ts'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { bridgePackageNames } from '../../lib/metatrader/bridgeDownloads.ts'
 import {
-  bridgeAddress, bridgeEndpoint, defaultBridgeHost, defaultBridgePort,
+  bridgeAddress, bridgeEndpoint, bridgeStatus, defaultBridgeHost, defaultBridgePort,
 } from '../../lib/metatrader/bridgeClient.ts'
 import { isRecord } from '../../lib/workspaceValidation.ts'
 import AppSelect from '../AppSelect.vue'
@@ -28,6 +28,7 @@ const address = computed(() => {
   try { return bridgeEndpoint(host.value, port.value) } catch { return '' }
 })
 const saved = computed(() => bridgeConnections.profiles.value.find((item) => item.address === address.value))
+const terminalWarnings = computed(() => bridgeConnections.terminalIssues(saved.value))
 const pairingCode = ref('')
 const rememberCode = ref(true)
 const connecting = ref(false)
@@ -171,6 +172,11 @@ function forget() {
         </div>
       </form>
       <p v-if="terminalError" class="error" role="alert">{{ terminalError }}</p>
+      <ul v-if="terminalWarnings.length" class="error terminal-warnings" role="alert">
+        <li v-for="terminal in terminalWarnings" :key="terminal.id">
+          <strong>{{ terminal.label }}</strong> · {{ bridgeStatus(terminal.status) }}
+        </li>
+      </ul>
     </section>
   </div>
 </template>

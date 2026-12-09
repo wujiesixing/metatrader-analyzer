@@ -39,6 +39,7 @@ Use Add terminal for an installation missing from the list. Select terminal.exe 
 The bridge installs its bundled MT4 reader if it can identify the selected terminal's data folder.
 For first-time setup, manually attach MetaTraderAnalyzerReader to one chart in MT4.
 Follow this step whether you opened MT4 yourself or the bridge started it.
+In each MT5 terminal, enable Python integration under Tools > Options > Community.
 Sign in to the terminal, confirm the website address, and start the read-only bridge.
 Enter the domain / IP, port, and pairing code under Connect MT4/MT5 on the website.
 Loopback connections need no inbound firewall rule. For remote access, allow the
@@ -48,8 +49,9 @@ from listening on port 80, forward public TCP 80 to an unprivileged host port
 and set METATRADER_ANALYZER_BRIDGE_HTTP01_PORT to that port before running the launcher.
 The bridge is stopped on first use. Later launches restore the last start or stop choice.
 Enable the tray option to show the icon while the bridge is running or stopped.
-Selected terminals show their connection status. Enable Send email on terminal
-issues under Startup and behavior and save your SMTP settings to get alerts.
+Health checks and alerts cover selected terminals. Enable Send email on terminal
+issues under Startup and behavior and save your SMTP settings to get alerts for
+terminal and account issues.
 Use Exit in the tray menu to close {BRIDGE_NAME}.
 """
 

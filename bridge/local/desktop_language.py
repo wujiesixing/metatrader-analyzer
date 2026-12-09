@@ -65,6 +65,9 @@ ZH = {
     "Disconnected": "已断连",
     "Not signed in": "未登录",
     "Read unavailable": "无法读取状态",
+    "MT5 connection failed": "MT5 连接失败",
+    "In MT5, check Python integration under Tools > Options > Community.":
+        "请在 MT5 的「工具 → 选项 → 社区」中检查「与 Python 集成」。",
     "MT4 reader inactive": "MT4 读取器未就绪",
     "Terminal mismatch": "终端不匹配",
     "Account changed": "账户已变化",
@@ -112,6 +115,8 @@ ZH = {
     "MetaTrader Analyzer Bridge test email": "MetaTrader Analyzer Bridge 测试邮件",
     "This email verifies your terminal alert settings.": "这封邮件用于验证终端预警的邮件设置。",
     "MetaTrader terminal alert": "MetaTrader 终端异常提醒",
+    "Terminal issue": "终端异常",
+    "Account issue": "账户异常",
     "Selected MetaTrader terminals reported these issues:": "已勾选的 MetaTrader 终端报告了以下异常：",
     "Cancel": "取消",
     "Save": "保存",
