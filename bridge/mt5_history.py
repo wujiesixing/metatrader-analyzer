@@ -1,0 +1,116 @@
+"""Read and serialize MT5 history for the bridge."""
+
+from datetime import datetime, timedelta, timezone
+
+
+TRADE_DIRECTIONS = ("buy", "sell")
+ORDER_TYPES = (
+    "buy", "sell", "buy_limit", "sell_limit", "buy_stop", "sell_stop",
+    "buy_stop_limit", "sell_stop_limit", "close_by",
+)
+ORDER_STATES = (
+    "started", "placed", "canceled", "partial", "filled", "rejected",
+    "expired", "request_add", "request_modify", "request_cancel",
+)
+DEAL_TYPES = (
+    "buy", "sell", "balance", "credit", "charge", "correction", "bonus",
+    "commission", "commission_daily", "commission_monthly", "commission_agent_daily",
+    "commission_agent_monthly", "interest", "buy_canceled", "sell_canceled",
+    "dividend", "dividend_franked", "tax",
+)
+DEAL_ENTRIES = ("in", "out", "in/out", "out by")
+
+
+def enum_value(values, value):
+    return values[value] if 0 <= value < len(values) else str(value)
+
+
+def ticket(value):
+    return str(value) if value else ""
+
+
+def timestamp(value):
+    return datetime.fromtimestamp(value, timezone.utc).strftime("%Y.%m.%d %H:%M:%S")
+
+
+def report_table(columns, rows):
+    return {"columns": columns.split("|"), "rows": rows}
+
+
+def snapshot_payload(account, orders, deals, positions, captured_at):
+    return {
+        "format": "metatrader-analyzer-snapshot",
+        "version": 1,
+        "platform": "mt5",
+        "capturedAt": timestamp(captured_at),
+        "account": {
+            "login": ticket(account.login),
+            "server": account.server,
+            "company": account.company,
+            "currency": account.currency,
+            "balance": account.balance,
+            "credit": account.credit,
+            "equity": account.equity,
+            "profit": account.profit,
+            "margin": account.margin,
+            "freeMargin": account.margin_free,
+        },
+        "tables": {
+            "orders": report_table(
+                "Ticket|Position ID|Time|Time MSC|Symbol|Type|Volume|Price|State|Magic|Comment",
+                [[
+                    ticket(row.ticket), ticket(row.position_id), timestamp(row.time_setup),
+                    row.time_setup_msc, row.symbol, enum_value(ORDER_TYPES, row.type),
+                    row.volume_initial, row.price_open, enum_value(ORDER_STATES, row.state),
+                    ticket(row.magic), row.comment,
+                ] for row in orders],
+            ),
+            "deals": report_table(
+                "Ticket|Order|Position ID|Time|Time MSC|Symbol|Type|Entry|Volume|Price|Profit|Commission|Swap|Fee|Magic|Comment",
+                [[
+                    ticket(row.ticket), ticket(row.order), ticket(row.position_id),
+                    timestamp(row.time), row.time_msc, row.symbol,
+                    enum_value(DEAL_TYPES, row.type), enum_value(DEAL_ENTRIES, row.entry),
+                    row.volume, row.price, row.profit, row.commission, row.swap, row.fee,
+                    ticket(row.magic), row.comment,
+                ] for row in deals],
+            ),
+            "positions": report_table(
+                "Ticket|Position ID|Time|Time MSC|Symbol|Type|Volume|Price|Market Price|Profit|Swap|Magic|Comment",
+                [[
+                    ticket(row.ticket), ticket(row.identifier), timestamp(row.time),
+                    row.time_msc, row.symbol, enum_value(TRADE_DIRECTIONS, row.type),
+                    row.volume, row.price_open, row.price_current, row.profit, row.swap,
+                    ticket(row.magic), row.comment,
+                ] for row in positions],
+            ),
+        },
+    }
+
+
+def account_identity(account):
+    return (account.login, account.server.strip().lower()) if account else None
+
+
+def current_account(account):
+    if account and account.login and account.server.strip():
+        return {"login": str(account.login), "server": account.server}
+    return None
+
+
+def read_history(mt5, now, check=None):
+    start = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    # Include the current trading day on terminals using a different server clock.
+    until = now + timedelta(days=1)
+    orders = mt5.history_orders_get(start, until)
+    if check:
+        check()
+    deals = mt5.history_deals_get(start, until)
+    if check:
+        check()
+    positions = mt5.positions_get()
+    if check:
+        check()
+    if orders is None or deals is None or positions is None:
+        return None
+    return orders, deals, positions

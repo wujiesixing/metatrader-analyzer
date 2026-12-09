@@ -1,0 +1,70 @@
+"""Published version and download metadata for the desktop bridge."""
+
+import json
+import re
+from http.client import HTTPException
+from urllib.request import Request, urlopen
+
+from bridge.branding import BRIDGE_FILE_STEM, WEBSITE_URL
+
+VERSION = "1.0.0"
+DOWNLOAD_BASE = WEBSITE_URL + "bridge-downloads/"
+MANIFEST_LIMIT = 16_384
+PACKAGE_SUFFIXES = {
+    "windows": ("Windows-x64", "exe"),
+    "mac": ("macOS-Wine", "zip"),
+    "linux": ("Linux-Wine", "tar.gz"),
+    "python": ("Python", "py"),
+}
+VERSIONED_PACKAGE = re.compile("|".join(
+    rf"{BRIDGE_FILE_STEM}-{platform}-[0-9]+\.[0-9]+\.[0-9]+\.{re.escape(extension)}"
+    for platform, extension in PACKAGE_SUFFIXES.values()
+))
+
+
+def package_names(version):
+    return {
+        key: f"{BRIDGE_FILE_STEM}-{platform}-{version}.{extension}"
+        for key, (platform, extension) in PACKAGE_SUFFIXES.items()
+    }
+
+
+def version_parts(version):
+    if isinstance(version, str) and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}", version):
+        return tuple(map(int, version.split(".")))
+    return None
+
+
+def remove_previous_packages(directory):
+    keep = set(package_names(VERSION).values())
+    for path in directory.glob("*"):
+        if path.name not in keep and path.is_file() and VERSIONED_PACKAGE.fullmatch(path.name):
+            path.unlink(missing_ok=True)
+
+
+def check_for_update(download_base, host):
+    manifest_url = download_base + "manifest.json"
+    request = Request(manifest_url, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
+    try:
+        with urlopen(request, timeout=5) as response:
+            if response.geturl() != manifest_url:
+                return None
+            body = response.read(MANIFEST_LIMIT + 1)
+        if len(body) > MANIFEST_LIMIT:
+            return None
+        manifest = json.loads(body)
+    except (OSError, HTTPException, ValueError):
+        return None
+
+    if not isinstance(manifest, dict):
+        return None
+    version = manifest.get("version")
+    published = version_parts(version)
+    if published is None or published <= version_parts(VERSION):
+        return None
+
+    platform = {"Darwin": "mac", "Linux": "linux"}.get(host, "windows")
+    filename = package_names(version)[platform]
+    if manifest.get(platform) == filename:
+        return version, download_base + filename
+    return None

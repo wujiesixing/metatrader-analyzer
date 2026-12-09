@@ -1,0 +1,156 @@
+import type {
+  Trade,
+  LedgerRecord,
+  OpenPosition,
+  AccountReport,
+  SavedWorkspace,
+  StrategyRule,
+} from '../types/trading.ts'
+import { isMetaTraderPlatform } from '../types/trading.ts'
+export function isCurrency(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Z][A-Z0-9]{2,7}$/.test(value)
+}
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+function finite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+function hasTradeFields(value: unknown): value is Record<string, unknown> {
+  return (
+    isRecord(value) &&
+    ['id', 'time', 'symbol', 'direction', 'strategy', 'magic', 'comment'].every(
+      (k) => typeof value[k] === 'string',
+    ) &&
+    ['net', 'profit', 'commission', 'swap', 'volume'].every((k) =>
+      finite(value[k]),
+    ) &&
+    (value.fee === undefined || finite(value.fee)) &&
+    (value.openTime === undefined || typeof value.openTime === 'string') &&
+    (value.openingTimeKnown === undefined || typeof value.openingTimeKnown === 'boolean') &&
+    ['openPrice', 'closePrice', 'marketPrice', 'durationMinutes'].every(
+      (k) => value[k] === undefined || value[k] === null || finite(value[k]),
+    )
+  )
+}
+function isTrade(value: unknown): value is Trade {
+  return (
+    hasTradeFields(value) &&
+    (value.direction === 'buy' || value.direction === 'sell')
+  )
+}
+function isLedger(value: unknown): value is LedgerRecord {
+  return (
+    hasTradeFields(value) &&
+    typeof value.orderId === 'string' &&
+    (value.positionId === undefined || typeof value.positionId === 'string') &&
+    (value.timeMsc === undefined || finite(value.timeMsc)) &&
+    typeof value.entry === 'string' &&
+    typeof value.openTime === 'string' &&
+    (value.balance === null || finite(value.balance))
+  )
+}
+function isOpenPosition(value: unknown): value is OpenPosition {
+  return (
+    isTrade(value) &&
+    typeof value.openTime === 'string' &&
+    'openingCost' in value &&
+    finite(value.openingCost)
+  )
+}
+function isReport(value: unknown): value is AccountReport {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.cashflows) &&
+    (value.platform === undefined || isMetaTraderPlatform(value.platform)) &&
+    (value.kind === undefined || (value.kind === 'backtest' && isMetaTraderPlatform(value.platform))) &&
+    value.cashflows.every(isLedger) &&
+    Array.isArray(value.openPositions) &&
+    value.openPositions.every(isOpenPosition) &&
+    [
+      'cashflowNet',
+      'openingCosts',
+      'closedNet',
+      'closedProfit',
+      'closedCommission',
+      'closedSwap',
+      'strategyMatched',
+    ].every((k) => finite(value[k])) &&
+    typeof value.hasMagic === 'boolean' &&
+    (value.balanceSource === undefined || value.balanceSource === 'reported' || value.balanceSource === 'reconstructed') &&
+    [
+      'initial',
+      'periodStart',
+      'ledgerEndBalance',
+      'ledgerChange',
+      'reconciliationDifference',
+      'balance',
+      'equity',
+      'floating',
+      'net',
+      'grossProfit',
+      'grossLoss',
+      'count',
+      'factor',
+      'sharpe',
+      'winningTrades',
+      'winRate',
+      'initialDeposit',
+    ].every((k) => value[k] === undefined || finite(value[k])) &&
+    [
+      'account',
+      'accountId',
+      'company',
+      'server',
+      'currency',
+      'date',
+      'expert',
+    ].every(
+      (k) => value[k] === undefined || typeof value[k] === 'string',
+    ) &&
+    (value.balanceCurve === undefined ||
+      (Array.isArray(value.balanceCurve) &&
+        value.balanceCurve.every(
+          (p) =>
+            isRecord(p) &&
+            typeof p.time === 'string' &&
+            finite(p.balance) &&
+            finite(p.drawdown) &&
+            finite(p.cashFlow),
+        )))
+  )
+}
+function isRule(value: unknown): value is StrategyRule {
+  return (
+    isRecord(value) &&
+    typeof value.name === 'string' && value.name.trim() !== '' &&
+    Array.isArray(value.prefixes) && value.prefixes.length > 0 &&
+    value.prefixes.every((prefix) => typeof prefix === 'string' && prefix.trim() !== '')
+  )
+}
+/** JSON/文件来自运行时：先校验，再交给带类型的响应式状态，不能直接断言为可信数据。 */
+export function parseSavedWorkspace(value: unknown): SavedWorkspace | null {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.trades) ||
+    !value.trades.every(isTrade) ||
+    !finite(value.initial) ||
+    value.initial <= 0 ||
+    !isCurrency(value.currency) ||
+    !Array.isArray(value.rules) ||
+    !value.rules.every(isRule) ||
+    typeof value.account !== 'string' ||
+    (value.sourceMode !== 'deals' && value.sourceMode !== 'positions') ||
+    (value.report !== null && !isReport(value.report))
+  )
+    return null
+  return {
+    trades: value.trades,
+    initial: value.initial,
+    currency: value.currency,
+    rules: value.rules,
+    account: value.account,
+    sourceMode: value.sourceMode,
+    report: value.report,
+  }
+}

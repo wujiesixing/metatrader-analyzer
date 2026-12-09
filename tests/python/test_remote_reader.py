@@ -1,0 +1,445 @@
+import asyncio
+import json
+import secrets
+import subprocess
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+from bridge.remote.remote_reader import (
+    BRIDGE_ROUTE, LocalReader, RemoteReader, index_sources, normalize_website_origins,
+    token_digest,
+)
+from bridge.remote.terminal_reader import HEALTH_IPC_TIMEOUT, IPC_TIMEOUT, LocalSource, ReadOnlyTerminals, Source
+
+
+class QueryAPI:
+    def __init__(self, sources):
+        self.active = None
+        self.connections = []
+        self.history_calls = []
+        self.after_orders = lambda: None
+        self.terminals = {
+            source.terminal: SimpleNamespace(path=str(Path(source.terminal).parent), data_path=source.data_path, connected=True)
+            for source in sources
+        }
+        self.accounts = {
+            source.terminal: SimpleNamespace(
+                login=int(source.login), server=source.server, company="Fixture", currency="USD",
+                balance=100 + index, credit=0, equity=100 + index, profit=0, margin=0, margin_free=100 + index,
+                trade_allowed=True, trade_expert=True,
+            )
+            for index, source in enumerate(sources)
+        }
+
+    def initialize(self, path, *, timeout):
+        if self.active is not None:
+            raise AssertionError("A second SDK connection overlapped the first one.")
+        self.connections.append((path, timeout))
+        self.active = path
+        return True
+
+    def shutdown(self):
+        self.active = None
+
+    def terminal_info(self):
+        return self.terminals[self.active]
+
+    def account_info(self):
+        return self.accounts[self.active]
+
+    def history_orders_get(self, start, end):
+        self.history_calls.append((self.active, "orders"))
+        self.after_orders()
+        return ()
+
+    def history_deals_get(self, start, end):
+        self.history_calls.append((self.active, "deals"))
+        return ()
+
+    def positions_get(self):
+        self.history_calls.append((self.active, "positions"))
+        return ()
+
+
+class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.origin = "https://analyzer.example"
+        self.token = secrets.token_urlsafe(32)
+        self.a = self.source("a", "Broker-A")
+        self.b = self.source("b", "Broker-B")
+        self.running = {Path(self.a.terminal): 1000, Path(self.b.terminal): 1001}
+        self.api = QueryAPI([self.a, self.b])
+        self.terminals = ReadOnlyTerminals(self.api, lambda: self.running.copy())
+        self.app = RemoteReader(
+            bridge_id=str(uuid4()), address="https://vps.example:8443", origin=self.origin,
+            access_digest=token_digest(self.token), sources=[self.a, self.b], terminals=self.terminals,
+        )
+
+    def source(self, suffix, broker):
+        return Source(f"account-{suffix}", f"Account {suffix}", "123", broker,
+                      str(self.root / suffix / "terminal64.exe"), str(self.root / f"data-{suffix}"))
+
+    async def request(self, path=BRIDGE_ROUTE, *, method="GET", origin=None, token=True, host="vps.example:8443", scheme="https", query=b""):
+        headers = [(b"host", host.encode())]
+        if origin != "":
+            headers.append((b"origin", (origin or self.origin).encode()))
+        if token:
+            headers.append((b"authorization", ("Bearer " + (self.token if token is True else token)).encode()))
+        if method == "OPTIONS":
+            headers.extend([
+                (b"access-control-request-method", b"GET"),
+                (b"access-control-request-headers", b"authorization"),
+            ])
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        await self.app({
+            "type": "http", "method": method, "path": path, "scheme": scheme,
+            "query_string": query, "headers": headers,
+        }, None, send)
+        return sent[0]["status"], dict(sent[0]["headers"]), json.loads(sent[1]["body"] or b"null")
+
+    async def test_preflight_auth_and_methods(self):
+        status, headers, _ = await self.request(method="OPTIONS", token=False)
+        self.assertEqual(status, 204)
+        self.assertEqual(headers[b"access-control-allow-origin"], self.origin.encode())
+        self.assertEqual(headers[b"access-control-allow-methods"], b"GET")
+        self.assertEqual((await self.request(token=False))[0], 401)
+        self.assertEqual((await self.request(token="x" * 43))[0], 401)
+        self.assertEqual((await self.request(method="POST"))[0], 405)
+        self.assertEqual((await self.request("/v1/snapshot"))[0], 404)
+        self.assertEqual((await self.request(query=b"login=123"))[0], 404)
+        self.assertEqual((await self.request(scheme="http"))[0], 403)
+        self.assertEqual((await self.request(host="other.example"))[0], 403)
+        status, headers, _ = await self.request(origin="https://other.example")
+        self.assertEqual(status, 403)
+        self.assertNotIn(b"access-control-allow-origin", headers)
+        self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot", method="POST"))[0], 405)
+        self.assertEqual(self.api.connections, [])
+
+    async def test_roster_and_snapshot_use_the_current_protocol(self):
+        status, _, roster = await self.request(BRIDGE_ROUTE)
+        self.assertEqual(status, 200)
+        self.assertEqual(roster["protocol"], "metatrader-analyzer-bridge")
+        self.assertEqual((await self.request(BRIDGE_ROUTE, token=False))[0], 401)
+        self.assertEqual((await self.request(BRIDGE_ROUTE, method="POST"))[0], 405)
+        status, _, snapshot = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+        self.assertEqual(status, 200, snapshot)
+        self.assertEqual(snapshot["sourceId"], self.a.id)
+        self.assertEqual(snapshot["snapshot"]["format"], "metatrader-analyzer-snapshot")
+
+    def configure_websites(self, addresses, local):
+        common = dict(bridge_id=self.app.bridge_id, access_digest=token_digest(self.token), terminals=self.terminals)
+        if local:
+            self.app = LocalReader(**common, origins=[addresses], sources=[LocalSource.from_path(Path(self.a.terminal))])
+        else:
+            self.app = RemoteReader(**common, address="https://vps.example:8443", origin=addresses, sources=[self.a])
+
+    async def test_website_lists_allow_only_the_configured_origins(self):
+        development = "http://127.0.0.1:5173"
+        origins = f"{self.origin}/analyzer/， {development}/, {self.origin}"
+        self.assertEqual(normalize_website_origins([origins]), (self.origin, development))
+        for local in (False, True):
+            with self.subTest(loopback=local):
+                self.configure_websites(origins, local)
+                transport = dict(host="127.0.0.1:8765", scheme="http") if local else {}
+                for address in (self.origin, development):
+                    status, headers, _ = await self.request(BRIDGE_ROUTE, origin=address, **transport)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(headers[b"access-control-allow-origin"], address.encode())
+                status, headers, _ = await self.request(BRIDGE_ROUTE, origin="http://127.0.0.1:5174", **transport)
+                self.assertEqual(status, 403)
+                self.assertNotIn(b"access-control-allow-origin", headers)
+
+    async def test_wildcard_allows_any_website_with_a_pairing_code(self):
+        for local in (False, True):
+            with self.subTest(loopback=local):
+                self.configure_websites(" * ", local)
+                origin = "https://independent.example"
+                transport = dict(host="127.0.0.1:8765", scheme="http") if local else {}
+                status, headers, _ = await self.request(BRIDGE_ROUTE, method="OPTIONS", token=False, origin=origin, **transport)
+                self.assertEqual(status, 204)
+                self.assertEqual(headers[b"access-control-allow-origin"], b"*")
+                self.assertEqual(headers[b"access-control-allow-headers"], b"Authorization")
+                self.assertNotIn(b"access-control-allow-credentials", headers)
+                self.assertEqual((await self.request(BRIDGE_ROUTE, origin=origin, token=False, **transport))[0], 401)
+                self.assertEqual((await self.request(BRIDGE_ROUTE, origin=origin, token="x" * 43, **transport))[0], 401)
+                self.assertEqual((await self.request(BRIDGE_ROUTE, origin=origin, **transport))[0], 200)
+                self.assertEqual((await self.request(BRIDGE_ROUTE, origin="", **transport))[0], 403)
+                self.assertEqual((await self.request(BRIDGE_ROUTE, origin=origin, method="POST", **transport))[0], 405)
+                self.assertEqual((await self.request(BRIDGE_ROUTE, origin=origin, host="wrong.example",
+                                                     scheme=transport.get("scheme", "https")))[0], 403)
+
+    def test_website_lists_reject_invalid_entries_or_a_mixed_wildcard(self):
+        for addresses in ("", "*,https://analyzer.example", "https://analyzer.example,", "https://*",
+                          "https://account:password@analyzer.example"):
+            with self.subTest(addresses=addresses):
+                with self.assertRaises(ValueError):
+                    self.configure_websites(addresses, local=False)
+
+    async def test_custom_loopback_port_and_host_check(self):
+        self.app = LocalReader(
+            bridge_id=str(uuid4()), origins=[self.origin], access_digest=token_digest(self.token),
+            sources=[LocalSource.from_path(Path(self.a.terminal))], terminals=self.terminals,
+            host="::1", port=9180,
+        )
+        status, _, roster = await self.request(BRIDGE_ROUTE, host="[::1]:9180", scheme="http")
+        self.assertEqual(status, 200)
+        self.assertEqual(roster["sources"][0]["login"], "123")
+        self.assertEqual((await self.request(BRIDGE_ROUTE, host="vps.example:9180", scheme="http"))[0], 403)
+
+    async def test_independent_fixed_accounts(self):
+        status, headers, data = await self.request()
+        self.assertEqual(status, 200)
+        self.assertEqual(headers[b"cache-control"], b"no-store")
+        self.assertEqual([row["status"] for row in data["sources"]], ["ready", "ready"])
+        self.assertNotIn("terminal", data["sources"][0])
+        selected = (self.a, self.b)
+        responses = await asyncio.gather(*(self.request(f"{BRIDGE_ROUTE}/{source.id}/snapshot") for source in selected))
+        for index, (source, (status, _, data)) in enumerate(zip(selected, responses)):
+            self.assertEqual(status, 200)
+            self.assertEqual(data["sourceId"], source.id)
+            self.assertEqual(data["snapshot"]["account"]["server"], source.server)
+            self.assertEqual(data["snapshot"]["account"]["balance"], 100 + index)
+        self.assertIsNone(self.api.active)
+
+    async def test_roster_distinguishes_mt5_health_and_preserves_bound_identity(self):
+        self.configure_websites(self.origin, local=False)
+        account = self.api.accounts[self.a.terminal]
+        terminal = self.api.terminals[self.a.terminal]
+        for expected, connected, active_account in (
+            ("disconnected", False, account),
+            ("not_signed_in", True, None),
+            ("account_mismatch", True, SimpleNamespace(login=456, server=self.a.server)),
+            ("ready", True, account),
+        ):
+            with self.subTest(expected=expected):
+                self.terminals.health.clear()
+                terminal.connected = connected
+                self.api.accounts[self.a.terminal] = active_account
+                status, _, roster = await self.request()
+                self.assertEqual(status, 200)
+                row = roster["sources"][0]
+                self.assertEqual((row["status"], row["login"], row["server"]),
+                                 (expected, self.a.login, self.a.server))
+        with patch.object(self.api, "initialize", return_value=False):
+            self.terminals.health.clear()
+            _, _, roster = await self.request()
+            self.assertEqual(roster["sources"][0]["status"], "terminal_unavailable")
+        with patch.object(self.terminals, "processes", side_effect=OSError("Process scan failed")):
+            _, _, roster = await self.request()
+            self.assertEqual(roster["sources"][0]["status"], "terminal_unavailable")
+        self.assertEqual(self.api.history_calls, [])
+
+    async def test_desktop_and_http_rosters_share_probe_and_never_cache_history_authority(self):
+        self.configure_websites(self.origin, local=False)
+        executable = Path(self.a.terminal)
+        local = LocalSource.from_path(executable)
+        desktop, (_, _, roster) = await asyncio.gather(
+            asyncio.to_thread(self.terminals.roster, [local]), self.request(),
+        )
+        row = roster["sources"][0]
+        self.assertEqual((row["status"], row["checkedAt"]), ("ready", desktop[0]["checkedAt"]))
+        self.assertEqual(self.api.connections, [(self.a.terminal, HEALTH_IPC_TIMEOUT)])
+        self.assertEqual(self.api.history_calls, [])
+
+        self.api.accounts[self.a.terminal].login = 456
+        _, _, roster = await self.request()
+        self.assertEqual(roster["sources"][0]["status"], "ready")
+        status, _, rejected = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+        self.assertEqual((status, rejected), (409, {"code": "account_mismatch"}))
+        self.assertEqual(self.api.connections[-1], (self.a.terminal, IPC_TIMEOUT))
+        self.assertEqual(self.api.history_calls, [])
+        _, _, roster = await self.request()
+        self.assertEqual(roster["sources"][0]["status"], "account_mismatch")
+        self.assertEqual(len(self.api.connections), 3)
+
+        self.api.accounts[self.a.terminal].login = int(self.a.login)
+        self.running[executable] += 1
+        _, _, roster = await self.request()
+        self.assertEqual(roster["sources"][0]["status"], "ready")
+        self.assertEqual(len(self.api.connections), 4)
+        self.running.pop(executable)
+        _, _, roster = await self.request()
+        self.assertEqual(roster["sources"][0]["status"], "offline")
+        self.assertEqual(len(self.api.connections), 4)
+
+    async def test_busy_sdk_defers_checking_and_does_not_replay_an_expired_disconnect(self):
+        self.configure_websites(self.origin, local=False)
+        executable = Path(self.a.terminal)
+        with self.terminals.lock:
+            _, _, roster = await asyncio.wait_for(self.request(), timeout=2)
+        row = roster["sources"][0]
+        self.assertEqual((row["status"], row["checkedAt"]), ("checking", 0))
+        self.assertEqual(self.api.connections, [])
+
+        self.api.terminals[self.a.terminal].connected = False
+        _, _, roster = await self.request()
+        self.assertEqual(roster["sources"][0]["status"], "disconnected")
+        sample = self.terminals.health[executable]
+        self.terminals.health[executable] = replace(sample, valid_until=0)
+        self.api.terminals[self.a.terminal].connected = True
+        with self.terminals.lock:
+            _, _, roster = await asyncio.wait_for(self.request(), timeout=2)
+        row = roster["sources"][0]
+        self.assertEqual((row["status"], row["checkedAt"]), ("checking", sample.checked_at))
+        self.assertEqual(len(self.api.connections), 1)
+        _, _, roster = await self.request()
+        self.assertEqual(roster["sources"][0]["status"], "ready")
+
+    async def test_roster_budget_defers_remaining_probes_until_next_pass(self):
+        from bridge.remote import terminal_reader
+
+        ticks = 100.0
+        real_time = terminal_reader.time
+        probe = self.terminals.probe_health
+
+        def probe_past_budget(path, pid):
+            nonlocal ticks
+            ticks += terminal_reader.HEALTH_SCAN_BUDGET + 0.1
+            return probe(path, pid)
+
+        with (patch.object(terminal_reader, "time", SimpleNamespace(time=real_time.time, monotonic=lambda: ticks)),
+              patch.object(self.terminals, "probe_health", side_effect=probe_past_budget)):
+            _, _, roster = await self.request()
+            self.assertEqual([row["status"] for row in roster["sources"]], ["ready", "checking"])
+            self.assertEqual(len(self.api.connections), 1)
+            _, _, roster = await self.request()
+            self.assertEqual([row["status"] for row in roster["sources"]], ["ready", "ready"])
+        self.assertEqual(len(self.api.connections), 2)
+        self.assertEqual(self.api.history_calls, [])
+
+    async def test_sharing_and_unsharing_apply_to_the_running_reader(self):
+        for local in (False, True):
+            with self.subTest(loopback=local):
+                self.configure_websites(self.origin, local)
+                transport = dict(host="127.0.0.1:8765", scheme="http") if local else {}
+                source = next(iter(self.app.sources.values()))
+                route = f"{BRIDGE_ROUTE}/{source.id}/snapshot"
+                self.assertEqual((await self.request(route, **transport))[0], 200)
+
+                self.app.sources = index_sources([])
+                status, _, roster = await self.request(BRIDGE_ROUTE, **transport)
+                self.assertEqual(status, 200)
+                self.assertEqual(roster["sources"], [])
+                status, _, result = await self.request(route, **transport)
+                self.assertEqual((status, result), (404, {"code": "remote_source_not_found"}))
+
+                self.app.sources = index_sources([replace(source)])
+                status, _, roster = await self.request(BRIDGE_ROUTE, **transport)
+                self.assertEqual(status, 200)
+                self.assertEqual([item["id"] for item in roster["sources"]], [source.id])
+                self.assertEqual((await self.request(route, **transport))[0], 200)
+
+    async def test_unshared_binding_is_omitted_from_an_in_progress_roster(self):
+        def unshare():
+            self.app.sources = index_sources([self.b])
+            return self.running.copy()
+
+        with patch.object(self.terminals, "processes", side_effect=unshare):
+            status, _, roster = await self.request(BRIDGE_ROUTE)
+        self.assertEqual(status, 200)
+        self.assertEqual([item["id"] for item in roster["sources"]], [self.b.id])
+
+    async def test_queued_snapshot_for_a_replaced_binding_does_not_read_history(self):
+        self.app.read_slots = asyncio.Semaphore(0)
+        pending = asyncio.create_task(self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot"))
+        await asyncio.sleep(0)
+        self.app.sources = index_sources([replace(self.a), self.b])
+        self.app.read_slots.release()
+        status, _, result = await pending
+        self.assertEqual((status, result), (404, {"code": "remote_source_not_found"}))
+        self.assertEqual(self.api.history_calls, [])
+
+    async def test_snapshot_discards_results_when_sharing_changes_during_the_read(self):
+        self.api.after_orders = lambda: setattr(self.app, "sources", index_sources([replace(self.a), self.b]))
+        status, _, result = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+        self.assertEqual((status, result), (404, {"code": "remote_source_not_found"}))
+        self.assertTrue(self.api.history_calls)
+        self.assertIsNone(self.api.active)
+
+    async def test_changed_account_is_rejected_before_querying_history(self):
+        self.api.accounts[self.a.terminal].server = self.b.server
+        status, _, data = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+        self.assertEqual((status, data), (409, {"code": "account_mismatch"}))
+        self.assertEqual(self.api.history_calls, [])
+        self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{self.b.id}/snapshot"))[0], 200)
+
+    async def test_account_change_during_read_discards_results(self):
+        self.api.after_orders = lambda: setattr(self.api.accounts[self.a.terminal], "login", 456)
+        status, _, data = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+        self.assertEqual((status, data), (409, {"code": "account_mismatch"}))
+        self.assertEqual(self.api.history_calls, [(self.a.terminal, "orders")])
+        self.assertIsNone(self.api.active)
+
+    async def test_stopped_terminal_never_initializes_and_restarted_terminal_discards_results(self):
+        path = Path(self.a.terminal)
+        self.running.pop(path)
+        self.assertEqual((await self.request())[2]["sources"][0]["status"], "offline")
+        status, _, data = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+        self.assertEqual((status, data), (409, {"code": "offline"}))
+        self.assertNotIn(str(path), [terminal for terminal, _ in self.api.connections])
+        self.running[path] = 1002
+        self.api.after_orders = lambda: self.running.update({path: 1003})
+        status, _, data = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+        self.assertEqual((status, data), (409, {"code": "offline"}))
+
+    async def test_wrong_data_folder_and_incomplete_history_are_rejected(self):
+        self.api.terminals[self.a.terminal].data_path = self.b.data_path
+        status, _, data = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+        self.assertEqual((status, data), (409, {"code": "terminal_mismatch"}))
+        self.assertEqual(self.api.history_calls, [])
+        self.api.terminals[self.a.terminal].data_path = self.a.data_path
+        with patch.object(self.api, "history_deals_get", return_value=None):
+            status, _, data = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+        self.assertEqual((status, data), (409, {"code": "history_unavailable"}))
+        with patch("bridge.remote.remote_reader.MAX_SNAPSHOT_BYTES", 10):
+            status, _, data = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+        self.assertEqual((status, data), (502, {"code": "history_unavailable"}))
+
+    async def test_mt5_snapshot_does_not_follow_redirected_data_folder(self):
+        registered = Path(self.a.data_path)
+        replacement = Path(self.b.data_path)
+        self.api.terminals[self.a.terminal].data_path = str(replacement)
+        resolve = Path.resolve
+
+        def resolve_with_redirect(path, *args, **kwargs):
+            return replacement if path == registered else resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", resolve_with_redirect):
+            status, _, data = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+        self.assertEqual((status, data), (409, {"code": "terminal_mismatch"}))
+        self.assertEqual(self.api.history_calls, [])
+
+    async def test_remote_client_can_only_read_registered_sources(self):
+        self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/unknown/snapshot"))[0], 404)
+        self.assertEqual(self.api.connections, [])
+        with self.assertRaises(ValueError):
+            Source("../account-a", "Invalid", "123", self.a.server, self.a.terminal, self.a.data_path)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows process restriction")
+    async def test_windows_job_blocks_process_creation(self):
+        script = """
+import subprocess
+import sys
+from bridge.remote.windows_terminals import prevent_terminal_launch
+prevent_terminal_launch()
+try:
+    subprocess.run([sys.executable, "-c", "pass"], check=True)
+except OSError:
+    sys.exit(0)
+sys.exit(1)
+"""
+        result = await asyncio.to_thread(subprocess.run, [sys.executable, "-c", script], capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))

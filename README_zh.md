@@ -1,0 +1,197 @@
+# MetaTrader Analyzer
+
+[English](README.md)
+
+在浏览器分析 MetaTrader 4 和 MetaTrader 5 的交易历史。交易历史、账户设置和策略规则都保存在当前浏览器。
+
+## 目录
+
+- [快速开始](#快速开始)
+- [导入报告](#导入报告)
+- [连接 MT4/MT5](#连接-mt4mt5)
+  - [设置 MetaTrader Analyzer Bridge](#设置-metatrader-analyzer-bridge)
+  - [设置 MT4 读取器](#设置-mt4-读取器)
+  - [登录系统后自动启动终端](#登录系统后自动启动终端)
+  - [在浏览器中读取账户](#在浏览器中读取账户)
+  - [自动 HTTPS 证书原理](#自动-https-证书原理)
+  - [运行命令行脚本](#运行命令行脚本)
+- [刷新已连接的账户](#刷新已连接的账户)
+- [终端状态与邮件提醒](#终端状态与邮件提醒)
+- [备份与恢复数据](#备份与恢复数据)
+- [分析交易](#分析交易)
+  - [策略归类与相关性](#策略归类与相关性)
+  - [统计口径](#统计口径)
+- [开源许可](#开源许可)
+
+## 快速开始
+
+打开网站，按交易数据的来源选择一种方式。 [MetaTrader Analyzer](https://wujiesixing.github.io/metatrader-analyzer/)
+
+- **已有报告，或准备从终端导出。** 按[导入报告](#导入报告)的步骤操作。
+- **MT4 或 MT5 运行在当前电脑或 Windows VPS。** 打开「连接 MT4/MT5」，按 [MetaTrader Analyzer Bridge 连接步骤](#连接-mt4mt5)操作。
+
+导入或读取成功后，网页会选中刚保存的数据。在侧栏点「账户总览」看汇总，或点「交易记录」核对每笔记录。用「分析数据」切换已保存的报告和终端账户。
+
+## 导入报告
+
+1. 从桌面终端导出要分析的账户历史或策略测试报告。
+   - **MT4**。打开「查看 → 终端 → 账户历史」，右键选择「全部历史」或自定义时间范围，再选「保存为报告」或「保存为详细报告」，导出 HTML。 [MT4 账户历史报告](https://www.metatrader4.com/en/trading-platform/help/overview/terminal/terminal_account_history)
+   - **MT5**。打开「查看 → 工具箱 → 历史」，右键选择时间范围，再从「报告」菜单导出 HTML 或 Excel。 [MT5 历史报告说明](https://www.metatrader5.com/zh/terminal/help/trading_advanced/history_report)
+   - **策略测试器**。单次回测完成后，MT4 在「结果」或「报告」中保存 HTML。MT5 从回测结果导出 HTML 或 Excel 格式的 `ReportTester` 文件。 [MT4 测试结果](https://www.metatrader4.com/en/trading-platform/help/autotrading/tester/tester_results) · [MT5 策略测试](https://www.metatrader5.com/zh/terminal/help/algotrading/testing)
+2. 在网页点「导入报告」，选择文件或把报告拖入上传区域。支持 `.xlsx`、`.xls`、`.csv`、`.html` 和 `.htm`。
+3. 弹窗关闭后，打开「交易记录」核对数据。「分析数据」列表会显示「导入的报告」标记。再次导入同一平台、券商服务器和账号的历史报告，会更新已导入的条目并保留策略规则。同一账号的桥接数据单独保存。缺少服务器或账号的报告也会单独保存。
+
+策略测试报告会在「分析数据」列表中单独保存，并标记为「MT4 回测」或「MT5 回测」。重新导入导出的 Excel 或恢复 JSON 备份时，也会保留回测标记。
+
+自行整理表格时，先在导入窗口点「下载示例模板」并保留表头。至少要有「时间」或开平仓时间、「品种」、「类型」（如「买入」或「卖出」）和「利润」。订单、手数、费用、Magic、备注和价格可选。网页读取第一个能识别的工作表。
+
+## 连接 MT4/MT5
+
+### 设置 MetaTrader Analyzer Bridge
+
+1. 在网页点「连接 MT4/MT5」，下载适用于运行终端的电脑的 MetaTrader Analyzer Bridge。Windows x64 用户在终端所在的 Windows 会话中打开 `MetaTraderAnalyzerBridge-Windows-x64-1.0.0.exe`。
+2. 在「MT4/MT5 终端」中勾选要共享的终端。点第一列表头的复选框可以全选或取消全选。未运行的终端可以先勾选。远程模式下，新勾选的终端启动并通过账户验证后才会对网页开放。找不到安装时，点「添加终端」，MT4 选 `terminal.exe`，MT5 选 `terminal64.exe`。同时运行多个终端时，每个终端使用独立的安装目录。
+3. 填写「桥接地址（域名 / IP）」和「端口」。桥接地址指运行 MetaTrader Analyzer Bridge 的电脑，必须能从查看数据的浏览器访问。填写远程地址后会显示「HTTPS 证书」。
+
+   | 浏览器所在位置 | 桥接地址 | 端口 | HTTPS 证书 |
+   | --- | --- | --- | --- |
+   | 和终端在同一台电脑 | `localhost`、`127.0.0.1` 或留空 | `8765` 或留空 | 无需设置 |
+   | 另一台电脑，例如 Windows VPS | 运行 MetaTrader Analyzer Bridge 的电脑可被访问的域名或 IP | 空闲端口，例如 `8443` | **自动签发（Let's Encrypt）**或**使用已有 PEM 文件** |
+
+4. 在「允许连接的网页地址」中填写浏览器打开的 MetaTrader Analyzer 地址。多个地址用逗号分隔。单独填写 `*` 可允许任意网页凭有效配对码连接。只列出平时使用的网址，可以把连接范围限制到这些网站。
+5. 点「连接设置」右上角、标题旁的「启动桥接」，按 Windows 提示授权。使用自动签发时，接受 Let's Encrypt 订阅者协议。「端口」下方提示需要放行的桥接端口，跨设备连接时也要在 VPS 云防火墙或路由器放行。自动签发所需的公网 TCP `80` 显示在证书选项下方。
+
+桥接按网站的协议、域名或 IP 及端口匹配网页来源。同一来源下的多个页面共用一条配置。正式版预填项目网站地址。
+
+MetaTrader Analyzer Bridge 首次使用时自动生成配对码，通过当前 Windows 用户保护后保存，重启会沿用。要更换配对码，先停止桥接，再点「配对码」旁的「重置」。 [Windows 数据保护 API](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
+
+| 平台 | 启动 MetaTrader Analyzer Bridge |
+| --- | --- |
+| Windows x64 | 双击下载的 `.exe`，程序已包含 Python 和桥接依赖。 |
+| macOS（Wine 试用） | 解压 `MetaTraderAnalyzerBridge-macOS-Wine-1.0.0.zip` 并打开 `MetaTraderAnalyzerBridge.command`，使用终端所在的 64 位 Wine 环境。 |
+| Linux（Wine 试用） | 解压 `MetaTraderAnalyzerBridge-Linux-Wine-1.0.0.tar.gz`，运行 `MetaTraderAnalyzerBridge.desktop`，或将 `MetaTraderAnalyzerBridge.sh` 作为程序运行。使用终端所在的 64 位 Wine 前缀。 |
+
+同时存在 MT4 和 MT5 的默认前缀时，启动器优先选 MT5。要连接单独前缀中的 MT4，或使用自定义 Wine 安装，可通过 `WINEPREFIX` 和 `METATRADER_ANALYZER_BRIDGE_WINE` 指定。 [MT4 macOS 安装说明](https://www.metatrader4.com/en/trading-platform/help/userguide/install_mac) · [MT4 Linux 安装说明](https://www.metatrader4.com/en/trading-platform/help/userguide/install_linux) · [MT5 macOS 安装说明](https://www.metatrader5.com/en/terminal/help/start_advanced/install_mac) · [MT5 Linux 安装说明](https://www.metatrader5.com/en/terminal/help/start_advanced/install_linux)
+
+Windows 程序的下载记录较少时，Edge 可能显示 SmartScreen 提示。请核对文件来自项目网站或 GitHub 仓库的 Releases，再选择保留。 [GitHub Releases](https://github.com/wujiesixing/metatrader-analyzer/releases) · [Microsoft SmartScreen 说明](https://support.microsoft.com/zh-cn/edge/how-can-smartscreen-help-protect-me-in-microsoft-edge)
+
+「登录系统后启动」「最小化到系统托盘」和「启动时检查更新」默认勾选。开启「自动启动选中的 MT4/MT5」后，打开 MetaTrader Analyzer Bridge 或点「启动桥接」时，程序会打开已勾选且尚未运行的终端。每个终端会加载自己的设置和已保存的登录状态。
+
+首次打开 MetaTrader Analyzer Bridge 时，桥接处于停止状态。之后打开程序或登录系统时，会恢复上次成功启动或主动停止的状态。开启「最小化到系统托盘」后，桥接运行或停止时都显示托盘图标，最小化或关闭窗口会收进托盘。用托盘菜单的「退出」结束程序，下次启动会恢复退出前的桥接状态。
+
+检查更新会读取发布的版本清单，发现新版本后可点「下载新版」获取相应下载包。再次打开程序会唤回已有窗口。覆盖或移动程序后，从新位置打开并启动桥接，就会更新自启动路径。
+
+### 设置 MT4 读取器
+
+1. 在桥接的「MT4/MT5 终端」列表勾选 MT4。能定位数据目录时，程序会自动安装内置读取器。如果提示选择目录，点击「设置 MT4 读取器」，并按提示选择对应的 MT4 终端。正确的目录见 MT4「文件 → 打开数据文件夹」。 [MT4 数据目录说明](https://www.metatrader4.com/en/trading-platform/help/userguide/start_comm)
+2. 在每套要共享的 MT4 中，首次设置时在「导航器 → 指标」刷新列表，再手动把 **MetaTraderAnalyzerReader** 挂到一张图表。自己打开的终端和桥接程序启动的终端都按这一步操作。 [MT4 自定义指标说明](https://www.metatrader4.com/en/trading-platform/help/autotrading/custom_indicators/custom_indicators_setup)
+3. 确认 MT4 登录了要读取的账户。在「账户历史」中选择「全部历史」，以读取终端可用的完整历史。读取期间保持终端和读取器图表运行。 [MQL4 历史范围说明](https://docs.mql4.com/en/trading/ordershistorytotal)
+
+MT4 读取器是只读指标，桥接请求时才通过终端的本地文件区读取交易。MT5 采用官方 Python 接口直接读取。 [MT5 Python 接口](https://www.mql5.com/en/docs/python_metatrader5)
+
+### 登录系统后自动启动终端
+
+1. 在运行终端的电脑上登录要读取的账户。希望终端启动后自动登录时，在终端内保存登录信息。
+2. 在 MetaTrader Analyzer Bridge 的终端列表勾选要读取的终端，并开启「登录系统后启动」和「自动启动选中的 MT4/MT5」。
+3. 点一次「启动桥接」保存设置并登记自启动。下次登录 Windows 时，MetaTrader Analyzer Bridge 会启动选中且尚未运行的终端，并恢复桥接的上次状态。希望下次登录时自动开始桥接，就在桥接运行时从托盘退出程序。等终端连上券商后，就能在网页读取账户。
+
+如果 Windows 任务计划和 MetaTrader Analyzer Bridge 在登录时同时启动同一个终端，两边可能都查到终端尚未运行，并各发起一次启动。保留原任务时，取消 MetaTrader Analyzer Bridge 的「自动启动选中的 MT4/MT5」，保留「登录系统后启动」。MetaTrader Analyzer Bridge 可以先打开，等任务计划在同一 Windows 会话启动终端后，再识别终端。
+
+### 在浏览器中读取账户
+
+1. 打开网页的「连接 MT4/MT5」，分别填写桥接的「域名 / IP」和「端口」。本机访问时，默认值是 `127.0.0.1` 和 `8765`。浏览器询问时，允许此网站访问本机网络。 [Chrome 本地网络访问说明](https://developer.chrome.com/blog/local-network-access)
+2. 选中并复制桥接程序「配对码」输入框里的文字，粘贴到网页的「配对码」，点「获取终端账户」。在「选择账户」里选中正在运行的账户，再点「读取账户」。
+3. 要读取其他账户，重新打开「连接 MT4/MT5」，从「已保存的连接」中选择地址，或填写另一个地址，再获取终端账户。用侧栏的「分析数据」切换已读取的历史。
+
+「记住配对码」默认开启。成功连接后，浏览器按域名或 IP 与端口保存配对码。取消勾选可清除已保存的配对码，本次页面仍可继续使用。点「移除连接」可清除已保存的连接。MetaTrader Analyzer Bridge 只读获取选定终端的数据，账户登录和切换在终端中完成。通过其他设备访问时，终端会绑定勾选后首次通过验证的账户。终端换号后，取消勾选该终端，再重新勾选即可绑定新账户。
+
+桥接启动中或运行时都可以勾选或取消勾选终端。取消后，网页无法继续从该终端读取数据。点「获取终端账户」可更新列表，浏览器已保存的历史仍可用于分析。
+
+### 自动 HTTPS 证书原理
+
+通过 `localhost` 或 `127.0.0.1` 等环回地址连接 MetaTrader Analyzer Bridge 时，桥接无需证书。MetaTrader Analyzer 网页可以照常使用原有的 HTTPS 地址。通过其他设备连接桥接时使用 HTTPS。自动签发时，Python `cryptography` 在运行桥接的电脑上生成 P-256 私钥和证书签名请求，Python `acme` 通过公网 TCP `80` 进行 HTTP-01 验证，由 Let's Encrypt 免费签发和续期。公网 IP 证书的有效期为 160 小时。私钥保存在运行桥接的电脑上。 [Let's Encrypt 签发原理](https://letsencrypt.org/how-it-works/) · [HTTP-01 验证](https://letsencrypt.org/docs/challenge-types/#http-01-challenge) · [IP 证书说明](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)
+
+如果使用已有证书，选「使用已有 PEM 文件」，指定与域名或 IP 匹配、受浏览器信任的证书链及私钥。MetaTrader Analyzer Bridge 会重载这些路径下续期后的文件。交易数据从 MetaTrader Analyzer Bridge 直达浏览器，分析和历史保存在当前浏览器。
+
+`localhost` 和 `127.0.0.1` 等环回地址无需配置入站防火墙。跨设备连接时，Windows 版可以为当前 MetaTrader Analyzer Bridge 程序放行配置的桥接端口。选择自动签发时，还会为签发和续期放行 TCP `80`。修改桥接端口、移动程序或升级时，Windows 可能要求重新授权。
+
+通过 Wine 运行时，远程连接由宿主系统的防火墙管理。macOS 如提示允许 Wine 接收入站连接，请授权。Linux 需在启用的防火墙中放行桥接端口，使用自动签发时一并放行 TCP `80`。如果系统限制 Wine 监听 TCP `80`，可以把公网 TCP `80` 转发到宿主机上一个空闲的非特权端口，并在运行启动器时将 `METATRADER_ANALYZER_BRIDGE_HTTP01_PORT` 设为该端口。 [macOS 防火墙](https://support.apple.com/zh-cn/guide/mac-help/mh34041/mac) · [Linux 特权端口](https://docs.kernel.org/networking/ip-sysctl.html#ip-variables)
+
+### 运行命令行脚本
+
+使用 MT4 时，脚本找到数据目录后会自动安装内置读取器。安装后，首次设置时手动将 **MetaTraderAnalyzerReader** 挂到一张图表。需要手动安装时，可从连接弹窗下载「MT4 读取器」，放入终端的 `MQL4/Indicators` 目录。 [设置 MT4 读取器](#设置-mt4-读取器)
+
+在「连接 MT4/MT5」中下载「Python 脚本」，然后在下载目录打开 PowerShell。可使用与桥接打包环境一致的 64 位 Windows Python 3.13。脚本监听 `127.0.0.1:8765`。将路径换成自己的安装位置。用多个 `--terminal` 参数指定多个终端，可重复填写 `--origin` 指定允许的网站。首次运行时，把命令行显示的配对码填入网页。脚本之后会沿用这个配对码，可用 `--reset-pairing-code` 重置。
+
+```powershell
+python -m pip install MetaTrader5==5.0.6231 uvicorn==0.55.0
+python .\MetaTraderAnalyzerBridge-Python-1.0.0.py --terminal "C:\Program Files (x86)\MetaTrader 4\terminal.exe" --terminal "C:\Program Files\MetaTrader 5\terminal64.exe"
+```
+
+## 刷新已连接的账户
+
+先从侧栏的「分析数据」选中要更新的账户，再点页面上方的「刷新终端数据」。终端此时需要登录到相同券商服务器和账号。如果弹出连接窗口，用桥接当前的配对码重新连接。刷新保留策略规则，现有筛选会应用到更新后的历史。刷新出错时仍可查看上次保存的数据。
+
+成功读取后，可勾选「每分钟自动刷新」。默认关闭，网页会记住选择。当前标签页可见且账户已连接时才自动刷新。连接异常时暂停，状态检查确认恢复后会继续。若交易历史读取失败，可手动刷新或从已保存的连接重新读取账户。
+
+## 终端状态与邮件提醒
+
+桌面桥接程序运行时会检查已勾选的终端。最小化到托盘后仍会继续检查。状态列会区分终端未运行、券商连接断开、未登录、终端无法读取及 MT4 读取器未就绪。远程终端当前账户与绑定账户不同时也会提示。要监控 MT4 券商连接，请通过「设置 MT4 读取器」更新读取器。若图表已经挂载旧读取器，更新后手动移除旧读取器，再挂载新版。 [MT4 连接状态](https://docs.mql4.com/check/isconnected) · [MT5 终端信息](https://www.mql5.com/en/docs/python_metatrader5/mt5terminalinfo_py)
+
+网页打开已连接的账户且有可用配对码时，约每 30 秒检查一次状态。预警会区分桥接程序无法连接和终端异常，恢复后自动消失。状态检查独立于交易历史的每分钟刷新。
+
+1. 在「启动与运行」中，勾选「自动启动选中的 MT4/MT5」左侧的「终端异常时发送邮件」，打开「邮件提醒」窗口。
+2. 填写邮箱服务商提供的 SMTP 服务器、端口和加密方式，以及发件邮箱、收件邮箱。需要认证时，填写 SMTP 用户名和邮箱授权码。
+3. 点击「发送测试邮件」，在收件箱确认是否收到。点击「保存」后开启提醒。若点击「取消」或直接关闭设置窗口，提醒保持关闭。
+
+取消勾选「终端异常时发送邮件」可关闭提醒，已保存的设置会保留。再次勾选会打开已保存的设置，点击「保存」后重新开启提醒。
+
+授权码由当前 Windows 用户或 Wine 配置加密保存。异常持续至少 30 秒才会发送，同一次异常只发送一次，恢复后再次异常才会重新提醒。关闭网页后，桌面程序仍可发送提醒。
+
+## 备份与恢复数据
+
+在「设置与备份 → 备份与恢复」中，「备份当前数据」导出当前选中的条目。保存了多份数据时，可用「备份全部数据」导出一个 JSON 文件。备份包含交易历史、资金流水、策略规则、账户设置和桥接关联。配对码独立保存，换浏览器或访问地址后可用原配对码重新连接。
+
+点「恢复备份」可读取旧版单条目备份和新版 JSON 备份。网页会先校验文件，覆盖已有条目之前会请你确认。备份中没有包含的条目仍可继续使用。
+
+## 分析交易
+
+- 支持中英文表头，HTML 在本机解析并保留报告原有时间。
+- MT4 以已平仓市价订单为统计来源，出入金单独计入资金流水。MT5 以已平仓持仓为统计来源，成交和订单用于补充开仓备注、余额变化与资金调整。只有成交时按开平仓成交还原持仓并合并部分平仓。缺少开仓记录的平仓成交仍计入盈亏，持仓方向由平仓方向反推，无法确认的开仓信息和反手成交的平仓手数留空。
+- 在「账户总览」「交易记录」「资金流水」「绩效分析」和「策略相关性」查看已加载账户的数据。筛选项支持日期、品种、策略、方向和星期。
+- 可将筛选后的交易导出为 Excel，交易原始备注和归类后的策略分别保存。也可打印或保存 PDF。在「设置与备份 → 已保存的数据」可以删除报告条目，或清除已连接账户的交易。连接账户清除后会保留条目、连接、账户设置和策略规则，点击「刷新终端数据」即可重新读取。「清除全部数据」会按条目的来源执行对应操作。
+
+历史持仓号与开仓订单关联，用于获取策略备注。止损和止盈的平仓备注不参与策略匹配。原报告未提供 Magic 时保留为空。
+
+### 策略归类与相关性
+
+1. 打开「策略管理」，填写策略名称，再展开「备注前缀」。搜索开仓备注并勾选一条或多条记录。「全选当前结果」会勾选当前显示的匹配项。选好后点「完成」，再点「保存规则」。
+2. 打开「策略相关性」，用「开始日期」和「结束日期」限定统计范围，两端日期均计入。「净盈亏」按平仓日期筛选，「开仓重合度」按可确认的开仓日期筛选，并包含未平仓持仓。「交易品种」和「策略」支持多选，并联动缩小可选范围。筛选项留空会包含全部可选值。分组可选择策略、品种或策略与品种。点「重置相关性设置」可恢复默认设置。
+3. 「净盈亏」默认采用 Spearman、按日统计，最少 **5** 个共同周期。Spearman 和 Pearson 的「最少共同周期」可输入 **3 或更大的整数**。「盈亏方向」的「最少可比周期」可输入 **1 或更大的整数**。按 Enter 或离开输入框后重新计算。
+4. 将鼠标移到矩阵单元格上，可以查看两组实际共同交易的周期数。拖动色条两端的滑块，可以查看指定数值范围内的格子。滑块上下限与矩阵格子使用相同的精度，系数最多两位小数，百分比最多一位小数。分组较多时，在矩阵内横向或纵向滚动可查看其他分组。组间没有计算结果时，图表上方会提示分组不足、共同周期不足或净盈亏无波动。需要按更长的周期比较时，在「统计周期」选择「按自然周」或「按自然月」。
+5. 要比较开仓时间，选择「开仓重合度」。「开仓时间窗口」可选 1、5、15 分钟，1、4 小时或 1 天。「每组最少活跃窗口」默认 **30**，可输入任意正整数。
+
+### 统计口径
+
+- 净盈亏为利润加上带符号的手续费、库存费和费用。盈利因子为盈利交易净额之和除以亏损交易净额绝对值。最大回撤和恢复因子基于已平仓盈亏累计曲线，剔除出入金和持仓浮动盈亏。
+- 账户余额曲线来自报告账本，或根据桥接成交和当前余额反推结算余额。信用单列。时间加权收益保留所选区间前的余额，剔除外部出入金后连乘各期收益。利息、手续费等计入余额变动。余额曲线与含浮动盈亏的净值快照分开显示。复合月均按覆盖的日历月份计算。
+- 夏普优先使用余额账本中剔除出入金影响后的日收益率。按策略等条件筛选或缺少账本时，每日已平仓净盈亏除以交易曲线上该日的期初余额。样本内的空闲工作日按零收益计入，采用总体标准差、零无风险利率和 √252 年化。无法定义时显示破折号。
+- 净盈亏矩阵按报告平仓日期汇总，可选按日、自然周（周一至周日）或自然月。每对分组只配对双方都发生过平仓交易的周期，有交易且净盈亏合计为零的周期也计入。样本不足或任一组净盈亏无波动时显示破折号。
+- Spearman 在配对后的周期内分别对各组的净盈亏排名，并列取平均名次。Pearson 衡量两组净盈亏合计金额之间的线性关系。 [NIST 的 Spearman 定义](https://www.itl.nist.gov/div898/software/dataplot/refman2/ch2/rankcorr.pdf) · [R 的成对排名说明](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/cor.html) · [SciPy 的 Pearson 定义](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.pearsonr.html)
+- **盈亏方向一致率**是在双方净盈亏均非零的共同周期里，同盈或同亏的比例。一盈一亏也计入分母。只有一个可比周期时，0% 或 100% 只描述该周期。两个分组经常同时盈利或经常同时亏损时，一致率可能很高。Spearman 和 Pearson 使用共同周期内完整的净盈亏金额。
+- 只有两个共同周期时，只要两组都有波动，Pearson 和 Spearman 的系数绝对值必为 1。基于少于 30 个共同周期的结果会标记为探索结果。 [SciPy 的两个样本情形说明](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.pearsonr.html)
+
+- **开仓重合度**使用已导入的平仓和未平仓持仓的开仓时刻，按报告时钟划分固定窗口。可选 1、5、15 分钟，1、4 小时或 1 个自然日，默认 5 分钟。每对分组只比较双方已知开仓日期范围的交集，每组每窗最多计一次。两组各自达到活跃窗口门槛后，用匹配窗口数除以至少一组开仓的窗口数。 [Jaccard 相似度](https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.distance.jaccard.html) · [MQL5 周期定义](https://www.mql5.com/en/docs/constants/chartconstants/enum_timeframes)
+- 开仓重合度里的 **计入反向持仓** 默认开启，双方在同一窗口开仓即匹配。关闭时需要窗口内至少有一个共同开仓方向。两种设置都以至少一组开仓的窗口数为分母。图表显示开仓时间覆盖，时间含义不明确的记录跳过。 [MQL5 成交时间和进出类型](https://www.mql5.com/en/docs/constants/tradingconstants/dealproperties)
+
+币种切换只影响显示。
+
+## 开源许可
+
+本项目的原创代码和文档采用 [MIT 许可证](LICENSE)。第三方组件遵循各自的许可证。
+
+分发原版、修改版或本项目的实质部分时，须一并保留 MIT 许可全文和版权声明。署名可写为 **MetaTrader Analyzer 由 wujiesixing 开发**，并附上[项目网站](https://wujiesixing.github.io/metatrader-analyzer)和 [GitHub 仓库](https://github.com/wujiesixing/metatrader-analyzer)。
+
+---
+
+[开发手册](docs/DEVELOPMENT_zh.md)

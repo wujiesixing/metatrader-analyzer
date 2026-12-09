@@ -1,0 +1,31 @@
+{
+  "name": "metatrader-analyzer",
+  "version": "1.0.0",
+  "description": "Local-first trade analytics for MetaTrader 4 and 5. Import account statements and backtest reports or connect through a read-only bridge. Analyze performance, drawdown, and strategy correlations in your browser.",
+  "keywords": ["metatrader", "metatrader4", "metatrader5", "mt4", "mt5", "trading-analytics", "trade-history", "backtest-analysis", "strategy-correlation", "drawdown", "local-first"],
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "node --import tsx --test tests/web/*.test.ts",
+    "typecheck": "vue-tsc --noEmit"
+  },
+  "dependencies": {
+    "echarts": "^6.0.0",
+    "lucide-vue-next": "^0.468.0",
+    "vue": "^3.5.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@vitejs/plugin-vue": "^6.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.3",
+    "vite": "^7.0.0",
+    "vue-tsc": "^3.3.13"
+  },
+  "packageManager": "pnpm@8.15.9+sha512.499434c9d8fdd1a2794ebf4552b3b25c0a633abcee5bb15e7b5de90f32f47b513aca98cd5cfd001c31f0db454bc3804edccd578501e4ca293a6816166bbd9f81"
+}

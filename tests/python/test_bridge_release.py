@@ -1,0 +1,122 @@
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import URLError
+
+from bridge.bridge_release import VERSION, check_for_update, package_names, remove_previous_packages
+from scripts.publish_bridge import publish_release, release_assets
+
+
+DOWNLOAD_BASE = "https://test.example/bridge-downloads/"
+major, minor, _ = map(int, VERSION.split("."))
+NEWER_VERSION = f"{major}.{minor + 10}.0"
+
+
+class BridgeReleaseTests(unittest.TestCase):
+    def response(self, manifest, url=DOWNLOAD_BASE + "manifest.json"):
+        stream = io.BytesIO(json.dumps(manifest).encode("utf-8"))
+        stream.geturl = lambda: url
+        return stream
+
+    @patch("bridge.bridge_release.urlopen")
+    def test_newer_version_uses_validated_package_for_each_desktop(self, open_url):
+        manifest = {"version": NEWER_VERSION, **package_names(NEWER_VERSION)}
+        for host, platform in ((None, "windows"), ("Darwin", "mac"), ("Linux", "linux")):
+            with self.subTest(host=host):
+                open_url.return_value = self.response(manifest)
+                self.assertEqual(check_for_update(DOWNLOAD_BASE, host), (NEWER_VERSION, DOWNLOAD_BASE + manifest[platform]))
+                request = open_url.call_args.args[0]
+                self.assertEqual(request.full_url, DOWNLOAD_BASE + "manifest.json")
+                self.assertEqual(request.get_method(), "GET")
+                self.assertIsNone(request.data)
+
+    @patch("bridge.bridge_release.urlopen")
+    def test_current_or_older_versions_do_not_offer_a_download(self, open_url):
+        for version in (VERSION, "0.9.9"):
+            open_url.return_value = self.response({"version": version, **package_names(version)})
+            self.assertIsNone(check_for_update(DOWNLOAD_BASE, None))
+
+    @patch("bridge.bridge_release.urlopen")
+    def test_corrupt_or_redirected_manifests_and_offline_checks_are_ignored(self, open_url):
+        manifest = {"version": NEWER_VERSION, **package_names(NEWER_VERSION)}
+        open_url.return_value = self.response({**manifest, "windows": "my-backup.exe"})
+        self.assertIsNone(check_for_update(DOWNLOAD_BASE, None))
+        open_url.return_value = self.response(manifest, "https://other.example/manifest.json")
+        self.assertIsNone(check_for_update(DOWNLOAD_BASE, None))
+        open_url.side_effect = URLError("offline")
+        self.assertIsNone(check_for_update(DOWNLOAD_BASE, None))
+
+    def test_build_cleanup_keeps_current_packages_and_unrelated_files(self):
+        keep = {*package_names(VERSION).values(), "my-backup.exe", "manifest.json"}
+        previous = set(package_names("0.9.0").values())
+        self.assertEqual(VERSION, "1.0.0")
+        self.assertEqual(package_names(VERSION), {
+            "windows": "MetaTraderAnalyzerBridge-Windows-x64-1.0.0.exe",
+            "mac": "MetaTraderAnalyzerBridge-macOS-Wine-1.0.0.zip",
+            "linux": "MetaTraderAnalyzerBridge-Linux-Wine-1.0.0.tar.gz",
+            "python": "MetaTraderAnalyzerBridge-Python-1.0.0.py",
+        })
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            for filename in keep | previous:
+                (target / filename).touch()
+            remove_previous_packages(target)
+            self.assertEqual({file.name for file in target.iterdir()}, keep)
+
+
+class PublishBridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.tag = f"v{VERSION}"
+        packages = package_names(VERSION)
+        self.files = [self.directory / name for name in packages.values()]
+        self.manifest = self.directory / "manifest.json"
+        self.manifest.write_text(json.dumps({"version": VERSION, "profile": "production", **packages}), encoding="utf-8")
+        for file in self.files:
+            file.write_bytes(b"package")
+
+    def test_release_requires_the_current_tag_and_all_four_files(self):
+        self.assertEqual(release_assets(self.directory, self.tag), self.files)
+        with self.assertRaisesRegex(ValueError, "release tag must be"):
+            release_assets(self.directory, f"v{NEWER_VERSION}")
+        self.files[3].unlink()
+        with self.assertRaisesRegex(ValueError, r"missing downloads.*MetaTraderAnalyzerBridge-Python"):
+            release_assets(self.directory, self.tag)
+
+    def test_release_rejects_development_downloads_with_the_same_version(self):
+        manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
+        self.manifest.write_text(json.dumps({**manifest, "profile": "development"}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "production release"):
+            release_assets(self.directory, self.tag)
+
+    @patch("scripts.publish_bridge.subprocess.run")
+    def test_release_publishes_after_all_assets_upload(self, run):
+        run.return_value = subprocess.CompletedProcess([], 1, "", "release not found")
+        publish_release(self.directory, self.tag)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual([command[2] for command in commands], ["view", "create", "upload", "edit"])
+        self.assertIn("--draft", commands[1])
+        self.assertIn("--verify-tag", commands[1])
+        self.assertEqual(commands[1][-1], f"MetaTrader Analyzer Bridge {VERSION}")
+        self.assertEqual(commands[2][4:-1], list(map(str, self.files)))
+        self.assertEqual(commands[3][4], "--draft=false")
+
+    @patch("scripts.publish_bridge.subprocess.run")
+    def test_upload_failure_leaves_the_existing_draft(self, run):
+        run.side_effect = [subprocess.CompletedProcess([], 0, json.dumps({"isDraft": True})),
+                           subprocess.CalledProcessError(1, "gh release upload")]
+        with self.assertRaises(subprocess.CalledProcessError):
+            publish_release(self.directory, self.tag)
+        self.assertEqual([call.args[0][2] for call in run.call_args_list], ["view", "upload"])
+
+    @patch("builtins.print")
+    @patch("scripts.publish_bridge.subprocess.run")
+    def test_published_files_are_not_replaced_on_rerun(self, run, _print):
+        assets = [{"name": file.name} for file in self.files]
+        run.return_value = subprocess.CompletedProcess([], 0, json.dumps({"isDraft": False, "assets": assets}))
+        publish_release(self.directory, self.tag)
+        self.assertEqual(run.call_count, 1)

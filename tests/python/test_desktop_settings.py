@@ -1,0 +1,335 @@
+from pathlib import Path
+from queue import SimpleQueue
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from bridge.local.desktop_language import display_language
+from bridge.local.desktop_settings import endpoint
+
+
+class DesktopSettingsTests(unittest.TestCase):
+    def test_empty_values_use_the_local_defaults(self):
+        address = endpoint("", "")
+        self.assertTrue(address.local)
+        self.assertEqual((address.listen, address.port, address.address), ("127.0.0.1", 8765, "http://127.0.0.1:8765"))
+        self.assertEqual(endpoint("localhost", "9100").display, "127.0.0.1:9100")
+        self.assertEqual(endpoint("::1", "9100").display, "[::1]:9100")
+
+    def test_external_address_only_uses_https(self):
+        address = endpoint("VPS.Example", "443")
+        self.assertFalse(address.local)
+        self.assertEqual((address.address, address.display), ("https://vps.example", "vps.example:443"))
+        for host, port in (("127.1", "8765"), ("http://vps.example", "8765"), ("vps.example:8443", ""), ("", "65536")):
+            with self.subTest(host=host, port=port):
+                with self.assertRaises(ValueError):
+                    endpoint(host, port)
+
+    @patch.dict("os.environ", {"METATRADER_ANALYZER_BRIDGE_HOST": "Linux", "LC_ALL": "zh_CN.UTF-8"})
+    def test_language_defaults_to_system_and_accepts_an_override(self):
+        self.assertEqual(display_language("system"), "zh")
+        self.assertEqual(display_language("en"), "en")
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows desktop bridge")
+class DesktopLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        from bridge.local.desktop import ReaderWindow
+
+        self.desktop = ReaderWindow
+
+    def test_mt4_reader_installs_only_into_the_matching_data_folder(self):
+        from bridge.mt4.reader_setup import MT4_READER_NAME, install_mt4_reader, mt4_reader_payload
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            terminal = root / "MT4 installation" / "terminal.exe"
+            terminal.parent.mkdir()
+            terminal.touch()
+            appdata = root / "AppData"
+            data_root = appdata / "MetaQuotes" / "Terminal"
+            matched = data_root / "Matched"
+            unrelated = data_root / "Unrelated"
+            for folder, origin in ((matched, terminal.parent), (unrelated, root / "Another MT4")):
+                (folder / "MQL4").mkdir(parents=True)
+                (folder / "origin.txt").write_text(str(origin), encoding="utf-16")
+
+            with patch.dict("os.environ", {"APPDATA": str(appdata)}):
+                payload = mt4_reader_payload()
+                with self.assertRaisesRegex(ValueError, "highlighted MT4 terminal"):
+                    install_mt4_reader(terminal, unrelated, payload)
+                self.assertFalse((unrelated / "MQL4" / "Indicators").exists())
+                install_mt4_reader(terminal, matched, payload)
+                indicators = matched / "MQL4" / "Indicators"
+                indicator = indicators / MT4_READER_NAME
+                self.assertEqual(indicator.read_bytes(), payload)
+                original_mtime = indicator.stat().st_mtime_ns
+                install_mt4_reader(terminal, matched, payload)
+                self.assertEqual(indicator.stat().st_mtime_ns, original_mtime)
+                self.assertEqual(list(indicators.iterdir()), [indicator])
+
+    def test_background_launch_starts_only_a_previously_running_bridge(self):
+        for settings in ({}, {"bridgeEnabled": False}, {"bridgeEnabled": True}):
+            with self.subTest(settings=settings):
+                window = SimpleNamespace(stored=settings, server=None, update_tray=Mock(), minimize=Mock(),
+                                         launch_selected_terminals=Mock(), start_at_sign_in=Mock(get=lambda: True),
+                                         minimize_to_tray=Mock(get=lambda: True))
+                window.start = Mock(side_effect=lambda: setattr(window, "server", object()))
+                self.desktop.restore_desktop_state(window, background=True)
+                expected_running = settings.get("bridgeEnabled") is True
+                self.assertEqual(window.start.called, expected_running)
+                self.assertEqual(window.launch_selected_terminals.called, not expected_running)
+                window.update_tray.assert_called_once()
+                window.minimize.assert_called_once()
+
+    def test_stopping_saves_off_but_exiting_a_running_bridge_keeps_on(self):
+        for method, enabled in ((self.desktop.stop, False), (self.desktop.exit, True)):
+            with self.subTest(method=method.__name__):
+                window = SimpleNamespace(server=SimpleNamespace(started=True, should_exit=False),
+                                         update_controls=Mock(), set_status=Mock(), remember_bridge_state=Mock(),
+                                         tray_ready=True, tray=Mock(), destroy=Mock())
+                method(window)
+                self.assertTrue(window.server.should_exit)
+                window.remember_bridge_state.assert_called_once_with(enabled)
+                self.assertEqual(window.tray.stop.called, method is self.desktop.exit)
+
+    def test_closing_a_stopped_bridge_minimizes_when_the_tray_is_enabled(self):
+        window = SimpleNamespace(server=None, minimize_to_tray=Mock(get=lambda: True), minimize=Mock(), exit=Mock())
+        self.desktop.close(window)
+        window.minimize.assert_called_once()
+        window.exit.assert_not_called()
+
+    def test_terminal_order_uses_the_installation_name_and_numeric_suffix(self):
+        from bridge.local.desktop import terminal_sort_key
+
+        root = Path.cwd()
+        first = root / "Z installations" / "Example MT5 1" / "terminal64.exe"
+        second = root / "A installations" / "Example MT5 2" / "terminal64.exe"
+        tenth = root / "A installations" / "Example MT5 10" / "terminal64.exe"
+        eleventh = root / "A installations" / "Example MT5 11" / "terminal64.exe"
+        self.assertEqual(sorted([tenth, eleventh, first, second], key=terminal_sort_key),
+                         [first, second, tenth, eleventh])
+
+    def test_mail_checkbox_waits_for_successful_save(self):
+        window = self.selection_window()
+        window.email_alerts_enabled = Mock(get=lambda: True)
+        window.email_config = None
+        window.stored = {}
+        window.edit_email_alerts = Mock()
+
+        window.toggle_email_alerts()
+
+        window.email_alerts_enabled.set.assert_called_once_with(False)
+        window.edit_email_alerts.assert_called_once_with()
+        window.save_changes.assert_not_called()
+        self.assertIsNone(window.email_config)
+
+        settings = {
+            "enabled": True, "host": "smtp.example.com", "port": "465", "security": "TLS",
+            "sender": "sender@example.com", "recipient": "recipient@example.com",
+        }
+        window.save_changes.return_value = False
+        self.assertFalse(window.save_email_alerts(settings))
+        self.assertIsNone(window.email_config)
+        window.email_alerts_enabled.set.assert_called_once_with(False)
+
+        window.save_changes.return_value = True
+        self.assertTrue(window.save_email_alerts(settings))
+        self.assertIsNotNone(window.email_config)
+        window.email_alerts_enabled.set.assert_called_with(True)
+
+    def test_unchecking_mail_keeps_the_saved_settings(self):
+        window = self.selection_window()
+        window.email_alerts_enabled = Mock(get=lambda: False)
+        window.email_config = object()
+        window.edit_email_alerts = Mock()
+        stored = {"enabled": True, "host": "smtp.example.com", "protectedPassword": "fixture"}
+        window.stored = {"emailAlerts": stored}
+
+        window.save_changes.return_value = False
+        window.toggle_email_alerts()
+        self.assertIsNotNone(window.email_config)
+        window.email_alerts_enabled.set.assert_called_once_with(True)
+
+        window.save_changes.return_value = True
+        window.toggle_email_alerts()
+        window.save_changes.assert_called_with({"emailAlerts": {**stored, "enabled": False}})
+        self.assertTrue(stored["enabled"])
+        self.assertIsNone(window.email_config)
+        window.email_alerts_enabled.set.assert_called_with(False)
+        window.edit_email_alerts.assert_not_called()
+
+    def selection_window(self):
+        window = object.__new__(self.desktop)
+        window.local = False
+        window.language = "en"
+        window.local_sources = {}
+        window.remote_sources = {}
+        window.remote_pending = set()
+        window.pending_terminals = None
+        window.next_terminal_probe = 0
+        window.events = SimpleQueue()
+        window.bridge_id = "selection-test"
+        window.installed = set()
+        window.manual_terminals = set()
+        window.running = {}
+        window.terminals = Mock()
+        window.server = SimpleNamespace(started=True, should_exit=False, config=SimpleNamespace(app=SimpleNamespace(sources={})))
+        window.startup_registered = True
+        window.after = Mock()
+        window.watch_terminal_health = Mock()
+        window.terminal_health = {}
+        window.update_table = Mock()
+        window.save_changes = Mock(return_value=True)
+        window.set_status = Mock()
+        return window
+
+    def test_checked_mt4_keeps_setup_visible_and_usable_with_mt5_highlighted(self):
+        mt4 = Path.cwd() / "MT4 fixture" / "terminal.exe"
+        mt5 = Path.cwd() / "MT5 fixture" / "terminal64.exe"
+        for local in (True, False):
+            with self.subTest(local=local):
+                window = self.selection_window()
+                window.local = local
+                if local:
+                    window.local_sources = {mt4: Mock(), mt5: Mock()}
+                else:
+                    window.remote_pending = {mt4, mt5}
+                window.table = Mock()
+                window.table.selection.return_value = (str(mt5),)
+                window.terminal_detail = Mock()
+                window.install_reader_button = Mock()
+                window.install_mt4_reader_for_terminal = Mock()
+
+                window.update_details()
+                window.install_reader_button.grid.assert_called_once_with()
+                window.terminal_detail.configure.assert_called_once_with(text=str(mt5.parent))
+                window.install_selected_mt4_reader()
+                window.install_mt4_reader_for_terminal.assert_called_once_with(mt4)
+
+                window.local_sources.pop(mt4, None)
+                window.remote_pending.discard(mt4)
+                window.update_details()
+                window.install_reader_button.grid_remove.assert_called_once_with()
+
+    @patch("bridge.local.desktop.monotonic")
+    def test_terminal_health_emails_confirmed_faults_and_masks_account_numbers(self, clock):
+        from bridge.local.email_alerts import AccountAlerts
+        from bridge.remote.terminal_reader import LocalSource
+
+        window = self.selection_window()
+        terminal = Path.cwd() / "Test Terminal" / "terminal64.exe"
+        source = LocalSource.from_path(terminal)
+        window.local = True
+        window.local_sources = {terminal: source}
+        window.email_config = object()
+        window.email_alerts = AccountAlerts()
+        window.sending_email = False
+        window.send_email = Mock()
+        rows = {source.id: {"status": "disconnected", "label": source.label, "platform": "mt5", "login": "12345678"}}
+
+        clock.return_value = 0
+        window.update_terminal_health(window.local_sources, rows)
+        window.send_email.assert_not_called()
+        clock.return_value = 30
+        window.update_terminal_health(window.local_sources, rows)
+        config, _, body, complete = window.send_email.call_args.args
+        self.assertIs(config, window.email_config)
+        self.assertIn("5678", body)
+        self.assertNotIn("12345678", body)
+        complete(True)
+        clock.return_value = 60
+        window.update_terminal_health(window.local_sources, rows)
+        window.send_email.assert_called_once()
+
+    def test_multiple_checked_mt4_readers_can_be_chosen_with_mt5_highlighted(self):
+        first = Path.cwd() / "MT4 fixture 2" / "terminal.exe"
+        second = Path.cwd() / "MT4 fixture 10" / "terminal.exe"
+        mt5 = Path.cwd() / "MT5 fixture" / "terminal64.exe"
+        window = self.selection_window()
+        window.remote_pending = {first, second, mt5}
+        window.table = Mock()
+        window.table.selection.return_value = (str(mt5),)
+        window.mt4_reader_menu = Mock()
+        window.install_reader_button = Mock()
+        window.install_reader_button.winfo_rootx.return_value = 10
+        window.install_reader_button.winfo_rooty.return_value = 20
+        window.install_reader_button.winfo_height.return_value = 24
+        window.install_mt4_reader_for_terminal = Mock()
+
+        window.install_selected_mt4_reader()
+
+        window.install_mt4_reader_for_terminal.assert_not_called()
+        options = [call.kwargs for call in window.mt4_reader_menu.add_command.call_args_list]
+        self.assertEqual([option["label"] for option in options], [str(first.parent), str(second.parent)])
+        window.mt4_reader_menu.tk_popup.assert_called_once_with(10, 44)
+        options[1]["command"]()
+        window.install_mt4_reader_for_terminal.assert_called_once_with(second)
+
+        window.install_mt4_reader_for_terminal.reset_mock()
+        window.table.selection.return_value = (str(first),)
+        window.install_selected_mt4_reader()
+        window.install_mt4_reader_for_terminal.assert_called_once_with(first)
+        window.mt4_reader_menu.tk_popup.assert_called_once_with(10, 44)
+
+    @patch("bridge.local.desktop.Thread", side_effect=lambda *, target, daemon: Mock(start=target))
+    def test_offline_selection_waits_for_a_verified_account(self, _thread):
+        window = self.selection_window()
+        terminal = Path.cwd() / "Test Terminal" / "terminal64.exe"
+        window.installed = {terminal}
+        window.toggle_terminal(terminal)
+        self.assertEqual(window.selected_terminals, {terminal})
+        self.assertEqual(window.remote_sources, {})
+        self.assertEqual(window.server.config.app.sources, {})
+        window.save_changes.assert_called_with({"remoteSources": [], "remotePendingTerminals": [str(terminal)]})
+        window.terminals.identify.assert_not_called()
+
+        window.running = {terminal: 101}
+        identity = {"login": "123", "server": "Fixture", "terminal": str(terminal), "data_path": str(terminal.parent)}
+        window.terminals.identify.side_effect = [ValueError("Waiting for sign-in"), identity]
+        window.check_pending_terminals()
+        window.poll()
+        self.assertEqual(window.remote_pending, {terminal})
+        self.assertEqual(window.server.config.app.sources, {})
+        window.next_terminal_probe = 0
+        window.check_pending_terminals()
+        window.poll()
+        self.assertEqual(window.remote_sources[terminal].login, "123")
+        self.assertEqual(window.remote_pending, set())
+        self.assertEqual(len(window.server.config.app.sources), 1)
+        self.assertEqual(window.save_changes.call_args.args[0]["remotePendingTerminals"], [])
+
+        window.check_pending_terminals(immediate=True)
+        self.assertEqual(window.terminals.identify.call_count, 2)
+
+    @patch("bridge.local.desktop.Thread", side_effect=lambda *, target, daemon: Mock(start=target))
+    def test_clearing_the_roster_discards_an_in_flight_account(self, _thread):
+        window = self.selection_window()
+        online = Path.cwd() / "Test Online" / "terminal64.exe"
+        offline = Path.cwd() / "Test Offline" / "terminal64.exe"
+        window.installed = {online, offline}
+        window.running = {online: 101}
+        window.terminals.identify.return_value = {
+            "login": "123", "server": "Fixture", "terminal": str(online), "data_path": str(online.parent),
+        }
+        window.toggle_all_terminals()
+        self.assertEqual(window.selected_terminals, {online, offline})
+        window.terminals.identify.assert_called_once_with(online)
+        window.toggle_all_terminals()
+        window.poll()
+        self.assertEqual(window.selected_terminals, set())
+        self.assertEqual(window.server.config.app.sources, {})
+
+    @patch("bridge.local.desktop.Thread", side_effect=lambda *, target, daemon: Mock(start=target))
+    def test_auto_start_includes_selected_offline_terminals(self, _thread):
+        window = self.selection_window()
+        terminal = Path.cwd() / "Test Offline" / "terminal64.exe"
+        window.remote_pending.add(terminal)
+        window.start_selected_terminals = Mock(get=lambda: True)
+        window.launcher = Mock()
+        window.launching_terminals = False
+        window.show_launch_message = Mock()
+        window.launch_selected_terminals()
+        window.launcher.launch.assert_called_once_with((str(terminal),), start_missing=True)

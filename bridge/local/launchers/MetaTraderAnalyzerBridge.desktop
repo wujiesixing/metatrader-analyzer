@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=MetaTrader Analyzer Bridge
+Exec=/bin/sh -c "exec /bin/sh \\"\\$(dirname -- \\"\\$1\\")/MetaTraderAnalyzerBridge.sh\\"" sh %k
+Terminal=true
+Categories=Office;Finance;

@@ -1,0 +1,10 @@
+[
+  "branding.py",
+  "windows_processes.py",
+  "remote/windows_terminals.py",
+  "mt5_history.py",
+  "remote/terminal_reader.py",
+  "mt4/reader_setup.py",
+  "remote/remote_reader.py",
+  "remote/pairing_code.py"
+]

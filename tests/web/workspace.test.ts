@@ -1,0 +1,493 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { effectScope, nextTick } from 'vue'
+import type { StorageAdapter, Trade } from '../../src/types/trading.ts'
+import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts'
+import { correlationLayout, correlationViewport } from '../../src/lib/analytics/correlationViewport.ts'
+import { parseRows } from '../../src/lib/reports/importer.ts'
+import { translate } from '../../src/i18n.ts'
+
+function setup() {
+  const values = new Map<string, string>(),
+    scope = effectScope()
+  const storage: StorageAdapter = {
+    getItem: (key) => values.get(key) || null,
+    setItem: (key, value) => values.set(key, value),
+  }
+  const workspace = scope.run(() =>
+    createTradeWorkspace({ storage, confirm: () => true }),
+  )
+  assert.ok(workspace)
+  return { workspace, scope, values, storage }
+}
+
+test('重置相关性恢复两种指标的默认设置和筛选', () => {
+  const { workspace: w, scope } = setup()
+  try {
+    const pnlDefaults = { ...w.corrSettings.value }
+    const openingDefaults = { ...w.openingSettings.value }
+    w.corrView.value = 'opening'
+    w.corrBy.value = 'symbol'
+    w.corrSettings.value = { method: 'pearson', period: 'week', minimumSamples: 12 }
+    w.openingSettings.value = { windowMinutes: 240, minimumWindows: 10, includeOppositeDirections: false }
+    w.corrFilters.value = { from: '2026-02-02', to: '2026-02-04', symbols: ['EURUSD'], strategies: ['Alpha'] }
+    w.filters.value.symbols = ['XAUUSD']
+
+    w.resetCorrelationSettings()
+
+    assert.deepEqual(w.corrFilters.value, { from: '', to: '', symbols: [], strategies: [] })
+    assert.equal(w.corrView.value, 'pnl')
+    assert.equal(w.corrBy.value, 'strategySymbol')
+    assert.deepEqual(w.corrSettings.value, pnlDefaults)
+    assert.deepEqual(w.openingSettings.value, openingDefaults)
+    assert.deepEqual(w.filters.value.symbols, ['XAUUSD'])
+  } finally {
+    scope.stop()
+  }
+})
+
+test('品种图表把导入的名称作为文本显示', () => {
+  const { workspace: w, scope } = setup()
+  try {
+    const symbol = '<b>EURUSD</b>'
+    for (const [option, params] of [
+      [w.symbolShareOption.value, { name: symbol, value: 1 }],
+      [w.symbolSideOption.value, [{ name: symbol, value: 1 }]],
+    ] as const) {
+      const tooltip = Array.isArray(option.tooltip) ? option.tooltip[0] : option.tooltip
+      const formatter = tooltip?.formatter
+      assert.equal(typeof formatter, 'function')
+      const html = (formatter as (params: unknown) => string)(params)
+      assert.match(html, /&lt;b&gt;EURUSD&lt;\/b&gt;/)
+    }
+  } finally {
+    scope.stop()
+  }
+})
+test('326 个分组的相关性画布适配视口，滚动到底仍可查看最后一行和列', () => {
+  const layout = correlationLayout(Array.from({ length: 326 }, (_, index) => `Group ${index} · XAUUSD`))
+  const clientWidth = 1200
+  const clientHeight = 720
+  const first = correlationViewport(layout, { clientWidth, clientHeight, scrollLeft: 0, scrollTop: 0 })
+  assert.ok(first)
+  assert.deepEqual([first.width, first.height], [clientWidth, clientHeight])
+  assert.deepEqual([first.columnStart, first.rowStart], [0, 0])
+  assert.ok(first.columnCount < layout.n && first.rowCount < layout.n)
+  const last = correlationViewport(layout, {
+    clientWidth, clientHeight, scrollLeft: layout.width - clientWidth, scrollTop: layout.height - clientHeight,
+  })
+  assert.ok(last)
+  assert.equal(last.columnStart + last.columnCount, 326)
+  assert.equal(last.rowStart + last.rowCount, 326)
+})
+
+test('相关性窗口偏移后，数值和详情仍对应原矩阵的同一行列', async () => {
+  const { workspace: w, scope } = setup()
+  try {
+    const fixture = (name: string, i: number, net: number, open = '09:00:00'): Trade => ({
+      id: `${name}-${i}`, time: `2025-02-0${i}T12:00:00`, openTime: `2025-02-0${i}T${open}`,
+      openingTimeKnown: true, symbol: 'EURUSD', direction: 'buy', volume: 1, profit: net,
+      commission: 0, swap: 0, net, magic: '', strategy: name, comment: name,
+    })
+    w.trades.value = [1, 2, 3].flatMap((i) => [
+      fixture('Alpha', i, i), fixture('Beta', i, i), fixture('Gamma', i, 4 - i, i === 1 ? '09:00:00' : '10:00:00'),
+    ])
+    w.corrSettings.value.minimumSamples = 3
+    w.openingSettings.value.minimumWindows = 1
+    w.corrBy.value = 'strategy'
+    w.page.value = 'correlation'
+    const viewport = {
+      width: 300, height: 240, labelLeft: 100, labelBottom: 110,
+      columnStart: 1, columnCount: 2, rowStart: 2, rowCount: 1,
+    }
+    for (const view of ['pnl', 'opening'] as const) {
+      w.corrView.value = view
+      await nextTick()
+      const option = w.createCorrOption(viewport)
+      const { xAxis, yAxis, visualMap } = option
+      assert.ok(visualMap && !Array.isArray(visualMap) && typeof visualMap.formatter === 'function')
+      const scaleValue = visualMap.formatter(0.4567)
+      assert.equal(scaleValue, view === 'pnl' ? '0.46' : '45.7%')
+      assert.ok(xAxis && !Array.isArray(xAxis) && 'data' in xAxis)
+      assert.ok(yAxis && !Array.isArray(yAxis) && 'data' in yAxis)
+      assert.deepEqual(xAxis.data, ['Beta', 'Gamma'])
+      assert.deepEqual(yAxis.data, ['Gamma'])
+      const series = Array.isArray(option.series) ? option.series[0] : option.series
+      assert.equal(series?.type, 'heatmap')
+      assert.ok(series?.type === 'heatmap' && series.data)
+      const cellFormatter = series.label?.formatter
+      assert.equal(typeof cellFormatter, 'function')
+      assert.equal((cellFormatter as (params: unknown) => string)({ value: [0, 0, 0.4567, 3, 1] }), scaleValue)
+      assert.equal(series.data.length, 2)
+      const cell = series.data[0] as { value: number[] }
+      assert.deepEqual(cell.value.slice(0, 2), [0, 0])
+      assert.ok(Math.abs(cell.value[2] - (view === 'pnl' ? -1 : 0.2)) < 1e-12)
+      assert.equal(cell.value[3], view === 'pnl' ? 3 : 5)
+      const formatter = option.tooltip && !Array.isArray(option.tooltip) ? option.tooltip.formatter : undefined
+      assert.equal(typeof formatter, 'function')
+      const tooltip = (formatter as (params: unknown) => string)(cell)
+      assert.match(tooltip, /Beta \/ Gamma/)
+      assert.ok(tooltip.includes(view === 'pnl' ? translate('共同交易日 {count} 天', { count: 3 }) :
+        translate('匹配窗口 {matching} / 活跃并集 {active}', { matching: 1, active: 5 })))
+    }
+  } finally {
+    scope.stop()
+  }
+})
+
+test('相关性联动品种与策略，按指标范围筛选后再汇总', async () => {
+  const { workspace: w, scope } = setup()
+  try {
+    const fixture = (name: string, symbol: string, day: number, net: number, hour = '09'): Trade => ({
+      id: `${name}-${symbol}-${day}-${hour}`, time: `2026-02-0${day}T12:00:00`,
+      openTime: `2026-02-0${day}T${hour}:00:00`, openingTimeKnown: true,
+      symbol, direction: 'buy', volume: 1, profit: net, commission: 0, swap: 0,
+      net, magic: '', strategy: name, comment: `${name} entry`,
+    })
+    w.trades.value = [1, 2, 3].flatMap((day) => [
+      fixture('Alpha', 'EURUSD', day, day), fixture('Beta', 'EURUSD', day, 2 * day),
+      fixture('Alpha', 'XAUUSD', day, -4 * day, '10'), fixture('Gamma', 'EURUSD', day, -day, '11'),
+    ])
+    w.report.value = {
+      cashflows: [], cashflowNet: 0, openingCosts: 0, closedNet: 0,
+      closedProfit: 0, closedCommission: 0, closedSwap: 0, hasMagic: false, strategyMatched: 0,
+      openPositions: [
+        { ...fixture('Beta', 'EURUSD', 2, 0, '10'), strategy: '未分配', openingCost: 0, openTime: '2026-02-02T10:00:00' },
+        { ...fixture('Delta', 'GBPUSD', 2, 0), openingCost: 0, openTime: '2026-02-02T09:00:00' },
+      ],
+    }
+    w.rules.value = [{ name: 'Beta', prefixes: ['Beta'] }]
+    w.filters.value.symbols = ['XAUUSD']
+    w.corrBy.value = 'strategy'
+    w.corrSettings.value.minimumSamples = 3
+    w.openingSettings.value.minimumWindows = 1
+    w.page.value = 'correlation'
+    await nextTick()
+    assert.equal(w.corrLayout.value.n, 3)
+    assert.deepEqual(w.corrFilterFacets.value, {
+      symbols: ['EURUSD', 'XAUUSD'], strategies: ['Alpha', 'Beta', 'Gamma'],
+    })
+    w.corrFilters.value.symbols = ['XAUUSD']
+    await nextTick()
+    assert.deepEqual(w.corrFilterFacets.value.strategies, ['Alpha'])
+    w.corrFilters.value = { ...w.corrFilters.value, symbols: [], strategies: ['Beta'] }
+    await nextTick()
+    assert.deepEqual(w.corrFilterFacets.value.symbols, ['EURUSD'])
+
+    const pair = () => {
+      const option = w.createCorrOption({
+        width: 300, height: 240, labelLeft: 100, labelBottom: 110,
+        columnStart: 0, columnCount: 2, rowStart: 0, rowCount: 2,
+      })
+      const { xAxis, series } = option
+      assert.ok(xAxis && !Array.isArray(xAxis) && 'data' in xAxis)
+      assert.deepEqual(xAxis.data, ['Alpha', 'Beta'])
+      const heatmap = Array.isArray(series) ? series[0] : series
+      assert.ok(heatmap?.type === 'heatmap' && heatmap.data)
+      assert.equal(heatmap.data.length, 4)
+      return (heatmap.data[1] as { value: number[] }).value
+    }
+    w.corrFilters.value = { ...w.corrFilters.value, symbols: ['EURUSD'], strategies: ['Alpha', 'Beta'] }
+    for (const method of ['spearman', 'pearson', 'direction'] as const) {
+      w.corrSettings.value.method = method
+      await nextTick()
+      assert.equal(w.corrLayout.value.n, 2)
+      const [x, y, coefficient, samples, available] = pair()
+      assert.deepEqual([x, y, samples, available], [1, 0, 3, 1])
+      assert.ok(Math.abs(coefficient - 1) < 1e-12)
+    }
+    w.corrView.value = 'opening'
+    await nextTick()
+    assert.equal(w.corrLayout.value.n, 2)
+    assert.deepEqual(w.openingCoverage.value, { known: 7, total: 7 })
+    assert.deepEqual(pair(), [1, 0, 3 / 4, 4, 1])
+
+    w.resetCorrelationFilters()
+    await nextTick()
+    assert.equal(w.corrLayout.value.n, 4)
+    assert.deepEqual(w.corrFilterFacets.value, {
+      symbols: ['EURUSD', 'GBPUSD', 'XAUUSD'], strategies: ['Alpha', 'Beta', 'Delta', 'Gamma'],
+    })
+    w.corrFilters.value.symbols = ['GBPUSD']
+    await nextTick()
+    assert.deepEqual(w.corrFilterFacets.value.strategies, ['Delta'])
+    w.corrFilters.value.strategies = ['Delta']
+    await nextTick()
+    assert.deepEqual(w.openingCoverage.value, { known: 1, total: 1 })
+    w.corrView.value = 'pnl'
+    await nextTick()
+    assert.deepEqual(w.corrFilters.value, { from: '', to: '', symbols: [], strategies: [] })
+    assert.equal(w.corrLayout.value.n, 3)
+    assert.deepEqual(w.filters.value.symbols, ['XAUUSD'])
+  } finally {
+    scope.stop()
+  }
+})
+
+test('相关性日期含首尾当天，按当前指标使用平仓或已确认的开仓时间', async () => {
+  const { workspace: w, scope } = setup()
+  try {
+    const trade = (strategy: string, symbol: string, time: string, openTime: string, net: number): Trade => ({
+      id: `${strategy}-${time}`, strategy, symbol, time, openTime, openingTimeKnown: true,
+      direction: 'buy', volume: 1, profit: net, net, commission: 0, swap: 0, magic: '', comment: strategy,
+    })
+    w.trades.value = [
+      ...[1, 2, 3, 4, 5].flatMap((day) => {
+        const close = `2026-02-0${day}T23:59:59`
+        return [
+          trade('Alpha', 'EURUSD', close, '2026-01-31T12:00:00', day),
+          trade('Beta', 'EURUSD', close, '2026-01-31T12:00:00', day * 2),
+        ]
+      }),
+      trade('Gamma', 'USDJPY', '2026-02-05T12:00:00', '2026-02-02T00:00:00', 4),
+      {
+        ...trade('Unknown', 'XAUUSD', '2026-02-03T12:00:00', '2026-02-03T12:00:00', 3),
+        openingTimeKnown: undefined,
+      },
+    ]
+    w.report.value = {
+      cashflows: [], cashflowNet: 0, openingCosts: 0, closedNet: 0,
+      closedProfit: 0, closedCommission: 0, closedSwap: 0, hasMagic: false, strategyMatched: 0,
+      openPositions: [{
+        ...trade('Delta', 'GBPUSD', '2026-02-06T12:00:00', '2026-02-04T23:59:59', 0),
+        openTime: '2026-02-04T23:59:59', openingCost: 0,
+      }],
+    }
+    w.page.value = 'correlation'
+    w.corrBy.value = 'strategy'
+    w.corrSettings.value.minimumSamples = 4
+    w.corrFilters.value.from = '2026-02-02'
+    w.corrFilters.value.to = '2026-02-04'
+    await nextTick()
+    assert.deepEqual(w.corrFilterFacets.value, {
+      symbols: ['EURUSD', 'XAUUSD'], strategies: ['Alpha', 'Beta', 'Unknown'],
+    })
+    assert.deepEqual(w.unavailableCorrelation.value, { count: 3, minimum: 4 })
+
+    w.corrFilters.value.symbols = ['EURUSD']
+    w.corrView.value = 'opening'
+    await nextTick()
+    assert.deepEqual(w.corrFilters.value, { from: '2026-02-02', to: '2026-02-04', symbols: [], strategies: [] })
+    assert.deepEqual(w.corrFilterFacets.value, {
+      symbols: ['GBPUSD', 'USDJPY'], strategies: ['Delta', 'Gamma'],
+    })
+    assert.deepEqual(w.openingCoverage.value, { known: 2, total: 2 })
+    assert.equal(w.corrLayout.value.n, 2)
+  } finally {
+    scope.stop()
+  }
+})
+
+test('切换页面共享策略规则与筛选，交易数据变化仍可保存恢复', async () => {
+  const { workspace: w, scope, values, storage } = setup()
+  try {
+    w.ruleName.value = '突破EA'
+    w.rulePrefixes.value = ['区间']
+    w.trades.value = Array.from({ length: 30 }, (_, index) => ({
+      id: String(index + 1),
+      time: `2026-01-${String((index % 27) + 1).padStart(2, '0')}T12:00:00`,
+      symbol: index % 2 === 0 ? 'XAUUSD' : 'EURUSD',
+      direction: 'buy' as const,
+      volume: 0.1,
+      profit: 10,
+      commission: 0,
+      swap: 0,
+      net: 10,
+      magic: '',
+      strategy: '未分配',
+      comment: '区间样本',
+    }))
+    w.addRule()
+    w.viewStrategy('突破EA')
+    assert.equal(w.page.value, 'analysis')
+    assert.ok(w.stats.value.count > 0)
+    assert.ok(w.activeTrades.value.every((t) => t.strategy === '突破EA'))
+    const count = w.stats.value.count
+    w.navigateTo('trades')
+    assert.equal(w.stats.value.count, count)
+    assert.equal(w.rows.value.length, 20)
+    w.filters.value.symbols = ['XAUUSD']
+    await nextTick()
+    assert.ok(w.tableTrades.value.every((t) => t.symbol === 'XAUUSD'))
+    assert.ok(
+      w.filterFacets.value.strategies.every((s) =>
+        w.resolved.value.some(
+          (t) => t.symbol === 'XAUUSD' && t.strategy === s,
+        ),
+      ),
+    )
+    assert.equal(w.currentPage.value, 1)
+    assert.equal(
+      JSON.parse(values.get('metatrader-analyzer-accounts') || 'null').accounts[0].workspace.rules[0].name,
+      '突破EA',
+    )
+    const restored = scope.run(() =>
+      createTradeWorkspace({ storage, confirm: () => true }),
+    )
+    assert.ok(restored)
+    assert.equal(restored.rules.value[0].name, '突破EA')
+    await w.removeAccount(w.activeAccountId.value)
+    assert.equal(w.trades.value.length, 0)
+    assert.deepEqual(w.rules.value, [])
+    assert.deepEqual(JSON.parse(values.get('metatrader-analyzer-accounts') || 'null').accounts, [])
+  } finally {
+    scope.stop()
+  }
+})
+test('自动刷新读取并保存当前账户连接类型的设置', async () => {
+  const values = new Map([
+    ['metatrader-analyzer-auto-refresh', 'true'],
+    ['metatrader-analyzer-remote-auto-refresh', 'false'],
+  ])
+  const storage: StorageAdapter = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  }
+  const scope = effectScope()
+  try {
+    const w = scope.run(() => createTradeWorkspace({ storage }))!
+    assert.equal(w.autoRefreshTerminal.value, true)
+    w.autoRefreshTerminal.value = false
+    await nextTick()
+    assert.equal(values.get('metatrader-analyzer-auto-refresh'), 'false')
+    assert.equal(values.get('metatrader-analyzer-remote-auto-refresh'), 'false')
+    const reopened = scope.run(() => createTradeWorkspace({ storage }))!
+    assert.equal(reopened.autoRefreshTerminal.value, false)
+  } finally {
+    scope.stop()
+  }
+})
+test('账户账本曲线和筛选后曲线保持不同的分析口径', () => {
+  const { workspace: w, scope } = setup()
+  try {
+    w.initial.value = 1000
+    w.report.value = {
+      cashflows: [],
+      cashflowNet: 0,
+      openPositions: [],
+      openingCosts: 0,
+      closedNet: 0,
+      closedProfit: 0,
+      closedCommission: 0,
+      closedSwap: 0,
+      hasMagic: false,
+      strategyMatched: 0,
+      initial: 1000,
+      balanceCurve: [
+        { time: '2026-10-01T12:00:00', balance: 1234, drawdown: 0, cashFlow: 0 },
+      ],
+    }
+    assert.equal(w.displayedBalance.value, 1234)
+    w.initial.value = 2000
+    // 结余展示纯净值，不再随手动起始资金平移
+    assert.equal(w.displayedBalance.value, 1234)
+    w.navigateTo('analysis')
+    assert.equal(w.usesLedger.value, false)
+    // 分析页结余同样展示账本纯净值
+    assert.equal(w.displayedBalance.value, 1234)
+    w.report.value = null
+    assert.ok(
+      Math.abs(
+        w.displayedBalance.value - (w.initial.value + w.stats.value.net),
+      ) < 1e-8,
+    )
+  } finally {
+    scope.stop()
+  }
+})
+test('账户夏普按实际入金后的余额计算，筛选交易时切回交易曲线', () => {
+  const { workspace: w, scope } = setup()
+  try {
+    const { report, trades } = parseRows([
+      ['Ticket', 'Position ID', 'Time', 'Symbol', 'Type', 'Entry', 'Volume', 'Price', 'Profit', 'Balance'],
+      ['1', '', '2026.01.05 08:00:00', '', 'balance', '', 0, 0, 1000, 1000],
+      ['2', '2', '2026.01.05 09:00:00', 'EURUSD', 'buy', 'in', 1, 100, 0, 1000],
+      ['3', '2', '2026.01.05 10:00:00', 'EURUSD', 'sell', 'out', 1, 200, 100, 1100],
+      ['4', '', '2026.01.06 08:00:00', '', 'balance', '', 0, 0, 900, 2000],
+      ['5', '5', '2026.01.06 09:00:00', 'EURUSD', 'buy', 'in', 1, 100, 0, 2000],
+      ['6', '5', '2026.01.06 10:00:00', 'EURUSD', 'sell', 'out', 1, 210, 110, 2110],
+    ])
+    w.trades.value = trades
+    w.report.value = report
+    w.initial.value = 1000
+    // 10%, 5.5% -> mean 7.75%, population deviation 2.25%.
+    assert.equal(w.stats.value.sharpe, 54.68)
+    assert.equal(w.growthPct.value, 16.05)
+    w.navigateTo('analysis')
+    w.filters.value = { ...w.filters.value, from: '2026-01-06' }
+    assert.equal(w.growthPct.value, 5.5)
+    assert.equal(w.stats.value.sharpe, undefined)
+    w.filters.value = { ...w.filters.value, from: '', symbols: ['EURUSD'] }
+    assert.equal(w.growthPct.value, 21)
+    assert.equal(w.stats.value.sharpe, undefined)
+  } finally {
+    scope.stop()
+  }
+})
+
+test('绩效分析拆分策略时同图分色、各自从起始资金累计', () => {
+  const { workspace: w, scope } = setup()
+  const trade = (id: string, strategy: string, time: string, net: number): Trade => ({
+    id,
+    time,
+    symbol: 'XAUUSD',
+    direction: 'buy',
+    volume: 0.1,
+    profit: net,
+    commission: 0,
+    swap: 0,
+    net,
+    magic: '',
+    strategy,
+    comment: strategy,
+  })
+  try {
+    w.initial.value = 50000
+    w.trades.value = [
+      trade('1', '甲', '2026-01-02T10:00:00', 100),
+      trade('2', '乙', '2026-01-03T10:00:00', -40),
+    ]
+    w.navigateTo('analysis')
+    w.filters.value = { ...w.filters.value, strategies: ['甲', '乙'] }
+    w.splitStrategies.value = true
+    w.drawdown.value = false
+    w.performanceMode.value = 'balance'
+    const linesOf = (series: unknown) => {
+      assert.ok(Array.isArray(series))
+      return series as {
+        name?: string
+        data?: number[]
+        lineStyle?: { color?: string }
+      }[]
+    }
+    const balance = linesOf(w.balanceOption.value.series)
+    assert.deepEqual(
+      balance.map((s) => s.name),
+      ['甲', '乙'],
+    )
+    assert.notEqual(balance[0].lineStyle?.color, balance[1].lineStyle?.color)
+    assert.deepEqual(balance[0].data, [50100, 50100])
+    assert.deepEqual(balance[1].data, [50000, 49960])
+    w.performanceMode.value = 'growth'
+    const growth = linesOf(w.balanceOption.value.series)
+    assert.deepEqual(growth[0].data, [0.2, 0.2])
+    assert.deepEqual(growth[1].data, [0, -0.08])
+    w.drawdown.value = true
+    const drawdown = linesOf(w.balanceOption.value.series)
+    assert.deepEqual(drawdown[0].data, [0, 0])
+    assert.deepEqual(drawdown[1].data, [0, -40])
+    assert.deepEqual(w.analysisDateSpan.value, {
+      min: '2026-01-02',
+      max: '2026-01-03',
+    })
+    w.filters.value = { ...w.filters.value, from: '2026-01-03', to: '2026-01-03' }
+    assert.equal(w.stats.value.count, 1)
+    assert.equal(w.activeTrades.value[0]?.strategy, '乙')
+    assert.deepEqual(w.analysisDateSpan.value, {
+      min: '2026-01-02',
+      max: '2026-01-03',
+    })
+  } finally {
+    scope.stop()
+  }
+})

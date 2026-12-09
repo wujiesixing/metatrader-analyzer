@@ -1,0 +1,205 @@
+import asyncio
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+from bridge.remote.remote_reader import BRIDGE_ROUTE, LocalReader, RemoteReader, token_digest
+from bridge.remote.terminal_reader import LocalSource, ReadOnlyTerminals, Source, mt4_data_folders
+
+
+@unittest.skipUnless(os.name == "nt", "MT4 reader uses Windows file locking")
+class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        appdata = root / "appdata"
+        self.enterContext(patch.dict(os.environ, {"APPDATA": str(appdata)}))
+        self.executable = root / "MT4 test terminal" / "terminal.exe"
+        self.executable.parent.mkdir()
+        self.executable.touch()
+        self.data_path = appdata / "MetaQuotes" / "Terminal" / "mt4-instance"
+        self.directory = self.data_path / "MQL4" / "Files" / "MetaTraderAnalyzerBridge"
+        self.directory.mkdir(parents=True)
+        (self.data_path / "origin.txt").write_text(str(self.executable.parent), encoding="utf-16")
+        self.running = {self.executable: 108}
+        self.started = self.enterContext(patch("bridge.remote.terminal_reader.terminal_started_at", return_value=time.time() - 60))
+        self.terminals = ReadOnlyTerminals(None, self.running.copy)
+        self.source = LocalSource.from_path(self.executable)
+        self.origin = "https://analyzer.example"
+        self.token = "k" * 43
+        self.common = dict(bridge_id=str(uuid4()), access_digest=token_digest(self.token), terminals=self.terminals)
+        self.app = LocalReader(**self.common, origins=[self.origin], sources=[self.source])
+        self.scheme, self.host = "http", "127.0.0.1:8765"
+        self.account = dict(login="926", server="Fixture-Demo", company="Fixture", currency="USD",
+                            balance=920.25, equity=931.70, profit=11.45)
+        self.envelope = dict(format="metatrader-analyzer-mt4", version=1, terminal=str(self.executable.parent),
+                             dataPath=str(self.data_path), account=self.account)
+        self.trade = dict(ticket="200", type=1, openTime="2026.12.02 11:30:45", closeTime="2026.12.02 13:01:02",
+                          symbol="XAUUSD", volume=0.1, openPrice=4030.2, closePrice=4031.8,
+                          profit=-16, commission=-1.25, swap=0, magic="618", comment="利润：\"EA\"")
+        self.cashflow = dict(self.trade, ticket="201", type=6, closeTime="", symbol="", volume=0,
+                             openPrice=0, closePrice=0, profit=1000, commission=0, magic="", comment="deposit")
+        self.publish("account.json", self.envelope)
+
+    def publish(self, filename, value):
+        draft = self.directory / (filename + ".tmp")
+        draft.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        draft.replace(self.directory / filename)
+
+    async def request(self, path=BRIDGE_ROUTE):
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        await self.app({"type": "http", "scheme": self.scheme, "method": "GET", "path": path,
+                        "query_string": b"", "headers": [(b"host", self.host.encode()),
+                        (b"origin", self.origin.encode()), (b"authorization", f"Bearer {self.token}".encode())]}, None, send)
+        return sent[0]["status"], json.loads(sent[1]["body"])
+
+    async def pending_snapshot(self, source=None):
+        source = source or self.source
+        pending = asyncio.create_task(self.request(f"{BRIDGE_ROUTE}/{source.id}/snapshot"))
+        try:
+            async with asyncio.timeout(2):
+                while not (self.directory / "request.txt").is_file():
+                    if pending.done():
+                        self.fail(f"Snapshot ended before publishing a request: {pending.result()}")
+                    await asyncio.sleep(0.01)
+            return pending, (self.directory / "request.txt").read_text(encoding="ascii")
+        except BaseException:
+            pending.cancel()
+            raise
+
+    async def test_terminal_file_exchange_returns_read_only_history_and_removes_request_and_reply(self):
+        self.assertEqual(mt4_data_folders(self.executable), [self.data_path])
+        status, roster = await self.request()
+        self.assertEqual(status, 200)
+        self.assertEqual([(row["platform"], row["login"], row["status"]) for row in roster["sources"]],
+                         [("mt4", "926", "ready")])
+        pending, nonce = await self.pending_snapshot()
+        self.publish("snapshot.json", dict(self.envelope, nonce="0" * 32, orders=[]))
+        await asyncio.sleep(0.13)
+        self.assertFalse(pending.done())
+        self.publish("snapshot.json", dict(self.envelope, nonce=nonce, orders=[self.trade, self.cashflow]))
+        status, reply = await pending
+        self.assertEqual(status, 200)
+        self.assertEqual(reply["platform"], "mt4")
+        self.assertEqual(reply["snapshot"]["platform"], "mt4")
+        self.assertEqual(reply["snapshot"]["orders"], [self.trade, self.cashflow])
+        self.assertEqual(reply["snapshot"]["account"], self.account)
+        self.assertNotIn("nonce", reply["snapshot"])
+        self.assertNotIn("dataPath", reply["snapshot"])
+        self.assertFalse((self.directory / "request.txt").exists())
+        self.assertFalse((self.directory / "snapshot.json").exists())
+
+    async def test_heartbeat_from_before_terminal_launch_cannot_register_an_account(self):
+        self.started.return_value = time.time() + 1
+        _, roster = await self.request()
+        row = roster["sources"][0]
+        self.assertEqual((row["status"], row["login"], row["server"]), ("mt4_indicator_required", "", ""))
+        status, reply = await self.request(f"{BRIDGE_ROUTE}/{self.source.id}/snapshot")
+        self.assertEqual((status, reply), (409, {"code": "mt4_indicator_required"}))
+        self.assertFalse((self.directory / "request.txt").exists())
+
+    async def test_disconnection_without_snapshot_reports_broker_status(self):
+        with patch("bridge.remote.terminal_reader.MT4_HISTORY_TIMEOUT", 0.4):
+            pending, _ = await self.pending_snapshot()
+            self.publish("account.json", dict(self.envelope, connected=False, account=None))
+            status, reply = await asyncio.wait_for(pending, timeout=2)
+        self.assertEqual((status, reply), (409, {"code": "disconnected"}))
+        self.assertFalse((self.directory / "request.txt").exists())
+
+    async def test_live_mt4_heartbeat_distinguishes_connection_and_sign_in(self):
+        for connected, expected in ((False, "disconnected"), (True, "not_signed_in")):
+            with self.subTest(connected=connected):
+                self.terminals.health.clear()
+                self.publish("account.json", dict(self.envelope, connected=connected, account=None))
+                _, roster = await self.request()
+                row = roster["sources"][0]
+                self.assertEqual((row["status"], row["login"], row["server"]), (expected, "", ""))
+                self.assertEqual(await self.request(f"{BRIDGE_ROUTE}/{self.source.id}/snapshot"),
+                                 (409, {"code": expected}))
+                self.assertFalse((self.directory / "request.txt").exists())
+
+        self.running.clear()
+        _, roster = await self.request()
+        self.assertEqual(roster["sources"][0]["status"], "offline")
+
+    async def test_current_disconnection_discards_a_valid_nonce_reply(self):
+        pending, nonce = await self.pending_snapshot()
+        self.publish("account.json", dict(self.envelope, connected=False, account=None))
+        self.publish("snapshot.json", dict(self.envelope, connected=True, nonce=nonce, orders=[self.trade]))
+        self.assertEqual(await pending, (409, {"code": "disconnected"}))
+        self.assertFalse((self.directory / "request.txt").exists())
+        self.assertFalse((self.directory / "snapshot.json").exists())
+
+    async def test_fixed_remote_account_is_checked_before_history_request(self):
+        identity = self.terminals.identify(self.executable)
+        fixed = Source(id=self.source.id, label=self.source.label, **identity)
+        self.scheme, self.host = "https", "reader.example:8443"
+        self.app = RemoteReader(**self.common, address=f"https://{self.host}", origin=self.origin, sources=[fixed])
+        self.account["server"] = "Another-Demo"
+        self.publish("account.json", self.envelope)
+        _, roster = await self.request()
+        self.assertEqual(roster["sources"][0]["status"], "account_mismatch")
+        self.assertEqual(roster["sources"][0]["server"], "Fixture-Demo")
+        status, reply = await self.request(f"{BRIDGE_ROUTE}/{fixed.id}/snapshot")
+        self.assertEqual((status, reply), (409, {"code": "account_mismatch"}))
+        self.assertFalse((self.directory / "request.txt").exists())
+
+    async def test_fixed_remote_does_not_follow_redirected_data_folder(self):
+        identity = self.terminals.identify(self.executable)
+        fixed = Source(id=self.source.id, label=self.source.label, **identity)
+        self.scheme, self.host = "https", "reader.example:8443"
+        self.app = RemoteReader(**self.common, address=f"https://{self.host}", origin=self.origin, sources=[fixed])
+        registered = self.data_path
+        replacement = registered.with_name("different-mt4-instance")
+        self.directory = replacement / "MQL4" / "Files" / "MetaTraderAnalyzerBridge"
+        self.directory.mkdir(parents=True)
+        self.envelope["dataPath"] = str(replacement)
+        self.publish("account.json", self.envelope)
+        resolve = Path.resolve
+
+        def resolve_with_redirect(path, *args, **kwargs):
+            return replacement if path == registered else resolve(path, *args, **kwargs)
+
+        with (patch.object(Path, "resolve", resolve_with_redirect),
+              patch("bridge.remote.terminal_reader.mt4_data_folders", return_value=[replacement]),
+              patch("bridge.remote.terminal_reader.MT4_HISTORY_TIMEOUT", 0)):
+            _, roster = await self.request()
+            self.assertEqual(roster["sources"][0]["status"], "terminal_mismatch")
+            status, reply = await self.request(f"{BRIDGE_ROUTE}/{fixed.id}/snapshot")
+        self.assertEqual((status, reply), (409, {"code": "terminal_mismatch"}))
+
+    def test_selected_executable_redirect_is_rejected_before_request(self):
+        resolve = Path.resolve
+        replacement = self.executable.parent.with_name("Another MT4") / "terminal.exe"
+
+        def resolve_with_redirect(path, *args, **kwargs):
+            return replacement if path == self.executable else resolve(path, *args, **kwargs)
+
+        with (patch.object(Path, "resolve", resolve_with_redirect),
+              patch.object(self.terminals, "mt4_snapshot", return_value=("ready", {})) as read):
+            self.assertEqual(self.terminals.snapshot(self.source), ("terminal_mismatch", None))
+        read.assert_not_called()
+
+    async def test_account_change_and_process_restart_discard_a_valid_nonce_reply(self):
+        pending, nonce = await self.pending_snapshot()
+        self.account["login"] = "933"
+        self.publish("account.json", self.envelope)
+        self.publish("snapshot.json", dict(self.envelope, nonce=nonce, orders=[self.trade]))
+        self.assertEqual(await pending, (409, {"code": "account_mismatch"}))
+        pending, nonce = await self.pending_snapshot()
+        self.running[self.executable] = 109
+        self.publish("snapshot.json", dict(self.envelope, nonce=nonce, orders=[self.trade]))
+        self.assertEqual(await pending, (409, {"code": "offline"}))
+        pending, nonce = await self.pending_snapshot()
+        self.started.return_value += 1
+        self.publish("snapshot.json", dict(self.envelope, nonce=nonce, orders=[self.trade]))
+        self.assertEqual(await pending, (409, {"code": "offline"}))
+        self.assertFalse((self.directory / "snapshot.json").exists())
