@@ -35,7 +35,13 @@ export function useChartOptions(
     usesAccountLedger,
     twrMonthMatrix,
     money,
+    compactMoney,
+    compactNum,
+    compactPct,
   } = state
+  const tickDigits = (value: number) => Math.abs(value) < 0.01 ? 8 : 2
+  const amountTick = (value: number) => compactNum(value, tickDigits(value), 1000)
+  const tooltipSize = 'max-width:min(380px,calc(100% - 12px),calc(100vw - 24px));box-sizing:border-box;white-space:normal;overflow-wrap:anywhere;'
   // satisfies 检查图表配置，同时保留轴类型字面量，组合配置时不丢失类型信息。
   const base = {
     backgroundColor: 'transparent',
@@ -49,9 +55,10 @@ export function useChartOptions(
       borderColor: '#344158',
       textStyle: { color: '#edf1fa' },
       confine: true,
+      extraCssText: tooltipSize,
       valueFormatter: (v) =>
         typeof v === 'number' && Number.isFinite(v)
-          ? formatNum(v, Math.abs(v) < 0.01 ? 8 : 2)
+          ? formatNum(v, tickDigits(v))
           : String(v ?? ''),
     },
     grid: { left: 65, right: 24, top: 22, bottom: 40 },
@@ -66,10 +73,7 @@ export function useChartOptions(
       axisLabel: {
         color: '#7c889f',
         fontSize: 10,
-        formatter: (v: number) =>
-          Math.abs(v) >= 1000
-            ? `${formatNum(v / 1000)}k`
-            : formatNum(v, Math.abs(v) < 0.01 ? 8 : 2),
+        formatter: amountTick,
       },
       splitLine: { lineStyle: { color: '#232b3c', type: 'dashed' } },
     },
@@ -156,6 +160,13 @@ export function useChartOptions(
     const floor = magnitude ? Math.min(1, magnitude * 0.01) : 1
     const padding = Math.max((high - low) * paddingRatio, floor, 1e-8)
     return { axisMin: low - padding, axisMax: high + padding }
+  }
+
+  function balanceTicks(min: number, max: number, compact = amountTick) {
+    // In a narrow range, compact notation can make adjacent ticks look identical.
+    return max - min < Math.max(Math.abs(min), Math.abs(max)) * 0.1
+      ? (value: number) => formatNum(value, 8)
+      : compact
   }
 
   const strategyColors = [
@@ -261,8 +272,7 @@ export function useChartOptions(
         ...base.tooltip,
         // 悬停时不接收鼠标，点击才能落到图表上并固定提示。
         enterable: false,
-        extraCssText:
-          'max-height:320px;overflow-y:auto;overscroll-behavior:contain;padding:0;',
+        extraCssText: tooltipSize + 'max-height:320px;overflow-y:auto;overscroll-behavior:contain;padding:0;',
         formatter: (params) => {
           const list = Array.isArray(params) ? params : [params]
           const first = list[0] as { name?: unknown } | undefined
@@ -292,8 +302,7 @@ export function useChartOptions(
         axisLabel: {
           color: '#7c889f',
           fontSize: 10,
-          formatter: (v: number) =>
-            kind === 'growth' ? `${formatNum(v)}%` : money(v),
+          formatter: kind === 'growth' ? compactPct : balanceTicks(yMin, yMax, compactMoney),
         },
       },
       series: lines.map((line, index) => ({
@@ -354,7 +363,7 @@ export function useChartOptions(
           axisLabel: {
             color: '#7c889f',
             fontSize: 10,
-            formatter: (v: number) => money(v),
+            formatter: compactMoney,
           },
         },
         series: [
@@ -421,7 +430,7 @@ export function useChartOptions(
           axisLabel: {
             color: '#7c889f',
             fontSize: 10,
-            formatter: (v: number) => `${formatNum(v)}%`,
+            formatter: compactPct,
           },
         },
         series: [
@@ -499,6 +508,7 @@ export function useChartOptions(
         ...base.yAxis,
         min: axisMin,
         max: axisMax,
+        axisLabel: { ...base.yAxis.axisLabel, formatter: balanceTicks(axisMin, axisMax) },
       },
       series: [
         {
@@ -632,7 +642,7 @@ export function useChartOptions(
         axisLabel: {
           color: '#7c889f',
           fontSize: 10,
-          formatter: (v: number) => `${formatNum(v)}%`,
+          formatter: compactPct,
         },
       },
       series: [
@@ -701,6 +711,7 @@ export function useChartOptions(
         ...base.yAxis,
         min: axisMin,
         max: axisMax,
+        axisLabel: { ...base.yAxis.axisLabel, formatter: balanceTicks(axisMin, axisMax) },
       },
       series: [
         {
@@ -782,10 +793,8 @@ export function useChartOptions(
     ]
     return {
       tooltip: {
+        ...base.tooltip,
         trigger: 'item',
-        backgroundColor: '#20293a',
-        borderColor: '#344158',
-        textStyle: { color: '#edf1fa' },
         formatter: (params) => {
           const p = Array.isArray(params) ? params[0] : params
           const count = Number(p?.value ?? 0)
@@ -817,7 +826,7 @@ export function useChartOptions(
           left: 'center',
           top: '34%',
           style: {
-            text: String(rows.length),
+            text: compactNum(rows.length, 0, 1000),
             fontSize: 26,
             fontWeight: 600,
             fill: '#edf1fa',
@@ -871,10 +880,11 @@ export function useChartOptions(
       },
       xAxis: {
         type: 'value',
+        minInterval: 1,
         axisLabel: {
           color: '#7c889f',
           fontSize: 10,
-          formatter: (v: number) => String(Math.abs(v)),
+          formatter: (v: number) => compactNum(Math.abs(v), 0, 1000),
         },
         splitLine: { lineStyle: { color: '#232b3c', type: 'dashed' } },
       },

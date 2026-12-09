@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { translate } from "../../i18n.ts"
 
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { CalendarRange } from 'lucide-vue-next'
 import type { PnlHeatCell, PnlHeatmap } from '../../lib/analytics/statistics.ts'
-import { formatNum } from '../../lib/analytics/twr.ts'
+import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 
-const props = defineProps<{
+defineProps<{
   data: PnlHeatmap
-  signed: (v: number) => string
 }>()
+const { signed, pct, compactSigned, compactPct } = useTradeWorkspace()
 
 const monthLabels = [
   '一月',
@@ -34,6 +34,7 @@ const tip = ref<{
   pct: string
   trades: string
 } | null>(null)
+const tipElement = ref<HTMLDivElement | null>(null)
 
 function tone(profit: number | null, rate: number | null) {
   const v = profit ?? (rate !== null ? rate : null)
@@ -41,14 +42,10 @@ function tone(profit: number | null, rate: number | null) {
   return v > 0 ? 'positive' : 'negative'
 }
 
-function pctText(rate: number | null) {
+function pctText(rate: number | null, compact = false) {
   if (rate === null) return ''
-  const p = roundPct(rate)
-  return `${p > 0 ? '+' : ''}${formatNum(p)}%`
-}
-
-function roundPct(rate: number) {
-  return Math.round(rate * 10000) / 100
+  const p = Math.round(rate * 10000) / 100
+  return (p > 0 ? '+' : '') + (compact ? compactPct(p) : pct(p))
 }
 
 function showTip(
@@ -66,15 +63,28 @@ function showTip(
     x: e.clientX + 12,
     y: e.clientY + 12,
     title,
-    amount: profit === null ? '—' : props.signed(profit),
+    amount: profit === null ? '—' : signed(profit),
     pct: rate === null ? '—' : pctText(rate),
     trades: translate('{count} 笔', { count: trades }),
   }
+  const shown = tip.value
+  void nextTick(() => {
+    if (tip.value === shown) moveTip(e)
+  })
+}
+
+function tipPosition(pointer: number, size: number, viewport: number) {
+  const gap = 12
+  return pointer + gap + size <= viewport - gap
+    ? pointer + gap
+    : Math.max(gap, pointer - gap - size)
 }
 
 function moveTip(e: MouseEvent) {
-  if (!tip.value) return
-  tip.value = { ...tip.value, x: e.clientX + 12, y: e.clientY + 12 }
+  if (!tip.value || !tipElement.value) return
+  const { clientWidth, clientHeight } = document.documentElement
+  tip.value.x = tipPosition(e.clientX, tipElement.value.offsetWidth, clientWidth)
+  tip.value.y = tipPosition(e.clientY, tipElement.value.offsetHeight, clientHeight)
 }
 
 function hideTip() {
@@ -126,10 +136,10 @@ function hasData(cell: PnlHeatCell) {
             >
               <template v-if="hasData(cell)">
                 <div class="heat-amt">
-                  {{ cell.profit !== null ? signed(cell.profit) : '—' }}
+                  {{ cell.profit !== null ? compactSigned(cell.profit) : '—' }}
                 </div>
                 <div v-if="cell.returnRate !== null" class="heat-pct">
-                  {{ pctText(cell.returnRate) }}
+                  {{ pctText(cell.returnRate, true) }}
                 </div>
               </template>
               <span v-else class="heat-empty">-</span>
@@ -152,8 +162,8 @@ function hasData(cell: PnlHeatCell) {
               @mousemove="moveTip"
               @mouseleave="hideTip"
             >
-              <div class="heat-amt">{{ signed(row.profitTotal) }}</div>
-              <div class="heat-pct">{{ pctText(row.returnTotal) }}</div>
+              <div class="heat-amt">{{ compactSigned(row.profitTotal) }}</div>
+              <div class="heat-pct">{{ pctText(row.returnTotal, true) }}</div>
             </td>
           </tr>
           <tr v-if="data.years.length" class="matrix-total">
@@ -179,8 +189,8 @@ function hasData(cell: PnlHeatCell) {
               @mousemove="moveTip"
               @mouseleave="hideTip"
             >
-              <div class="heat-amt">{{ signed(data.grandProfit) }}</div>
-              <div class="heat-pct">{{ pctText(data.grandReturn) }}</div>
+              <div class="heat-amt">{{ compactSigned(data.grandProfit) }}</div>
+              <div class="heat-pct">{{ pctText(data.grandReturn, true) }}</div>
             </td>
           </tr>
         </tbody>
@@ -189,6 +199,7 @@ function hasData(cell: PnlHeatCell) {
     <Teleport to="body">
       <div
         v-if="tip"
+        ref="tipElement"
         class="pnl-heat-tip"
         :style="{ left: tip.x + 'px', top: tip.y + 'px' }"
       >

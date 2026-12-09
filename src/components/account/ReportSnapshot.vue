@@ -5,11 +5,9 @@ import { computed } from 'vue'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { isExternalCashFlow } from '../../lib/reports/balanceLedger.ts'
 
-const { report, currency, money } =
-  useTradeWorkspace()
+const { report, currency, money, compactMoney } = useTradeWorkspace()
 
-/** 入金为正、出金为负；初始入金取首笔正入金，否则用分析起始资金。 */
-const cashSummary = computed(() => {
+const snapshotMetrics = computed(() => {
   const flows = (report.value?.cashflows ?? []).filter(isExternalCashFlow)
   const hasCashHistory = !!report.value?.balanceCurve?.length || !!report.value?.cashflows.length
   const deposits = flows.filter((t) => t.net > 0)
@@ -17,14 +15,16 @@ const cashSummary = computed(() => {
   const totalDeposit = deposits.reduce((a, t) => a + t.net, 0)
   const totalWithdrawal = -withdrawals.reduce((a, t) => a + t.net, 0)
   const firstDeposit = deposits[0]?.net
-  return {
-    balance: report.value?.balance ?? report.value?.ledgerEndBalance,
-    equity: report.value?.equity,
-    initialDeposit: report.value?.initialDeposit ??
-      (report.value?.periodStart === 0 ? firstDeposit : undefined),
-    totalDeposit: hasCashHistory ? totalDeposit : undefined,
-    totalWithdrawal: hasCashHistory ? totalWithdrawal : undefined,
-  }
+  return [
+    { label: '结余', value: report.value?.balance ?? report.value?.ledgerEndBalance },
+    { label: '净值', value: report.value?.equity },
+    {
+      label: '初始入金',
+      value: report.value?.initialDeposit ?? (report.value?.periodStart === 0 ? firstDeposit : undefined),
+    },
+    { label: '期间出金', value: hasCashHistory ? totalWithdrawal : undefined },
+    { label: '期间入金', value: hasCashHistory ? totalDeposit : undefined },
+  ]
 })
 </script>
 
@@ -37,20 +37,11 @@ const cashSummary = computed(() => {
       >
     </div>
     <div class="report-summary snapshot-metrics">
-      <div>
-        <span>{{ translate('结余') }}</span><b>{{ cashSummary.balance === undefined ? '—' : money(cashSummary.balance) }}</b>
-      </div>
-      <div>
-        <span>{{ translate('净值') }}</span><b>{{ cashSummary.equity === undefined ? '—' : money(cashSummary.equity) }}</b>
-      </div>
-      <div>
-        <span>{{ translate('初始入金') }}</span><b>{{ cashSummary.initialDeposit === undefined ? '—' : money(cashSummary.initialDeposit) }}</b>
-      </div>
-      <div>
-        <span>{{ translate('期间出金') }}</span><b>{{ cashSummary.totalWithdrawal === undefined ? '—' : money(cashSummary.totalWithdrawal) }}</b>
-      </div>
-      <div>
-        <span>{{ translate('期间入金') }}</span><b>{{ cashSummary.totalDeposit === undefined ? '—' : money(cashSummary.totalDeposit) }}</b>
+      <div v-for="metric in snapshotMetrics" :key="metric.label">
+        <span>{{ translate(metric.label) }}</span>
+        <b :title="metric.value === undefined ? undefined : money(metric.value)"
+          >{{ metric.value === undefined ? '—' : compactMoney(metric.value) }}</b
+        >
       </div>
     </div>
     <p v-if="report.reconciliationDifference" class="footnote">

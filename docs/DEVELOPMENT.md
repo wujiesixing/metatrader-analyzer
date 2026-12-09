@@ -57,6 +57,8 @@ If `build-site` succeeded and `deploy` failed, use **Re-run jobs → Re-run fail
 
 ## Publish a MetaTrader Analyzer Bridge release
 
+Push website-only changes to `main` to deploy them to Pages. Create a release tag when publishing a new Bridge desktop or standalone version.
+
 Use `A.B.C` for releases. Increment `A` for major changes such as replacing core architecture or changing compatibility, `B` for new features and improvements, and `C` for bug fixes. Reset the fields to the right of the incremented field to zero.
 
 Update the version in both `package.json` and `bridge/bridge_release.py` before releasing. After pushing the release commit to `main`, tag that commit with the matching `vA.B.C`. In PowerShell, read the current version from `package.json`.

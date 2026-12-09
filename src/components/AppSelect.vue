@@ -2,7 +2,7 @@
 import { translate } from '../i18n.ts'
 
 import { computed, ref, useId, watch } from 'vue'
-import { Check, ChevronDown, Search } from 'lucide-vue-next'
+import { Check, ChevronDown } from 'lucide-vue-next'
 import { useDropdown } from '../composables/useDropdown.ts'
 
 export interface SelectOption {
@@ -164,34 +164,34 @@ function toggleAllFiltered() {
         :id="id"
         :popover="nativePopover ? 'manual' : undefined"
         class="app-select-panel"
-        :class="{ 'comment-picker-panel': searchable && multiple }"
+        :class="{ 'comment-picker-panel': searchable }"
         @focusout.stop="onFocusOut"
         @keydown="onKeydown"
       >
-        <template v-if="multiple && searchable">
-          <div class="comment-picker-head">
-            <div class="comment-picker-search">
-              <input
-                ref="searchEl"
-                v-model="query"
-                class="control-input"
-                type="search"
-                :placeholder="translate(searchPlaceholder)"
-                :aria-label="translate(searchPlaceholder)"
-              />
-            </div>
-            <div class="comment-picker-actions">
-              <button
-                type="button"
-                class="comment-picker-select-all"
-                :disabled="!filteredOptions.length"
-                @click="toggleAllFiltered"
-              >
-                {{ allFilteredSelected ? translate('取消全选') : translate('全选当前结果') }}
-              </button>
-              <span class="subtle">{{ translate('{count} 项', { count: filteredOptions.length }) }}</span>
-            </div>
+        <div v-if="searchable" class="comment-picker-head">
+          <div class="comment-picker-search">
+            <input
+              ref="searchEl"
+              v-model="query"
+              class="control-input"
+              type="search"
+              :placeholder="translate(searchPlaceholder)"
+              :aria-label="translate(searchPlaceholder)"
+            />
           </div>
+          <div v-if="multiple" class="comment-picker-actions">
+            <button
+              type="button"
+              class="comment-picker-select-all"
+              :disabled="!filteredOptions.length"
+              @click="toggleAllFiltered"
+            >
+              {{ allFilteredSelected ? translate('取消全选') : translate('全选当前结果') }}
+            </button>
+            <span class="subtle">{{ translate('{count} 项', { count: filteredOptions.length }) }}</span>
+          </div>
+        </div>
+        <template v-if="multiple && searchable">
           <div class="comment-picker-options">
             <label
               v-for="option in filteredOptions"
@@ -243,33 +243,31 @@ function toggleAllFiltered() {
           </button>
         </template>
         <template v-else>
-          <div v-if="searchable" class="single-select-search">
-            <Search :size="15" />
-            <input ref="searchEl" v-model="query" type="search" :placeholder="translate(searchPlaceholder)" :aria-label="translate(searchPlaceholder)" />
+          <div :class="{ 'comment-picker-options': searchable }">
+            <div role="listbox" :aria-label="label || ariaLabel || translate(placeholder)">
+              <button
+                v-for="option in filteredOptions"
+                :key="String(option.value)"
+                type="button"
+                class="app-select-option single"
+                :class="{
+                  active: modelValue === option.value,
+                  disabled: option.disabled,
+                }"
+                :disabled="option.disabled"
+                role="option"
+                :aria-selected="modelValue === option.value"
+                @click="selectOne(option)"
+              >
+                <span class="select-text">
+                  <span>{{ option.label }}</span>
+                  <small v-if="option.detail">{{ option.detail }}</small>
+                </span>
+                <Check v-if="option.value === modelValue" :size="15" />
+              </button>
+            </div>
+            <p v-if="!filteredOptions.length" class="comment-picker-empty">{{ translate(emptyText) }}</p>
           </div>
-          <div role="listbox" :aria-label="label || ariaLabel || translate(placeholder)">
-            <button
-            v-for="option in filteredOptions"
-            :key="String(option.value)"
-            type="button"
-            class="app-select-option single"
-            :class="{
-              active: modelValue === option.value,
-              disabled: option.disabled,
-            }"
-            :disabled="option.disabled"
-            role="option"
-            :aria-selected="modelValue === option.value"
-            @click="selectOne(option)"
-          >
-              <span class="select-text">
-                <span>{{ option.label }}</span>
-                <small v-if="option.detail">{{ option.detail }}</small>
-              </span>
-              <Check v-if="option.value === modelValue" :size="15" />
-            </button>
-          </div>
-          <p v-if="!filteredOptions.length" class="comment-picker-empty">{{ translate(emptyText) }}</p>
         </template>
       </div>
     </Teleport>

@@ -10,7 +10,7 @@ import { isDayInRange } from '../lib/dateRange.ts'
 import { isExternalCashFlow, roundLedgerAmount } from '../lib/reports/balanceLedger.ts'
 import type { LedgerRecord } from '../types/trading.ts'
 
-const { report, money, signed } = useTradeWorkspace()
+const { report, money, signed, compactMoney, compactSigned, compactCount } = useTradeWorkspace()
 const search = ref('')
 const from = ref('')
 const to = ref('')
@@ -83,29 +83,32 @@ function kindLabel(entry: LedgerRecord) {
   <div class="kpi-grid funds-kpis">
     <div class="kpi blue">
       <span class="kpi-label">{{ translate('记录数') }}</span>
-      <strong>{{ summary.count.toLocaleString() }}</strong>
-      <small>{{ translate('入金 {deposits} / 出金 {withdrawals}', {
+      <strong :title="summary.count.toLocaleString()">{{ compactCount(summary.count) }}</strong>
+      <small :title="translate('入金 {deposits} / 出金 {withdrawals}', {
         deposits: summary.depositCount, withdrawals: summary.withdrawalCount,
+      })">{{ translate('入金 {deposits} / 出金 {withdrawals}', {
+        deposits: compactCount(summary.depositCount), withdrawals: compactCount(summary.withdrawalCount),
       }) }}</small>
     </div>
     <div class="kpi green">
       <span class="kpi-label">{{ translate('总入金') }}</span>
-      <strong>{{ money(summary.totalIn) }}</strong>
+      <strong :title="money(summary.totalIn)">{{ compactMoney(summary.totalIn) }}</strong>
     </div>
     <div class="kpi red">
       <span class="kpi-label">{{ translate('总出金') }}</span>
-      <strong>{{ money(summary.totalOut) }}</strong>
+      <strong :title="money(summary.totalOut)">{{ compactMoney(summary.totalOut) }}</strong>
     </div>
     <div class="kpi" :class="summary.net >= 0 ? 'green' : 'red'">
       <span class="kpi-label">{{ translate('净流入') }}</span>
-      <strong>{{ signed(summary.net) }}</strong>
+      <strong :title="signed(summary.net)">{{ compactSigned(summary.net) }}</strong>
     </div>
   </div>
 
   <section class="panel">
     <div class="panel-title">
       <h2>
-        {{ translate('出入金记录') }} <span class="count">{{ flows.length }}</span>
+        {{ translate('出入金记录') }}
+        <span class="count" :title="flows.length.toLocaleString()">{{ compactCount(flows.length) }}</span>
       </h2>
       <div class="search">
         <Search :size="16" /><input
@@ -166,7 +169,9 @@ function kindLabel(entry: LedgerRecord) {
       </table>
     </div>
     <div class="pagination">
-      <span>{{ translate('{count} 笔记录 · 每页 {pageSize} 笔', { count: flows.length, pageSize }) }}</span>
+      <span :title="translate('{count} 笔记录 · 每页 {pageSize} 笔', { count: flows.length, pageSize })"
+        >{{ translate('{count} 笔记录 · 每页 {pageSize} 笔', { count: compactCount(flows.length), pageSize }) }}</span
+      >
       <div>
         <button
           class="button"

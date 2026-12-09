@@ -5,7 +5,7 @@ import type { StorageAdapter, Trade } from '../../src/types/trading.ts'
 import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts'
 import { correlationLayout, correlationViewport } from '../../src/lib/analytics/correlationViewport.ts'
 import { parseRows } from '../../src/lib/reports/importer.ts'
-import { translate } from '../../src/i18n.ts'
+import { language, setLanguage, translate } from '../../src/i18n.ts'
 
 function setup() {
   const values = new Map<string, string>(),
@@ -20,6 +20,31 @@ function setup() {
   assert.ok(workspace)
   return { workspace, scope, values, storage }
 }
+
+test('汇总数字按语言缩写，并保留可查看的完整金额', (t) => {
+  const { workspace: w, scope } = setup()
+  const previousLanguage = language.value
+  t.after(() => {
+    setLanguage(previousLanguage)
+    scope.stop()
+  })
+  w.currency.value = 'USD'
+  setLanguage('zh')
+  assert.equal(w.compactSigned(535.32), '+$535.32')
+  assert.equal(w.compactMoney(222386.57), '$22.24万')
+  assert.equal(w.money(222386.57), 'US$222,386.57')
+  assert.equal(w.compactMoney(0.00000123), '$0.00000123')
+  assert.equal(w.compactCount(1474), '1,474')
+  assert.equal(w.compactPct(123456), '12.35万%')
+  assert.equal(w.compactNum(undefined), '—')
+  assert.match(w.compactMoney(1.234e24), /1\.234E24/)
+
+  setLanguage('en')
+  assert.equal(w.compactMoney(-222386.57), '-$222.4K')
+  assert.equal(w.compactNum(2200000), '2.2M')
+  assert.equal(w.compactCount(12345), '12.35K')
+  assert.equal(w.money(222386.57), '$222,386.57')
+})
 
 test('重置相关性恢复两种指标的默认设置和筛选', () => {
   const { workspace: w, scope } = setup()

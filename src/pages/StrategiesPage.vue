@@ -23,7 +23,12 @@ const {
   money,
   signed,
   fmt,
-  formatNum,
+  pct,
+  compactSigned,
+  compactMoney,
+  compactNum,
+  compactPct,
+  compactCount,
   strategyStats,
   addRule,
   viewStrategy,
@@ -132,7 +137,9 @@ const isEditing = computed(() => !!editingRuleName.value)
   </section>
 
   <div class="results-toolbar">
-    <span class="results-count">{{ translate('{count} 个策略', { count: strategyStats.length }) }}</span>
+    <span class="results-count" :title="translate('{count} 个策略', { count: strategyStats.length })"
+      >{{ translate('{count} 个策略', { count: compactCount(strategyStats.length) }) }}</span
+    >
     <div class="view-toggle" role="group" :aria-label="translate('视图切换')">
       <button
         type="button"
@@ -167,18 +174,20 @@ const isEditing = computed(() => !!editingRuleName.value)
     >
       <div class="panel-title">
         <h2><Layers3 :size="18" />{{ s.name === '未分配' ? translate(s.name) : s.name }}</h2>
-        <span class="tag">{{ translate('{count} 笔', { count: s.count }) }}</span>
+        <span class="tag" :title="translate('{count} 笔', { count: s.count })"
+          >{{ translate('{count} 笔', { count: compactCount(s.count) }) }}</span
+        >
       </div>
-      <strong :class="s.net >= 0 ? 'positive' : 'negative'">{{
-        signed(s.net)
+      <strong :class="s.net >= 0 ? 'positive' : 'negative'" :title="signed(s.net)">{{
+        compactSigned(s.net)
       }}</strong>
       <div class="strategy-metrics">
         <span
-          >{{ translate('胜率') }}<b>{{ formatNum(s.winRate) }}%</b></span
+          >{{ translate('胜率') }}<b :title="pct(s.winRate)">{{ compactPct(s.winRate) }}</b></span
         ><span
-          >{{ translate('盈利因子') }}<b>{{ fmt(s.factor) }}</b></span
+          >{{ translate('盈利因子') }}<b :title="fmt(s.factor)">{{ compactNum(s.factor) }}</b></span
         ><span
-          >{{ translate('最大回撤') }}<b>{{ money(s.dd) }}</b></span
+          >{{ translate('最大回撤') }}<b :title="money(s.dd)">{{ compactMoney(s.dd) }}</b></span
         >
       </div>
       <button class="button full" @click="viewStrategy(s.name)">
@@ -212,7 +221,7 @@ const isEditing = computed(() => !!editingRuleName.value)
             <td :class="s.net >= 0 ? 'positive' : 'negative'">
               {{ signed(s.net) }}
             </td>
-            <td>{{ formatNum(s.winRate) }}%</td>
+            <td>{{ pct(s.winRate) }}</td>
             <td>{{ fmt(s.factor) }}</td>
             <td>{{ money(s.dd) }}</td>
             <td>

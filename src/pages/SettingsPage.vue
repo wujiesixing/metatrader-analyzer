@@ -12,6 +12,7 @@ const {
   currency,
   account,
   money,
+  compactCount,
   downloadBackup,
   restoreBackup,
   backupCount,
@@ -66,6 +67,7 @@ const accountName = computed({
           readonly
           class="control-input readonly-field"
           :value="money(initial)"
+          :title="money(initial)"
       /></label>
       <AppSelect
         :label="translate('账户币种')"
@@ -106,7 +108,7 @@ const accountName = computed({
               </div>
               <div v-if="item.detail" class="subtle saved-data-detail">{{ item.detail }}</div>
             </td>
-            <td class="saved-data-count">{{ item.count.toLocaleString() }}</td>
+            <td class="saved-data-count" :title="item.count.toLocaleString()">{{ compactCount(item.count) }}</td>
             <td class="saved-data-action">
               <button
                 type="button"

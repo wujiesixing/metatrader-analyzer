@@ -57,6 +57,8 @@ python tests/integration/mt4_startup_smoke.py --terminal "C:\Program Files (x86)
 
 ## 发布 MetaTrader Analyzer Bridge Release
 
+只改网站时推送到 `main` 即可部署 Pages。发布新的桥接桌面程序或独立脚本版本时，再创建版本标签。
+
 正式发布采用 `A.B.C` 版本号。底层架构、兼容性等重大变更递增 `A`，功能迭代递增 `B`，Bug 修复递增 `C`。所递增位右边的各位归零。
 
 发布前同步更新 `package.json` 和 `bridge/bridge_release.py` 中的版本。将发布提交推送到 `main` 后，为该提交打上对应的 `vA.B.C` 标签。在 PowerShell 里从 `package.json` 读取当前版本。

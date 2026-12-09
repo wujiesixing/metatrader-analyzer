@@ -9,7 +9,6 @@ import KpiGrid from './KpiGrid.vue'
 import MonthlyPnlHeatmap from './MonthlyPnlHeatmap.vue'
 import DateRangeSlider from './DateRangeSlider.vue'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
-import { formatNum } from '../../lib/analytics/twr.ts'
 
 const {
   page,
@@ -23,6 +22,11 @@ const {
   money,
   signed,
   fmt,
+  pct,
+  compactMoney,
+  compactSigned,
+  compactNum,
+  compactPct,
   kpis,
   displayedBalance,
   equityCurve,
@@ -38,6 +42,8 @@ const {
   pnlHeatmap,
   symbolOption,
 } = useTradeWorkspace()
+
+const endingBalance = computed(() => equityCurve.value.at(-1)?.balance ?? displayedBalance.value)
 
 const chartViews = computed(() => [
   { value: 'growth', label: translate('收益率') },
@@ -68,10 +74,8 @@ function setChartView(view: unknown) {
           <h2><TrendingUp :size="17" />{{ translate('账户收益曲线') }}</h2>
         </div>
         <div class="chart-subtitle dual">
-          <span
-            >{{ formatNum(growthPct) }}%<small>{{ twrGrowthLabel }}</small></span
-          >
-          <span>{{ formatNum(avgMonthlyGrowth) }}%<small>{{ translate('复合月均') }}</small></span>
+          <span :title="pct(growthPct)">{{ compactPct(growthPct) }}<small>{{ twrGrowthLabel }}</small></span>
+          <span :title="pct(avgMonthlyGrowth)">{{ compactPct(avgMonthlyGrowth) }}<small>{{ translate('复合月均') }}</small></span>
         </div>
         <Chart :option="returnOption" :height="300" />
       </section>
@@ -79,14 +83,14 @@ function setChartView(view: unknown) {
         <div class="panel-title">
           <h2><ChartNoAxesCombined :size="17" />{{ translate(usesAccountLedger ? '账户余额曲线' : '已平仓余额曲线') }}</h2>
         </div>
-        <div class="chart-subtitle">
-          {{ money(equityCurve.at(-1)?.balance ?? displayedBalance) }}
+        <div class="chart-subtitle" :title="money(endingBalance)">
+          {{ compactMoney(endingBalance) }}
           <small>{{ translate('图表期末余额') }}</small>
         </div>
         <Chart :option="equityCleanOption" :height="300" />
       </section>
     </div>
-    <MonthlyPnlHeatmap :data="pnlHeatmap" :signed="signed" />
+    <MonthlyPnlHeatmap :data="pnlHeatmap" />
   </template>
 
   <!-- 分析页：成长 / 结余 -->
@@ -111,27 +115,18 @@ function setChartView(view: unknown) {
         </div>
         <div class="chart-subtitle dual">
           <template v-if="drawdown">
-            <span>{{ money(stats.dd) }}<small>{{ translate('最大回撤') }}</small></span>
-            <span>{{ fmt(stats.recovery) }}<small>{{ translate('恢复因子') }}</small></span>
+            <span :title="money(stats.dd)">{{ compactMoney(stats.dd) }}<small>{{ translate('最大回撤') }}</small></span>
+            <span :title="fmt(stats.recovery)">{{ compactNum(stats.recovery) }}<small>{{ translate('恢复因子') }}</small></span>
           </template>
           <template v-else-if="performanceMode === 'growth'">
-            <span
-              >{{ formatNum(growthPct) }}%<small>{{
-                twrGrowthLabel
-              }}</small></span
-            >
-            <span
-              >{{ formatNum(avgMonthlyGrowth) }}%<small>{{ translate('复合月均') }}</small></span
-            >
+            <span :title="pct(growthPct)">{{ compactPct(growthPct) }}<small>{{ twrGrowthLabel }}</small></span>
+            <span :title="pct(avgMonthlyGrowth)">{{ compactPct(avgMonthlyGrowth) }}<small>{{ translate('复合月均') }}</small></span>
           </template>
           <template v-else>
-            <span
-              >{{ money(displayedBalance)
-              }}<small>{{
-                splitStrategies ? translate('合计余额') : translate('余额')
-              }}</small></span
-            >
-            <span>{{ signed(stats.net) }}<small>{{ translate('已平仓净利润') }}</small></span>
+            <span :title="money(displayedBalance)">
+              {{ compactMoney(displayedBalance) }}<small>{{ splitStrategies ? translate('合计余额') : translate('余额') }}</small>
+            </span>
+            <span :title="signed(stats.net)">{{ compactSigned(stats.net) }}<small>{{ translate('已平仓净利润') }}</small></span>
           </template>
         </div>
         <p v-if="splitStrategies" class="split-hint">
@@ -173,7 +168,7 @@ function setChartView(view: unknown) {
         <Chart :option="symbolSideOption" :height="255" />
       </section>
     </div>
-    <MonthlyPnlHeatmap :data="pnlHeatmap" :signed="signed" />
+    <MonthlyPnlHeatmap :data="pnlHeatmap" />
   </template>
 
   </template>

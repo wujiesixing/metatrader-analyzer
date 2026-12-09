@@ -12,6 +12,8 @@ const {
   currency,
   account,
   money,
+  compactMoney,
+  compactCount,
 } = useTradeWorkspace()
 
 /** 绩效分析 / 交易明细：日期范围跟随当前筛选结果 */
@@ -32,9 +34,13 @@ const rangeText = computed(() => {
 })
 
 const countHint = computed(() => {
-  if (!['analysis', 'trades'].includes(page.value)) return ''
-  if (stripTrades.value.length === trades.value.length) return ''
-  return translate(' · 已筛选 {shown}/{total}', { shown: stripTrades.value.length, total: trades.value.length })
+  const shown = stripTrades.value.length
+  const total = trades.value.length
+  if (!['analysis', 'trades'].includes(page.value) || shown === total) return null
+  return {
+    text: translate(' · 已筛选 {shown}/{total}', { shown: compactCount(shown), total: compactCount(total) }),
+    title: translate(' · 已筛选 {shown}/{total}', { shown, total }),
+  }
 })
 </script>
 
@@ -43,8 +49,8 @@ const countHint = computed(() => {
     <div>
       <span class="status-dot" /><b>{{ account && account !== '本地账户' ? account : translate('未命名数据') }}</b
       ><span class="tag">{{ currency }}</span
-      ><span>{{ translate('起始资金') }} {{ money(initial) }}</span
-      ><span v-if="countHint" class="strip-filter-hint">{{ countHint }}</span>
+      ><span :title="money(initial)">{{ translate('起始资金') }} {{ compactMoney(initial) }}</span
+      ><span v-if="countHint" class="strip-filter-hint" :title="countHint.title">{{ countHint.text }}</span>
     </div>
     <span>{{ rangeText }}</span>
   </div>

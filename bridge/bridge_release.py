@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 
 from bridge.branding import BRIDGE_FILE_STEM, WEBSITE_URL
 
-VERSION = "1.2.1"
+VERSION = "1.2.0"
 DOWNLOAD_BASE = WEBSITE_URL + "bridge-downloads/"
 MANIFEST_LIMIT = 16_384
 SHA256 = re.compile(r"[0-9a-f]{64}")

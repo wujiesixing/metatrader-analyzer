@@ -18,6 +18,14 @@ import {
   formatNum,
 } from '../lib/analytics/twr.ts'
 
+const compactThreshold = 10_000
+
+function compactFormatter(locale: string, options: Intl.NumberFormatOptions = {}) {
+  const compact = new Intl.NumberFormat(locale, { ...options, notation: 'compact', maximumSignificantDigits: 4 })
+  const scientific = new Intl.NumberFormat(locale, { ...options, notation: 'scientific', maximumSignificantDigits: 4 })
+  return (value: number) => (Math.abs(value) < 1e15 ? compact : scientific).format(value)
+}
+
 export function useTradeAnalytics(state: WorkspaceState) {
   const {
     trades,
@@ -190,79 +198,105 @@ export function useTradeAnalytics(state: WorkspaceState) {
     return months > 0 ? round2(Math.expm1(Math.log1p(twrResult.value.totalReturn) / months) * 100) : 0
   })
 
+  const locale = computed(() => language.value === 'zh' ? 'zh-CN' : 'en-US')
+  const compactDecimal = computed(() => compactFormatter(locale.value))
   const moneyFormatter = computed(() => {
     const iso = /^[A-Z]{3}$/.test(currency.value)
-    const locale = language.value === 'zh' ? 'zh-CN' : 'en-US'
-    const formatter = (maximumFractionDigits: number) => new Intl.NumberFormat(locale, {
-      ...(iso ? { style: 'currency', currency: currency.value } : {}),
+    const currencyOptions: Intl.NumberFormatOptions = iso ? { style: 'currency', currency: currency.value } : {}
+    const formatter = (maximumFractionDigits: number, currencyDisplay: 'narrowSymbol' | 'symbol') => new Intl.NumberFormat(locale.value, {
+      ...currencyOptions, currencyDisplay,
       maximumFractionDigits,
       minimumFractionDigits: 0,
     })
-    const standard = formatter(2)
-    const fractional = formatter(8)
-    return (value: number) => {
-      const format = value !== 0 && Math.abs(value) < 0.01 ? fractional : standard
-      return format.format(value) + (iso ? '' : ' ' + currency.value)
+    const standard = formatter(2, 'symbol')
+    const fractional = formatter(8, 'symbol')
+    const narrow = formatter(2, 'narrowSymbol')
+    const narrowFractional = formatter(8, 'narrowSymbol')
+    const abbreviated = compactFormatter(locale.value, { ...currencyOptions, currencyDisplay: 'narrowSymbol' })
+    const suffix = iso ? '' : ' ' + currency.value
+    return (value: number | undefined, short: boolean) => {
+      const amount = value !== undefined && Number.isFinite(value) ? value : 0
+      if (short && Math.abs(amount) >= compactThreshold) return abbreviated(amount) + suffix
+      const small = amount !== 0 && Math.abs(amount) < 0.01
+      const format = small ? (short ? narrowFractional : fractional) : (short ? narrow : standard)
+      return format.format(amount) + suffix
     }
   })
-  const money = (v: number | undefined) =>
-    moneyFormatter.value(v !== undefined && Number.isFinite(v) ? v : 0)
+  const money = (v: number | undefined) => moneyFormatter.value(v, false)
+  const compactMoney = (v: number | undefined) => moneyFormatter.value(v, true)
   const signed = (v: number) => (v > 0 ? '+' : '') + money(v)
+  const compactSigned = (v: number) => (v > 0 ? '+' : '') + compactMoney(v)
   const fmt = (v: number | undefined) =>
     v === undefined ? '—' : Number.isFinite(v) ? formatNum(v) : '∞'
+  const compactNum = (v: number | undefined, digits = 2, threshold = compactThreshold) => {
+    if (v === undefined || !Number.isFinite(v)) return fmt(v)
+    return Math.abs(v) >= threshold ? compactDecimal.value(v) : formatNum(v, digits)
+  }
+  const count = (v: number) => v.toLocaleString(locale.value)
+  const compactCount = (v: number) => Math.abs(v) >= compactThreshold ? compactDecimal.value(v) : count(v)
   const pct = (v: number) => `${formatNum(v)}%`
+  const compactPct = (v: number) => Number.isFinite(v) ? `${compactNum(v)}%` : pct(v)
 
   const kpis = computed<KpiItem[]>(() => [
     {
       label: translate('总交易数'),
-      value: stats.value.count.toLocaleString(),
+      value: compactCount(stats.value.count),
+      fullValue: count(stats.value.count),
       detail: translate('多单 {long} / 空单 {short}', {
-        long: activeTrades.value.filter((t) => t.direction === 'buy').length,
-        short: activeTrades.value.filter((t) => t.direction === 'sell').length,
+        long: compactCount(activeTrades.value.filter((t) => t.direction === 'buy').length),
+        short: compactCount(activeTrades.value.filter((t) => t.direction === 'sell').length),
       }),
       color: 'blue',
     },
     {
       label: translate('胜率'),
-      value: pct(stats.value.winRate),
+      value: compactPct(stats.value.winRate),
+      fullValue: pct(stats.value.winRate),
       detail: translate('{wins} 盈 / {losses} 亏 / {flat} 平', {
-        wins: stats.value.wins, losses: stats.value.losses, flat: stats.value.breakEven,
+        wins: compactCount(stats.value.wins), losses: compactCount(stats.value.losses), flat: compactCount(stats.value.breakEven),
       }),
       color: 'blue',
     },
     {
       label: translate('已平仓净利润'),
-      value: signed(stats.value.net),
-      detail: translate('时间加权收益 {value}', { value: pct(growthPct.value) }),
+      value: compactSigned(stats.value.net),
+      fullValue: signed(stats.value.net),
+      detail: translate('时间加权收益 {value}', { value: compactPct(growthPct.value) }),
       color: stats.value.net >= 0 ? 'green' : 'red',
     },
     {
       label: translate('盈利因子'),
-      value: fmt(stats.value.factor),
+      value: compactNum(stats.value.factor),
+      fullValue: fmt(stats.value.factor),
       detail: translate('总盈利 / 总亏损'),
       color: 'amber',
     },
     {
       label: translate('最大回撤'),
-      value: money(stats.value.dd),
-      detail: translate('恢复因子 {value}', { value: fmt(stats.value.recovery) }),
+      value: compactMoney(stats.value.dd),
+      fullValue: money(stats.value.dd),
+      detail: translate('恢复因子 {value}', { value: compactNum(stats.value.recovery) }),
       color: 'red',
     },
     {
       label: translate('夏普比率'),
-      value: fmt(stats.value.sharpe),
+      value: compactNum(stats.value.sharpe),
+      fullValue: fmt(stats.value.sharpe),
       detail: translate(usesAccountLedger.value ? '余额账本日收益率 · 年化 √252' : '已平仓日收益率 · 年化 √252'),
       color: 'amber',
     },
     {
       label: translate('平均盈利 / 亏损'),
-      value: signed(stats.value.avgWin),
-      second: '−' + money(stats.value.avgLoss),
+      value: compactSigned(stats.value.avgWin),
+      fullValue: signed(stats.value.avgWin),
+      second: '−' + compactMoney(stats.value.avgLoss),
+      fullSecond: '−' + money(stats.value.avgLoss),
       color: 'blue',
     },
     {
       label: translate('单笔期望'),
-      value: signed(stats.value.expectancy),
+      value: compactSigned(stats.value.expectancy),
+      fullValue: signed(stats.value.expectancy),
       detail: translate('每笔净盈亏均值'),
       color: stats.value.expectancy >= 0 ? 'green' : 'red',
     },
@@ -316,6 +350,11 @@ export function useTradeAnalytics(state: WorkspaceState) {
     avgMonthlyGrowth,
     money,
     signed,
+    compactMoney,
+    compactSigned,
+    compactNum,
+    compactCount,
+    compactPct,
     fmt,
     pct,
     formatNum,

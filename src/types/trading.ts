@@ -180,8 +180,10 @@ export interface SimulationResult {
 export interface KpiItem {
   label: string
   value: string
+  fullValue?: string
   detail?: string
   second?: string
+  fullSecond?: string
   color: 'blue' | 'green' | 'red' | 'amber'
 }
 export interface SavedWorkspace {
