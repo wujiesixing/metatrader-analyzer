@@ -54,6 +54,7 @@ export type BridgeTerminalStatus = typeof terminalStatuses[number]
 
 const errors: Record<string, string> = {
   bridge_unavailable: '无法连接桥接。请确认桥接正在运行，并检查网络连接。',
+  bridge_timeout: '连接桥接超时，请检查网络连接或稍后重试。',
   bridge_identity_changed: '桥接或终端身份已变化。请重新连接。',
   bridge_pairing_required: '请重新连接桥接。',
   bridge_response_invalid: '桥接返回的终端列表格式不正确。',
@@ -283,7 +284,10 @@ async function bridgeRequest(
   let response: Response
   try {
     response = await fetch(endpoint + fullPath, options)
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      throw new BridgeError(translate('连接桥接超时，请检查网络连接或稍后重试。'), 'bridge_timeout')
+    }
     throw new BridgeError(translate(local
       ? '连接本机桥接失败。请确认桥接已启动、配置了当前网页地址，并批准浏览器的本机网络访问。'
       : '连接 MetaTrader Analyzer Bridge 失败。请确认程序已启动，并检查端口、防火墙、证书和允许的网页地址。'), 'bridge_unavailable')
@@ -303,7 +307,18 @@ async function bridgeRequest(
 
 export async function listBridgeTerminals(address: string, token: string) {
   const local = address.startsWith('http:')
-  const { data: value, bridgeVersion } = await bridgeRequest(address, route, token, { timeoutMs: local ? 15_000 : 10_000 })
+  const timeoutMs = local ? 20_000 : 25_000
+  let result: Awaited<ReturnType<typeof bridgeRequest>>
+  try {
+    result = await bridgeRequest(address, route, token, { timeoutMs })
+  } catch (err) {
+    if (err instanceof BridgeError && err.code === 'bridge_timeout') {
+      result = await bridgeRequest(address, route, token, { timeoutMs })
+    } else {
+      throw err
+    }
+  }
+  const { data: value, bridgeVersion } = result
   if (!isRecord(value) || value.protocol !== 'metatrader-analyzer-bridge' ||
       value.version !== 1 || typeof value.bridgeId !== 'string' || !bridgeId.test(value.bridgeId) ||
       !Array.isArray(value.sources) || value.sources.length > 100 ||
@@ -347,7 +362,7 @@ export async function readBridgeSnapshot(profile: BridgeProfile, terminalId: str
     profile.address,
     route + '/' + terminalId + '/snapshot',
     token,
-    { ifNoneMatch },
+    { timeoutMs: 60_000, ifNoneMatch },
   )
   const etag = headers.get('etag') || undefined
   if (status === 304) {

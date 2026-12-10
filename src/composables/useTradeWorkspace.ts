@@ -99,7 +99,7 @@ const bridgeUpdateNoticeKey = 'metatrader-analyzer-bridge-update-notice'
 const defaultCorrelationGrouping: CorrelationKey = 'strategySymbol'
 const defaultCorrelationView: CorrelationView = 'pnl'
 const rosterRecoverableErrors = new Set([
-  'bridge_unavailable', 'offline', 'disconnected', 'not_signed_in', 'terminal_unavailable',
+  'bridge_unavailable', 'bridge_timeout', 'offline', 'disconnected', 'not_signed_in', 'terminal_unavailable',
   'mt4_indicator_required', 'mt5_ipc_unavailable', 'account_mismatch', 'terminal_mismatch', 'remote_source_not_found',
   'remote_key_invalid', 'remote_origin_forbidden',
 ])
@@ -854,9 +854,10 @@ export function createTradeWorkspace({
       }
     }
     if (library.dismissedBridgeGroups.has(profile.address)) return undefined
+    const hostname = new URL(profile.address).hostname.replace(/^\[|\]$/g, '')
     return {
       id: groupIdPrefix + crypto.randomUUID(),
-      name: new URL(profile.address).host,
+      name: hostname,
       accountIds: memberIds,
       bridgeAddress: profile.address,
       autoSyncMembers: true,

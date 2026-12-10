@@ -12,7 +12,6 @@ const {
   activeLiveAccount,
   hasActiveData,
   canRefreshTerminal,
-  isGroupView,
   refreshingTerminal,
   refreshTerminal,
   openImport,
@@ -20,19 +19,19 @@ const {
 } = useTradeWorkspace()
 </script>
 <template>
-  <template v-if="hasActiveData || report || trades.length || activeLiveAccount">
+  <template v-if="hasActiveData || report || trades.length || activeLiveAccount || canRefreshTerminal">
     <AccountStrip />
     <ReportSnapshot />
     <PerformanceCharts v-if="trades.length || (report?.balanceCurve && report.balanceCurve.length > 1)" />
     <section v-else-if="canRefreshTerminal" class="panel dashboard-empty" aria-labelledby="sync-history-title">
       <div>
-        <h2 id="sync-history-title">{{ translate('交易历史尚未同步') }}</h2>
-        <p>{{ translate('实时账户数据每分钟自动更新；交易历史仅在手动刷新时读取，避免拖慢切换与浏览。') }}</p>
+        <h2 id="sync-history-title">{{ translate('暂无交易数据') }}</h2>
+        <p>{{ translate('实时账户数据每分钟自动更新；交易数据仅在手动点击更新时读取，避免拖慢切换与浏览。') }}</p>
       </div>
       <div class="heading-actions">
         <button type="button" class="button primary" :disabled="refreshingTerminal" @click="refreshTerminal()">
           <RefreshCw :size="15" :class="{ spin: refreshingTerminal }" />
-          {{ translate(isGroupView ? '立即同步组内历史' : '立即同步交易历史') }}
+          {{ translate(refreshingTerminal ? '更新中…' : '更新交易数据') }}
         </button>
       </div>
     </section>

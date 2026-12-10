@@ -457,17 +457,16 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             Source("../account-a", "Invalid", "123", self.a.server, self.a.terminal, self.a.data_path)
 
-    async def test_unified_sources_endpoint_returns_bridge_version_live_balances_and_watermark(self):
-        self.api.history_deals_total = lambda start, end: 42
+    async def test_unified_sources_endpoint_returns_bridge_version_and_live_balances(self):
         status, headers, roster = await self.request(BRIDGE_ROUTE)
         self.assertEqual(status, 200)
         self.assertEqual(headers[b"x-bridge-version"], BRIDGE_VERSION.encode("ascii"))
         self.assertEqual(roster["bridgeVersion"], BRIDGE_VERSION)
         self.assertEqual(
-            [(row["id"], row["status"], row["account"]["balance"], row["watermark"]) for row in roster["sources"]],
+            [(row["id"], row["status"], row["account"]["balance"]) for row in roster["sources"]],
             [
-                (self.a.id, "ready", 100, {"historyCount": 42}),
-                (self.b.id, "ready", 101, {"historyCount": 42}),
+                (self.a.id, "ready", 100),
+                (self.b.id, "ready", 101),
             ],
         )
         self.assertEqual(self.api.history_calls, [])

@@ -22,8 +22,6 @@ const {
   rulePrefixes,
   editingRuleName,
   isGroupView,
-  groupAggregation,
-  switchAccount,
   canRefreshTerminal,
   busy,
   refreshingTerminal,
@@ -55,7 +53,7 @@ const excludeComments = computed(() =>
 
 const isEditing = computed(() => !!editingRuleName.value)
 const refreshLabel = computed(() =>
-  isGroupView.value ? translate('刷新组内历史') : translate('刷新交易历史'),
+  translate(refreshingTerminal.value ? '更新中…' : '更新交易数据'),
 )
 </script>
 
@@ -155,20 +153,6 @@ const refreshLabel = computed(() =>
           </tr>
         </tbody>
       </table>
-    </div>
-    <div v-if="isGroupView && groupAggregation?.memberSummaries.length" class="group-member-links-row">
-      <span class="subtle">{{ translate('切换编辑成员账户规则：') }}</span>
-      <div class="group-member-chips">
-        <button
-          v-for="member in groupAggregation.memberSummaries"
-          :key="member.id"
-          type="button"
-          class="button compact-button"
-          @click="switchAccount(member.id)"
-        >
-          {{ member.name }}<ChevronRight :size="14" />
-        </button>
-      </div>
     </div>
   </section>
 

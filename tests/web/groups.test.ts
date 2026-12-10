@@ -51,7 +51,7 @@ test('获取 1 个终端不自动建组；获取 >= 2 个终端自动建组，�
     if (path === '/v1/sources') {
       return Response.json({
         bridgeId: bridgeIdA,
-        bridgeVersion: '1.4.0',
+        bridgeVersion: '1.4.1',
         protocol: 'metatrader-analyzer-bridge',
         version: 1,
         sources: terminals.map((item, idx) => ({
@@ -79,7 +79,7 @@ test('获取 1 个终端不自动建组；获取 >= 2 个终端自动建组，�
   assert.equal(w.isGroupView.value, true)
   const autoGroupId = w.savedGroups.value[0].id
   assert.equal(w.activeAccountId.value, autoGroupId)
-  assert.equal(w.savedGroups.value[0].name, 'vps1.example:8443')
+  assert.equal(w.savedGroups.value[0].name, 'vps1.example')
   assert.equal(w.report.value?.balance, 2500)
 
   // 删除默认组：不删除成员账户，且再次获取该桥接时不自动复活默认组。
@@ -262,7 +262,7 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
             pending: [termBad],
           })
         : Response.json({
-            bridgeId: bridgeIdB, bridgeVersion: '1.4.0', protocol: 'metatrader-analyzer-bridge', version: 1,
+            bridgeId: bridgeIdB, bridgeVersion: '1.4.1', protocol: 'metatrader-analyzer-bridge', version: 1,
             sources: [{
               ...termB,
               account: { login: termB.login, server: termB.server, company: 'B', currency: 'USD', balance: 1500, equity: 1505, profit: 5 },
@@ -272,7 +272,7 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
     }
     if (url.pathname.endsWith('/snapshot')) {
       const tag = url.origin === bridgeA ? '"etag-a"' : '"etag-b"'
-      const ver = url.origin === bridgeA ? '1.3.0' : '1.4.0'
+      const ver = url.origin === bridgeA ? '1.3.0' : '1.4.1'
       if (ifNoneMatch === tag) {
         etagSentCount++
         return new Response(null, { status: 304, headers: { ETag: tag, 'X-Bridge-Captured': '405', 'X-Bridge-Version': ver } })

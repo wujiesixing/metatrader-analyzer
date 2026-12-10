@@ -2469,12 +2469,13 @@ tr:hover td {
   margin-left: auto;
   align-self: flex-end;
 }
-.filter-refresh-button {
+.filter-action-btn {
   height: 36px;
+  padding: 0 14px;
   white-space: nowrap;
 }
-.snapshot-title-actions {
-  display: flex;
+.account-strip-right {
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;

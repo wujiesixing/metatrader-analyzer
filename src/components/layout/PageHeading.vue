@@ -66,7 +66,7 @@ const showRefreshPanel = computed(() =>
 
     <template v-if="groupRefreshProgress">
       <span role="status">
-        {{ translate('正在同步组内历史 {done} / {total}', {
+        {{ translate('正在更新组内交易数据 {done} / {total}', {
           done: groupRefreshProgress.completed,
           total: groupRefreshProgress.total,
         }) }}
@@ -81,17 +81,17 @@ const showRefreshPanel = computed(() =>
         <X :size="13" />{{ translate('取消') }}
       </button>
     </template>
-    <span v-else-if="refreshingTerminal" role="status">{{ translate('正在刷新交易历史…') }}</span>
+    <span v-else-if="refreshingTerminal" role="status">{{ translate('正在更新交易数据…') }}</span>
     <template v-else>
       <span v-if="activeLiveTimestamp" role="status">
         {{ translate('账户数据 {time}', { time: activeLiveTimestamp.toLocaleTimeString(timeLocale) }) }}
       </span>
       <span v-else-if="refreshingLive" role="status">{{ translate('正在更新账户数据…') }}</span>
       <span v-if="lastRefresh" role="status">
-        {{ translate('历史同步 {time}', { time: lastRefresh.toLocaleTimeString(timeLocale) }) }}
+        {{ translate('交易数据 {time}', { time: lastRefresh.toLocaleTimeString(timeLocale) }) }}
       </span>
       <span v-else-if="canRefreshTerminal" class="subtle" role="status">
-        {{ translate('尚未同步交易历史，请手动点击刷新') }}
+        {{ translate('暂无交易数据，请点击查询或更新') }}
       </span>
     </template>
 

@@ -2,7 +2,7 @@
 
 BRIDGE_NAME = "MetaTrader Analyzer Bridge"
 BRIDGE_FILE_STEM = "MetaTraderAnalyzerBridge"
-BRIDGE_VERSION = "1.4.0"
+BRIDGE_VERSION = "1.4.1"
 MT4_READER_VERSION = "1.20"
 WEBSITE_URL = "https://wujiesixing.github.io/metatrader-analyzer/"
 REPOSITORY_URL = "https://github.com/wujiesixing/metatrader-analyzer"

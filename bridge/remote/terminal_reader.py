@@ -7,7 +7,7 @@ import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
@@ -21,6 +21,7 @@ from bridge.remote.windows_terminals import prevent_terminal_launch, running_ter
 SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 IPC_TIMEOUT = 4000
 HEALTH_PROBE_INTERVAL = 25
+HEALTH_STALE_WINDOW = 60
 HEALTH_IPC_TIMEOUT = 800
 HEALTH_SCAN_BUDGET = 1.5
 MT4_ACCOUNT_MAX_AGE = 8
@@ -173,20 +174,6 @@ def mt4_watermark(value):
     return watermark or None
 
 
-def mt5_watermark(api, now):
-    total_fn = getattr(api, "history_deals_total", None)
-    if not callable(total_fn):
-        return None
-    try:
-        start = datetime(1970, 1, 1, tzinfo=timezone.utc)
-        count = total_fn(start, now + timedelta(days=1))
-        if type(count) is int and count >= 0:
-            return {"historyCount": count}
-    except (OSError, ValueError, TypeError):
-        pass
-    return None
-
-
 def registered_executable(value):
     # Compare to the original canonical selection, even if the path now redirects.
     executable = Path(value)
@@ -308,6 +295,7 @@ class ReadOnlyTerminals:
         self.lock = Lock()
         self.mt4_lock = Lock()
         self.health_lock = Lock()
+        self.probe_lock = Lock()
         self.health = {}
 
     @contextmanager
@@ -478,11 +466,10 @@ class ReadOnlyTerminals:
             try:
                 account, data_path = self.active(executable)
                 payload = safe_account_payload(account)
-                watermark = mt5_watermark(self.api, datetime.now(timezone.utc)) if payload is not None else None
             finally:
                 self.check_process(executable, pid)
             identity = {**current_account(account), "terminal": str(executable), "data_path": str(data_path)}
-            return identity, payload, watermark, None
+            return identity, payload, None, None
 
     def identify(self, executable, *, expected_pid=None, monitoring=False):
         identity, _, _, _ = self._inspect_live(executable, expected_pid=expected_pid, monitoring=monitoring)
@@ -518,78 +505,108 @@ class ReadOnlyTerminals:
         return status
 
     def roster(self, sources):
-        """Inspect terminal/account health and lightweight live balance in one pass without reading history."""
+        """Inspect terminal/account health and lightweight live balance without blocking concurrent readers."""
         sources = tuple(sources)
-        with self.health_lock:
-            try:
-                running = self.processes()
-            except OSError:
-                running = None
-            if running is not None:
+        try:
+            running = self.processes()
+        except OSError:
+            running = None
+
+        probing_elsewhere = False
+        if running is not None:
+            now = time.monotonic()
+            with self.health_lock:
                 self.health = {path: sample for path, sample in self.health.items() if running.get(path) == sample.pid}
-                now = time.monotonic()
                 pending = {}
+                has_unprobed = False
                 for source in sources:
                     path = Path(source.terminal)
                     sample = self.health.get(path)
                     if path in running and (sample is None or sample.valid_until <= now):
                         pending[path] = sample.valid_until if sample else 0
-                # Refresh untested and oldest terminals first. One slow IPC call
-                # can extend this budget only by the short health probe timeout.
-                for path in sorted(pending, key=pending.get):
-                    if time.monotonic() >= now + HEALTH_SCAN_BUDGET:
-                        break
-                    if sample := self.probe_health(path, running[path]):
-                        self.health[path] = sample
-            now = time.monotonic()
-            result = []
-            for source in sources:
-                executable = Path(source.terminal)
-                identity = None
-                account = None
-                watermark = None
-                reader_version = None
-                checked_at = int(time.time())
-                if running is None:
-                    status = "terminal_unavailable"
-                elif executable in running:
-                    sample = self.health.get(executable)
-                    if sample and sample.valid_until > now:
-                        status = self._source_health_status(source, sample)
-                        identity = sample.identity
-                        checked_at = sample.checked_at
-                        if status == "ready":
-                            account = sample.account
-                            watermark = sample.watermark
-                        reader_version = sample.reader_version
-                    else:
-                        status, checked_at = "checking", sample.checked_at if sample else 0
+                        if sample is None:
+                            has_unprobed = True
+            if pending:
+                acquired = self.probe_lock.acquire(blocking=False)
+                if not acquired and has_unprobed:
+                    # Wait briefly only on cold start so concurrent callers share the first probe.
+                    acquired = self.probe_lock.acquire(timeout=HEALTH_SCAN_BUDGET + 0.5)
+                if acquired:
+                    try:
+                        # Re-check under health_lock after acquiring probe_lock in case another thread just refreshed.
+                        started = time.monotonic()
+                        with self.health_lock:
+                            to_probe = {}
+                            for path in pending:
+                                sample = self.health.get(path)
+                                if path in running and (sample is None or sample.valid_until <= started):
+                                    to_probe[path] = sample.valid_until if sample else 0
+                        for path in sorted(to_probe, key=to_probe.get):
+                            if time.monotonic() >= started + HEALTH_SCAN_BUDGET:
+                                break
+                            if sample := self.probe_health(path, running[path]):
+                                with self.health_lock:
+                                    self.health[path] = sample
+                    finally:
+                        self.probe_lock.release()
                 else:
-                    status = "offline"
-                if isinstance(source, Source):
-                    login, server = source.login, source.server
-                elif identity:
-                    login, server = identity["login"], identity["server"]
+                    probing_elsewhere = True
+
+        now = time.monotonic()
+        with self.health_lock:
+            samples = {Path(source.terminal): self.health.get(Path(source.terminal)) for source in sources}
+        result = []
+        for source in sources:
+            executable = Path(source.terminal)
+            identity = None
+            account = None
+            watermark = None
+            reader_version = None
+            checked_at = int(time.time())
+            if running is None:
+                status = "terminal_unavailable"
+            elif executable in running:
+                sample = samples.get(executable)
+                fresh = sample is not None and (
+                    sample.valid_until > now
+                    or (probing_elsewhere and sample.status == "ready" and now - sample.valid_until <= HEALTH_STALE_WINDOW)
+                )
+                if fresh:
+                    status = self._source_health_status(source, sample)
+                    identity = sample.identity
+                    checked_at = sample.checked_at
+                    if status == "ready":
+                        account = sample.account
+                        watermark = sample.watermark
+                    reader_version = sample.reader_version
                 else:
-                    login = server = ""
-                entry = {
-                    "id": source.id,
-                    "label": source.label,
-                    "platform": source.platform,
-                    "login": login,
-                    "server": server,
-                    "status": status,
-                    "checkedAt": checked_at,
-                }
-                if account is not None:
-                    entry["account"] = account
-                if watermark:
-                    entry["watermark"] = watermark
-                if source.platform == "mt4" and reader_version is not None:
-                    entry["readerVersion"] = reader_version
-                    if reader_version != MT4_READER_VERSION:
-                        entry["readerOutdated"] = True
-                result.append(entry)
+                    status, checked_at = "checking", sample.checked_at if sample else 0
+            else:
+                status = "offline"
+            if isinstance(source, Source):
+                login, server = source.login, source.server
+            elif identity:
+                login, server = identity["login"], identity["server"]
+            else:
+                login = server = ""
+            entry = {
+                "id": source.id,
+                "label": source.label,
+                "platform": source.platform,
+                "login": login,
+                "server": server,
+                "status": status,
+                "checkedAt": checked_at,
+            }
+            if account is not None:
+                entry["account"] = account
+            if watermark:
+                entry["watermark"] = watermark
+            if source.platform == "mt4" and reader_version is not None:
+                entry["readerVersion"] = reader_version
+                if reader_version != MT4_READER_VERSION:
+                    entry["readerOutdated"] = True
+            result.append(entry)
         return result
 
     def snapshot(self, source):
@@ -643,7 +660,6 @@ def open_windows_reader():
         account_info=MetaTrader5.account_info,
         history_orders_get=MetaTrader5.history_orders_get,
         history_deals_get=MetaTrader5.history_deals_get,
-        history_deals_total=getattr(MetaTrader5, "history_deals_total", None),
         positions_get=MetaTrader5.positions_get,
     )
     return ReadOnlyTerminals(api, running_terminals)
