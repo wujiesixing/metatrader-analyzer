@@ -14,6 +14,7 @@ import { minimumSharedPeriods, openingWindowChoices } from '../types/trading.ts'
 const {
   corrBy, corrView, corrFilters, corrFilterFacets, resetCorrelationSettings,
   corrSettings, openingSettings, createCorrOption, corrLayout, corrPending, openingCoverage, unavailableCorrelation,
+  isGroupView,
 } = useTradeWorkspace()
 const opening = computed(() => corrView.value === 'opening')
 const direction = computed(() => corrSettings.value.method === 'direction')
@@ -40,6 +41,10 @@ const groups = computed(() => [
   { value: 'strategySymbol', label: translate('策略与品种') },
   { value: 'strategy', label: translate('策略') },
   { value: 'symbol', label: translate('品种') },
+  ...(isGroupView.value ? [
+    { value: 'account', label: translate('账户') },
+    { value: 'accountStrategy', label: translate('账户与策略') },
+  ] : []),
 ])
 const periods = computed(() => [
   { value: 'day', label: translate('按日') },
@@ -96,7 +101,15 @@ watch([matrixScroll, corrLayout], ([element], _, onCleanup) => {
 }, { flush: 'post' })
 
 function changeGroup(value: unknown) {
-  if (value === 'strategySymbol' || value === 'strategy' || value === 'symbol') corrBy.value = value
+  if (
+    value === 'strategySymbol' ||
+    value === 'strategy' ||
+    value === 'symbol' ||
+    value === 'account' ||
+    value === 'accountStrategy'
+  ) {
+    corrBy.value = value
+  }
 }
 function changeView(value: unknown) {
   if (value === 'pnl' || value === 'opening') corrView.value = value

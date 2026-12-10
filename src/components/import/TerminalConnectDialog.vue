@@ -12,7 +12,16 @@ import AppSelect from '../AppSelect.vue'
 import PageReloadNotice from '../layout/PageReloadNotice.vue'
 import mt4Reader from '../../../bridge/mt4/MetaTraderAnalyzerReader.ex4?url'
 
-const { terminalOpen, activeBridgeSource, terminalError, busy, accountsReady, bridgeConnections, loadBridgeAccounts } = useTradeWorkspace()
+const {
+  terminalOpen,
+  terminalPrefillAddress,
+  activeBridgeSource,
+  terminalError,
+  busy,
+  accountsReady,
+  bridgeConnections,
+  loadBridgeAccounts,
+} = useTradeWorkspace()
 const downloadBase = import.meta.env.BASE_URL + 'bridge-downloads/'
 const downloadOptions = [
   { platform: 'windows', label: 'Windows 64 位' },
@@ -55,7 +64,8 @@ function setEndpoint(value?: string) {
 
 watch(terminalOpen, async (open) => {
   if (!open) return
-  setEndpoint(activeBridgeSource.value?.address)
+  setEndpoint(terminalPrefillAddress.value || activeBridgeSource.value?.address)
+  terminalPrefillAddress.value = ''
   rememberCode.value = saved.value?.rememberPairingCode ?? true
   pairingCode.value = ''
   terminalError.value = ''

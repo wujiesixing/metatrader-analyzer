@@ -10,6 +10,8 @@ export interface SelectOption {
   label: string
   detail?: string
   disabled?: boolean
+  section?: string
+  statusTone?: 'ok' | 'warn' | 'offline' | 'none'
 }
 
 const props = withDefaults(
@@ -245,26 +247,40 @@ function toggleAllFiltered() {
         <template v-else>
           <div :class="{ 'comment-picker-options': searchable }">
             <div role="listbox" :aria-label="label || ariaLabel || translate(placeholder)">
-              <button
-                v-for="option in filteredOptions"
-                :key="String(option.value)"
-                type="button"
-                class="app-select-option single"
-                :class="{
-                  active: modelValue === option.value,
-                  disabled: option.disabled,
-                }"
-                :disabled="option.disabled"
-                role="option"
-                :aria-selected="modelValue === option.value"
-                @click="selectOne(option)"
-              >
-                <span class="select-text">
-                  <span>{{ option.label }}</span>
-                  <small v-if="option.detail">{{ option.detail }}</small>
-                </span>
-                <Check v-if="option.value === modelValue" :size="15" />
-              </button>
+              <template v-for="(option, index) in filteredOptions" :key="String(option.value)">
+                <div
+                  v-if="option.section && (index === 0 || filteredOptions[index - 1]?.section !== option.section)"
+                  class="app-select-section"
+                  role="presentation"
+                >
+                  {{ option.section }}
+                </div>
+                <button
+                  type="button"
+                  class="app-select-option single"
+                  :class="{
+                    active: modelValue === option.value,
+                    disabled: option.disabled,
+                  }"
+                  :disabled="option.disabled"
+                  role="option"
+                  :aria-selected="modelValue === option.value"
+                  @click="selectOne(option)"
+                >
+                  <span class="select-text">
+                    <span class="select-option-title">
+                      <span
+                        v-if="option.statusTone && option.statusTone !== 'none'"
+                        :class="['picker-status-dot', option.statusTone]"
+                        aria-hidden="true"
+                      />
+                      <span>{{ option.label }}</span>
+                    </span>
+                    <small v-if="option.detail">{{ option.detail }}</small>
+                  </span>
+                  <Check v-if="option.value === modelValue" :size="15" />
+                </button>
+              </template>
             </div>
             <p v-if="!filteredOptions.length" class="comment-picker-empty">{{ translate(emptyText) }}</p>
           </div>

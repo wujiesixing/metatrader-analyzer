@@ -6,7 +6,10 @@ export const defaultOpeningOverlapOptions: Readonly<OpeningOverlapOptions> = {
   includeOppositeDirections: true,
 }
 
-export type OpeningTrade = Pick<Trade, 'time' | 'openTime' | 'openingTimeKnown' | 'strategy' | 'symbol' | 'direction'> & {
+export type OpeningTrade = Pick<
+  Trade,
+  'time' | 'openTime' | 'openingTimeKnown' | 'strategy' | 'symbol' | 'direction' | 'sourceAccountName'
+> & {
   stillOpen?: boolean
 }
 
@@ -79,6 +82,20 @@ export function openingOverlap(
   const data: OpeningOverlapCell[] = []
   for (let x = 0; x < series.length; x++) {
     for (let y = x; y < series.length; y++) {
+      if (x === y) {
+        const size = series[x].masks.size
+        data.push({
+          x,
+          y,
+          value: null,
+          left: size,
+          right: size,
+          active: size,
+          matching: size,
+          sharedDateRange: size > 0,
+        })
+        continue
+      }
       const a = series[x]
       const b = series[y]
       const firstDay = Math.max(a.firstDay, b.firstDay)

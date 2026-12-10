@@ -37,24 +37,28 @@ def report_table(columns, rows):
     return {"columns": columns.split("|"), "rows": rows}
 
 
+def account_payload(account):
+    return {
+        "login": ticket(account.login),
+        "server": account.server,
+        "company": account.company,
+        "currency": account.currency,
+        "balance": account.balance,
+        "credit": account.credit,
+        "equity": account.equity,
+        "profit": account.profit,
+        "margin": account.margin,
+        "freeMargin": account.margin_free,
+    }
+
+
 def snapshot_payload(account, orders, deals, positions, captured_at):
     return {
         "format": "metatrader-analyzer-snapshot",
         "version": 1,
         "platform": "mt5",
         "capturedAt": timestamp(captured_at),
-        "account": {
-            "login": ticket(account.login),
-            "server": account.server,
-            "company": account.company,
-            "currency": account.currency,
-            "balance": account.balance,
-            "credit": account.credit,
-            "equity": account.equity,
-            "profit": account.profit,
-            "margin": account.margin,
-            "freeMargin": account.margin_free,
-        },
+        "account": account_payload(account),
         "tables": {
             "orders": report_table(
                 "Ticket|Position ID|Time|Time MSC|Symbol|Type|Volume|Price|State|Magic|Comment",

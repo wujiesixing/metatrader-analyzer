@@ -16,6 +16,8 @@ const {
   analysisDateSpan,
   drawdown,
   splitStrategies,
+  splitAccounts,
+  isGroupView,
   performanceMode,
   stats,
   equitySeries,
@@ -101,6 +103,12 @@ function setChartView(view: unknown) {
           <h2><ChartNoAxesCombined :size="17" />{{ translate('已平仓交易绩效') }}</h2>
           <div class="panel-controls">
             <label
+              v-if="isGroupView"
+              class="toggle"
+              :title="translate('每条线从起始资金单独累计该成员账户的已平仓盈亏')"
+              ><input type="checkbox" v-model="splitAccounts" />{{ translate('拆分账户') }}</label
+            >
+            <label
               class="toggle"
               :title="translate('每条线从起始资金单独累计该策略的已平仓盈亏')"
               ><input type="checkbox" v-model="splitStrategies" />{{ translate('拆分策略') }}</label
@@ -124,18 +132,21 @@ function setChartView(view: unknown) {
           </template>
           <template v-else>
             <span :title="money(displayedBalance)">
-              {{ compactMoney(displayedBalance) }}<small>{{ splitStrategies ? translate('合计余额') : translate('余额') }}</small>
+              {{ compactMoney(displayedBalance) }}<small>{{ splitStrategies || splitAccounts ? translate('合计余额') : translate('余额') }}</small>
             </span>
             <span :title="signed(stats.net)">{{ compactSigned(stats.net) }}<small>{{ translate('已平仓净利润') }}</small></span>
           </template>
         </div>
-        <p v-if="splitStrategies" class="split-hint">
+        <p v-if="splitAccounts" class="split-hint">
+          {{ translate('每条线从起始资金单独累计该成员账户的已平仓盈亏。点击图表坐标可固定提示并滚动查看，再点图表取消固定。') }}
+        </p>
+        <p v-else-if="splitStrategies" class="split-hint">
           {{ translate('每条线从起始资金单独累计该策略的已平仓盈亏。点击图表坐标可固定提示并滚动查看，再点图表取消固定。') }}
         </p>
         <Chart
           :option="balanceOption"
           :height="420"
-          :pin-tooltip="splitStrategies"
+          :pin-tooltip="splitStrategies || splitAccounts"
         />
         <DateRangeSlider
           v-if="analysisDateSpan.min && analysisDateSpan.max"

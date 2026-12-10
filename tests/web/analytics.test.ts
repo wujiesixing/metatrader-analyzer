@@ -144,6 +144,14 @@ test('盈亏方向一致率可以描述两组各期恒定盈利的情况', () =>
   })
   assert.deepEqual(data.find(([i, j]) => i === 0 && j === 1), [0, 1, 1, 12])
 })
+test('同组自身不计入相关性，对角线系数始终为 null', () => {
+  const trades = pairedTrades([1, 2, 3, 4, 5, 6], [6, 5, 4, 3, 2, 1])
+  for (const method of ['spearman', 'pearson', 'direction'] as const) {
+    const { data } = correlation(trades, (t) => t.strategy, { method, minimumSamples: 3 })
+    assert.deepEqual(data.find(([i, j]) => i === 0 && j === 0), [0, 0, null, 6])
+    assert.deepEqual(data.find(([i, j]) => i === 1 && j === 1), [1, 1, null, 6])
+  }
+})
 test('支持自定义共同周期数，达到门槛时计算系数', () => {
   for (const minimumSamples of [3, 5, 7, 12, 30, 120]) {
     const ordered = Array.from({ length: minimumSamples }, (_, i) => i)

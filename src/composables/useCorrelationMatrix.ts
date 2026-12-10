@@ -55,14 +55,17 @@ export function useCorrelationMatrix(
     return records.filter((trade) => symbol(trade) && strategy(trade))
   }
   const pnl = computed(() => filterTrades(pnlRecords.value).map((trade) => {
-    const { time, net, strategy, symbol } = toRaw(trade)
-    return { time, net, strategy, symbol }
+    const { time, net, strategy, symbol, sourceAccountName } = toRaw(trade)
+    return { time, net, strategy, symbol, ...(sourceAccountName ? { sourceAccountName } : {}) }
   }))
   const openings = computed(() => {
     const [closed, open] = openingRecords.value
     const row = (trade: Trade, stillOpen: boolean): OpeningTrade => {
-      const { time, openTime, openingTimeKnown, direction, strategy, symbol } = toRaw(trade)
-      return { time, openTime, openingTimeKnown, direction, strategy, symbol, stillOpen }
+      const { time, openTime, openingTimeKnown, direction, strategy, symbol, sourceAccountName } = toRaw(trade)
+      return {
+        time, openTime, openingTimeKnown, direction, strategy, symbol, stillOpen,
+        ...(sourceAccountName ? { sourceAccountName } : {}),
+      }
     }
     return [
       ...filterTrades(closed).map((trade) => row(trade, false)),

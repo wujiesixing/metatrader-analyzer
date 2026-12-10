@@ -1,6 +1,7 @@
 """Authenticated browser access to registered MetaTrader history."""
 
 import asyncio
+import gzip
 import hashlib
 import ipaddress
 import json
@@ -16,15 +17,38 @@ from bridge.remote.terminal_reader import SOURCE_ID
 
 BRIDGE_PROTOCOL = "metatrader-analyzer-bridge"
 BRIDGE_ROUTE = "/v1/sources"
+ACCOUNTS_ROUTE = "/v1/accounts"
+ACCOUNT_ROUTE = re.compile(rf"{BRIDGE_ROUTE}/({SOURCE_ID.pattern})/account")
 SNAPSHOT_ROUTE = re.compile(rf"{BRIDGE_ROUTE}/({SOURCE_ID.pattern})/snapshot")
 LOCAL_HOST, LOCAL_PORT = "127.0.0.1", 8765
 ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 MAX_SOURCES = 100
+GZIP_MIN_BYTES = 1024
 
 
 def encode_json(data):
     return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+def accepts_gzip(headers):
+    encoding = headers.get(b"accept-encoding", b"").decode("ascii", errors="ignore").lower()
+    return any(part.split(";", 1)[0].strip() == "gzip" for part in encoding.split(","))
+
+
+def matches_etag(if_none_match, etag):
+    if not if_none_match or not etag:
+        return False
+    header = if_none_match.decode("ascii", errors="ignore").strip()
+    if header == "*":
+        return True
+    for candidate in header.split(","):
+        cleaned = candidate.strip()
+        if cleaned.startswith("W/"):
+            cleaned = cleaned[2:].strip()
+        if cleaned == etag:
+            return True
+    return False
 
 
 def normalize_url(value, *, website=False):
@@ -132,7 +156,10 @@ class RemoteReader:
     def roster(self, sources):
         return self.terminals.roster(sources)
 
-    async def snapshot_response(self, source_id):
+    def batch_accounts(self, sources):
+        return self.terminals.accounts(sources)
+
+    async def account_response(self, source_id):
         missing_source = (404, b'{"code":"remote_source_not_found"}')
         source = self.sources.get(source_id)
         if source is None:
@@ -140,19 +167,66 @@ class RemoteReader:
         async with self.read_slots:
             if self.sources.get(source_id) is not source:
                 return missing_source
-            state, snapshot = await asyncio.to_thread(self.terminals.snapshot, source)
-            status, data = (409, {"code": state}) if snapshot is None else (
-                200, {"bridgeId": self.bridge_id, "sourceId": source_id, "platform": source.platform, **snapshot},
+            state, info = await asyncio.to_thread(self.terminals.account, source)
+            status, data = (409, {"code": state}) if info is None else (
+                200, {"bridgeId": self.bridge_id, "sourceId": source_id, "platform": source.platform, **info},
             )
             try:
                 payload = await asyncio.to_thread(encode_json, data)
-                if len(payload) > MAX_SNAPSHOT_BYTES:
-                    raise ValueError("History exceeds the response size limit.")
             except (ValueError, RecursionError):
-                status, payload = 502, b'{"code":"history_unavailable"}'
+                status, payload = 502, b'{"code":"terminal_unavailable"}'
             if self.sources.get(source_id) is not source:
                 return missing_source
             return status, payload
+
+    async def snapshot_response(self, source_id, if_none_match=None):
+        missing_source = (404, b'{"code":"remote_source_not_found"}', [])
+        source = self.sources.get(source_id)
+        if source is None:
+            return missing_source
+        async with self.read_slots:
+            if self.sources.get(source_id) is not source:
+                return missing_source
+            state, snapshot = await asyncio.to_thread(self.terminals.snapshot, source)
+            extra_headers = []
+            if snapshot is None:
+                status, data = 409, {"code": state}
+                try:
+                    payload = await asyncio.to_thread(encode_json, data)
+                except (ValueError, RecursionError):
+                    status, payload = 502, b'{"code":"history_unavailable"}'
+            else:
+                def build_snapshot_payload():
+                    body = {"bridgeId": self.bridge_id, "sourceId": source_id, "platform": source.platform, **snapshot}
+                    encoded = encode_json(body)
+                    if len(encoded) > MAX_SNAPSHOT_BYTES:
+                        raise ValueError("History exceeds the response size limit.")
+                    snap = snapshot.get("snapshot", {})
+                    fingerprint = encode_json({
+                        "bridgeId": self.bridge_id, "sourceId": source_id, "platform": source.platform,
+                        **{k: v for k, v in snap.items() if k != "capturedAt"},
+                    })
+                    etag = '"' + hashlib.sha256(fingerprint).hexdigest()[:32] + '"'
+                    return encoded, etag
+
+                try:
+                    payload, etag = await asyncio.to_thread(build_snapshot_payload)
+                except (ValueError, RecursionError):
+                    status, payload = 502, b'{"code":"history_unavailable"}'
+                else:
+                    captured_header = str(snapshot["captured"]).encode("ascii")
+                    extra_headers.extend([
+                        (b"etag", etag.encode("ascii")),
+                        (b"x-bridge-captured", captured_header),
+                        (b"access-control-expose-headers", b"ETag, X-Bridge-Captured"),
+                    ])
+                    if matches_etag(if_none_match, etag):
+                        status, payload = 304, b""
+                    else:
+                        status = 200
+            if self.sources.get(source_id) is not source:
+                return missing_source
+            return status, payload, extra_headers
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -164,9 +238,11 @@ class RemoteReader:
             allowed_origin = b"*"
         method = scope["method"]
         path = scope["path"]
-        match = SNAPSHOT_ROUTE.fullmatch(path)
+        account_match = ACCOUNT_ROUTE.fullmatch(path)
+        snapshot_match = SNAPSHOT_ROUTE.fullmatch(path)
+        valid_path = path in (BRIDGE_ROUTE, ACCOUNTS_ROUTE) or account_match is not None or snapshot_match is not None
         response_headers = [
-            (b"cache-control", b"no-store"), (b"vary", b"Origin"),
+            (b"cache-control", b"no-store"), (b"vary", b"Origin, Accept-Encoding"),
             (b"x-content-type-options", b"nosniff"),
         ]
         if allowed_origin:
@@ -177,17 +253,18 @@ class RemoteReader:
             or headers.get(b"host", b"").lower() != self.authority.encode("ascii")
         ):
             status, data = 403, {"code": "remote_origin_forbidden"}
-        elif (path != BRIDGE_ROUTE and match is None) or scope["query_string"]:
+        elif not valid_path or scope["query_string"]:
             status, data = 404, {"code": "route_not_found"}
         elif method == "OPTIONS":
             requested_headers = set(headers.get(b"access-control-request-headers", b"").lower().replace(b" ", b"").split(b","))
-            if headers.get(b"access-control-request-method") != b"GET" or requested_headers - {b"authorization", b""}:
+            if headers.get(b"access-control-request-method") != b"GET" or requested_headers - {b"authorization", b"if-none-match", b""}:
                 status, data = 403, {"code": "remote_origin_forbidden"}
             else:
                 status = 204
+                allow_headers = b"Authorization, If-None-Match" if b"if-none-match" in requested_headers else b"Authorization"
                 response_headers.extend([
                     (b"access-control-allow-methods", b"GET"),
-                    (b"access-control-allow-headers", b"Authorization"),
+                    (b"access-control-allow-headers", allow_headers),
                     (b"access-control-max-age", b"300"),
                 ])
                 if self.scheme == "http" and headers.get(b"access-control-request-private-network") == b"true":
@@ -218,17 +295,41 @@ class RemoteReader:
                         for item in listed
                         if item["id"] in pending and current_pending.get(item["id"]) == pending[item["id"]]
                     ]
-        else:
-            status, payload = await self.snapshot_response(match.group(1))
-            await self.respond(send, status, response_headers, payload)
+        elif path == ACCOUNTS_ROUTE:
+            async with self.roster_slot:
+                sources = self.sources
+                selected = tuple(sources.values())
+                listed = await asyncio.to_thread(self.batch_accounts, selected) if selected else []
+                current = self.sources
+                data = {
+                    "protocol": BRIDGE_PROTOCOL,
+                    "version": 1,
+                    "bridgeId": self.bridge_id,
+                    "accounts": [item for item in listed if item["id"] in sources
+                                 and current.get(item["id"]) is sources[item["id"]]],
+                }
+        elif account_match is not None:
+            status, payload = await self.account_response(account_match.group(1))
+            await self.respond(send, status, response_headers, payload, use_gzip=accepts_gzip(headers))
             return
-        await self.respond(send, status, response_headers, encode_json(data) if data is not None else b"")
+        else:
+            status, payload, extra_headers = await self.snapshot_response(
+                snapshot_match.group(1), headers.get(b"if-none-match"),
+            )
+            response_headers.extend(extra_headers)
+            await self.respond(send, status, response_headers, payload, use_gzip=accepts_gzip(headers))
+            return
+        payload = encode_json(data) if data is not None else b""
+        await self.respond(send, status, response_headers, payload, use_gzip=accepts_gzip(headers))
 
     @staticmethod
-    async def respond(send, status, headers, payload):
+    async def respond(send, status, headers, payload, *, use_gzip=False):
         if payload:
             headers.append((b"content-type", b"application/json; charset=utf-8"))
-        if status != 204:
+            if use_gzip and len(payload) >= GZIP_MIN_BYTES:
+                payload = await asyncio.to_thread(gzip.compress, payload, 5)
+                headers.append((b"content-encoding", b"gzip"))
+        if status not in (204, 304):
             headers.append((b"content-length", str(len(payload)).encode("ascii")))
         await send({"type": "http.response.start", "status": status, "headers": headers})
         await send({"type": "http.response.body", "body": payload})

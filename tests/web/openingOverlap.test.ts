@@ -29,6 +29,9 @@ test('开仓重合度用窗口交集除以并集，方向开关只改变匹配�
       x: 0, y: 1, value: (includeOppositeDirections ? 12 : 6) / 36,
       left: 24, right: 24, active: 36, matching: includeOppositeDirections ? 12 : 6, sharedDateRange: true,
     })
+    // 同一分组自身不计入重合度。
+    assert.equal(result.data.find(({ x, y }) => x === 0 && y === 0)?.value, null)
+    assert.equal(result.data.find(({ x, y }) => x === 1 && y === 1)?.value, null)
   }
 })
 

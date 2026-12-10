@@ -1,7 +1,22 @@
-import { getCurrentScope, onScopeDispose, reactive, ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, reactive, ref } from 'vue'
 import type { StorageAdapter } from '../types/trading.ts'
-import { bridgeAddress, BridgeError, bridgeStatus, isPairingCode, listBridgeTerminals, readBridgeProfile, readBridgeSnapshot } from '../lib/metatrader/bridgeClient.ts'
-import type { BridgeProfile, BridgeTerminal, BridgeTerminalHealth } from '../lib/metatrader/bridgeClient.ts'
+import {
+  bridgeAddress,
+  BridgeError,
+  bridgeStatus,
+  isPairingCode,
+  listBridgeAccounts,
+  listBridgeTerminals,
+  readBridgeAccount,
+  readBridgeProfile,
+  readBridgeSnapshot,
+} from '../lib/metatrader/bridgeClient.ts'
+import type {
+  BridgeProfile,
+  BridgeTerminal,
+  BridgeTerminalHealth,
+  BridgeTerminalStatus,
+} from '../lib/metatrader/bridgeClient.ts'
 import { isRecord } from '../lib/workspaceValidation.ts'
 import { translate } from '../i18n.ts'
 
@@ -21,12 +36,33 @@ interface BridgeRoster {
   requestedAt: number
 }
 
+interface ConnectionIssue {
+  bridgeId: string
+  code: string
+  message: string
+  checkedAt: number
+}
+
+export interface FlatBridgeAlert {
+  key: string
+  kind: 'connection' | 'terminal'
+  address: string
+  host: string
+  bridgeId: string
+  terminalId?: string
+  terminalLabel?: string
+  code: string
+  message: string
+}
+
 const storageKey = 'metatrader-analyzer-bridge-connections'
 
 export function useBridgeConnections(storage?: StorageAdapter | null) {
   const profiles = ref(readProfiles() ?? [])
   const sessions = reactive(new Map<string, BridgeSession>())
   const terminalProblems = reactive(new Map<string, { bridgeId: string; terminals: BridgeTerminalHealth[] }>())
+  const terminalHealthMap = reactive(new Map<string, { bridgeId: string; byId: Map<string, BridgeTerminalHealth> }>())
+  const connectionIssues = reactive(new Map<string, ConnectionIssue>())
   const pendingRosters = new Map<string, { session: BridgeSession; request: Promise<BridgeRoster> }>()
 
   function readProfiles(): SavedProfile[] | undefined {
@@ -59,6 +95,16 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
       for (const [address, problems] of terminalProblems) {
         if (!saved.some((profile) => profile.address === address && profile.bridgeId === problems.bridgeId)) {
           terminalProblems.delete(address)
+        }
+      }
+      for (const [address, health] of terminalHealthMap) {
+        if (!saved.some((profile) => profile.address === address && profile.bridgeId === health.bridgeId)) {
+          terminalHealthMap.delete(address)
+        }
+      }
+      for (const [address, issue] of connectionIssues) {
+        if (!saved.some((profile) => profile.address === address && profile.bridgeId === issue.bridgeId)) {
+          connectionIssues.delete(address)
         }
       }
     }
@@ -94,8 +140,11 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
   }
 
   function saveTerminalIssues({ address, bridgeId }: BridgeProfile, { sources, pending }: Pick<BridgeRoster, 'sources' | 'pending'>) {
+    connectionIssues.delete(address)
     const previous = terminalProblems.get(address)
+    const byId = new Map<string, BridgeTerminalHealth>()
     const terminals = [...sources, ...pending].flatMap(({ id, label, platform, status, checkedAt }) => {
+      byId.set(id, { id, label, platform, status, checkedAt })
       if (status === 'ready') return []
       if (status === 'checking') {
         const lastIssue = previous?.bridgeId === bridgeId && previous.terminals.find((terminal) => terminal.id === id)
@@ -103,8 +152,20 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
       }
       return [{ id, label, platform, status, checkedAt }]
     })
+    terminalHealthMap.set(address, { bridgeId, byId })
     if (terminals.length) terminalProblems.set(address, { bridgeId, terminals })
     else terminalProblems.delete(address)
+  }
+
+  function recordConnectionIssue({ address, bridgeId }: BridgeProfile, code: string, message?: string) {
+    terminalProblems.delete(address)
+    terminalHealthMap.delete(address)
+    connectionIssues.set(address, {
+      bridgeId,
+      code,
+      message: message || bridgeStatus(code),
+      checkedAt: Math.floor(Date.now() / 1000),
+    })
   }
 
   async function connect(input: string, pairingCode: string, rememberPairingCode = true) {
@@ -142,6 +203,8 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
   function remove(address: string) {
     sessions.delete(address)
     terminalProblems.delete(address)
+    terminalHealthMap.delete(address)
+    connectionIssues.delete(address)
     updateProfile(address, () => undefined)
   }
 
@@ -159,6 +222,55 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     return problems?.bridgeId === profile.bridgeId ? problems.terminals : []
   }
 
+  function terminalStatus(binding: BridgeProfile & { sourceId: string }): BridgeTerminalStatus | 'connection_error' | 'unauthenticated' | undefined {
+    if (!isConnected(binding)) return 'unauthenticated'
+    const conn = connectionIssues.get(binding.address)
+    if (conn && conn.bridgeId === binding.bridgeId) return 'connection_error'
+    const health = terminalHealthMap.get(binding.address)
+    if (health?.bridgeId === binding.bridgeId) return health.byId.get(binding.sourceId)?.status
+    return undefined
+  }
+
+  /** 所有已保存桥接的连接异常与终端异常，平铺列出，不折叠隐藏。 */
+  const allAlerts = computed<FlatBridgeAlert[]>(() => {
+    const alerts: FlatBridgeAlert[] = []
+    const ordered = [...profiles.value].sort((a, b) => a.address.localeCompare(b.address))
+    for (const profile of ordered) {
+      const host = new URL(profile.address).host
+      const issue = connectionIssues.get(profile.address)
+      if (issue && issue.bridgeId === profile.bridgeId) {
+        alerts.push({
+          key: `conn:${profile.address}`,
+          kind: 'connection',
+          address: profile.address,
+          host,
+          bridgeId: profile.bridgeId,
+          code: issue.code,
+          message: issue.message,
+        })
+        continue
+      }
+      if (!isConnected(profile)) continue
+      const problems = terminalProblems.get(profile.address)
+      if (problems && problems.bridgeId === profile.bridgeId) {
+        for (const terminal of problems.terminals) {
+          alerts.push({
+            key: `term:${profile.address}:${terminal.id}`,
+            kind: 'terminal',
+            address: profile.address,
+            host,
+            bridgeId: profile.bridgeId,
+            terminalId: terminal.id,
+            terminalLabel: terminal.label,
+            code: terminal.status,
+            message: bridgeStatus(terminal.status),
+          })
+        }
+      }
+    }
+    return alerts
+  })
+
   async function roster(profile: BridgeProfile) {
     const { address, bridgeId } = profile
     const session = sessionFor(address)
@@ -171,13 +283,18 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     const request = listBridgeTerminals(address, session.token).then((result) => {
       if (result.bridgeId !== bridgeId) {
         discardCode(address, session)
+        recordConnectionIssue(profile, 'bridge_identity_changed')
         throw new BridgeError(bridgeStatus('bridge_identity_changed'), 'bridge_identity_changed')
       }
       const currentSession = sessionFor(address)
       if (currentSession?.bridgeId === bridgeId && currentSession.token === session.token) saveTerminalIssues(profile, result)
       return { sources: result.sources, pending: result.pending, requestedAt }
     }).catch((error) => {
-      if (error instanceof BridgeError && error.code === 'remote_key_invalid') discardCode(address, session)
+      const code = error instanceof BridgeError && error.code ? error.code : 'bridge_unavailable'
+      if (code === 'remote_key_invalid') discardCode(address, session)
+      if (profiles.value.some((item) => item.address === address && item.bridgeId === bridgeId)) {
+        recordConnectionIssue(profile, code, error instanceof Error ? error.message : undefined)
+      }
       throw error
     }).finally(() => {
       if (pendingRosters.get(address)?.request === request) pendingRosters.delete(address)
@@ -186,13 +303,32 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     return request
   }
 
-  async function snapshot(profile: BridgeProfile, sourceId: string) {
+  async function checkAllConnections() {
+    const snapshot = [...profiles.value]
+    if (!snapshot.length) return []
+    const results = await Promise.allSettled(snapshot.map(async (profile) => {
+      if (!isConnected(profile)) {
+        recordConnectionIssue(profile, 'bridge_pairing_required')
+        return { profile, ok: false as const, code: 'bridge_pairing_required' }
+      }
+      try {
+        const result = await roster(profile)
+        return { profile, ok: true as const, roster: result }
+      } catch (error) {
+        const code = error instanceof BridgeError && error.code ? error.code : 'bridge_unavailable'
+        return { profile, ok: false as const, code }
+      }
+    }))
+    return results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
+  }
+
+  async function account(profile: BridgeProfile, sourceId: string) {
     const session = sessionFor(profile.address)
     if (!session || session.bridgeId !== profile.bridgeId) {
-      throw new BridgeError(translate('请重新连接桥接。'))
+      throw new BridgeError(translate('请重新连接桥接。'), 'bridge_pairing_required')
     }
     try {
-      return await readBridgeSnapshot(profile, sourceId, session.token)
+      return await readBridgeAccount(profile, sourceId, session.token)
     } catch (error) {
       if (error instanceof BridgeError && error.code === 'remote_key_invalid') {
         discardCode(profile.address, session)
@@ -201,5 +337,51 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     }
   }
 
-  return { profiles, connect, remove, hasPairingCode, setRememberPairingCode, isConnected, terminalIssues, roster, snapshot }
+  async function accounts(profile: BridgeProfile) {
+    const session = sessionFor(profile.address)
+    if (!session || session.bridgeId !== profile.bridgeId) {
+      throw new BridgeError(translate('请重新连接桥接。'), 'bridge_pairing_required')
+    }
+    try {
+      return await listBridgeAccounts(profile, session.token)
+    } catch (error) {
+      if (error instanceof BridgeError && error.code === 'remote_key_invalid') {
+        discardCode(profile.address, session)
+      }
+      throw error
+    }
+  }
+
+  async function snapshot(profile: BridgeProfile, sourceId: string, ifNoneMatch?: string) {
+    const session = sessionFor(profile.address)
+    if (!session || session.bridgeId !== profile.bridgeId) {
+      throw new BridgeError(translate('请重新连接桥接。'))
+    }
+    try {
+      return await readBridgeSnapshot(profile, sourceId, session.token, ifNoneMatch)
+    } catch (error) {
+      if (error instanceof BridgeError && error.code === 'remote_key_invalid') {
+        discardCode(profile.address, session)
+      }
+      throw error
+    }
+  }
+
+  return {
+    profiles,
+    connect,
+    remove,
+    hasPairingCode,
+    setRememberPairingCode,
+    isConnected,
+    terminalIssues,
+    terminalStatus,
+    connectionIssues,
+    allAlerts,
+    roster,
+    checkAllConnections,
+    account,
+    accounts,
+    snapshot,
+  }
 }

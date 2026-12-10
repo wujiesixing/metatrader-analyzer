@@ -1,7 +1,13 @@
-import { isMetaTraderPlatform, type AccountReport, type MetaTraderPlatform, type SavedWorkspace } from '../../types/trading.ts'
+import {
+  isMetaTraderPlatform,
+  type AccountGroup,
+  type AccountReport,
+  type MetaTraderPlatform,
+  type SavedWorkspace,
+} from '../../types/trading.ts'
 import { isRecord, parseSavedWorkspace } from '../workspaceValidation.ts'
 import { translate } from '../../i18n.ts'
-import { readBridgeSource, type BridgeSource } from './bridgeClient.ts'
+import { bridgeAddress, readBridgeSource, type BridgeSource } from './bridgeClient.ts'
 
 export interface AccountIdentity {
   login: string
@@ -20,9 +26,23 @@ export interface SavedBridgeSource extends BridgeSource {
   captured?: number
   terminalLabel?: string
   terminalOrder?: number
+  snapshotEtag?: string
+  historyCount?: number
 }
 
 export const defaultAccountId = 'local'
+export const groupIdPrefix = 'group:'
+
+export function isGroupId(id: string) {
+  return id.startsWith(groupIdPrefix)
+}
+
+export function canJoinGroup(account: LocalAccount) {
+  if (account.bridgeSource) return true
+  if (account.id === defaultAccountId && !account.workspace.report && !account.workspace.trades.length) return false
+  if (account.workspace.report?.kind === 'backtest') return false
+  return account.workspace.report !== null || account.workspace.trades.length > 0
+}
 
 export function identityOf(report: AccountReport | null): AccountIdentity | undefined {
   if (report?.kind === 'backtest') return undefined
@@ -81,7 +101,7 @@ function restoreBacktestReport(workspace: SavedWorkspace): SavedWorkspace {
 function readSavedBridgeSource(value: unknown): SavedBridgeSource | undefined {
   const source = readBridgeSource(value)
   if (!source || !isRecord(value)) return
-  const { captured, terminalLabel, terminalOrder } = value
+  const { captured, terminalLabel, terminalOrder, snapshotEtag, historyCount } = value
   if (captured !== undefined && (typeof captured !== 'number' || !Number.isSafeInteger(captured) || captured <= 0)) return
   return {
     ...source,
@@ -89,6 +109,40 @@ function readSavedBridgeSource(value: unknown): SavedBridgeSource | undefined {
     ...(typeof terminalLabel === 'string' && terminalLabel.length <= 80 ? { terminalLabel } : {}),
     ...(typeof terminalOrder === 'number' && Number.isInteger(terminalOrder) && terminalOrder >= 0 && terminalOrder < 100
       ? { terminalOrder } : {}),
+    ...(typeof snapshotEtag === 'string' && snapshotEtag.length > 0 && snapshotEtag.length <= 128 ? { snapshotEtag } : {}),
+    ...(typeof historyCount === 'number' && Number.isSafeInteger(historyCount) && historyCount >= 0 ? { historyCount } : {}),
+  }
+}
+
+export function readGroup(value: unknown): AccountGroup | null {
+  if (!isRecord(value) || typeof value.id !== 'string' || !isGroupId(value.id) || value.id.length <= groupIdPrefix.length) return null
+  if (typeof value.name !== 'string' || !value.name.trim() || value.name.length > 60) return null
+  if (!Array.isArray(value.accountIds)) return null
+  const accountIds = [...new Set(value.accountIds.filter((id): id is string =>
+    typeof id === 'string' && id.length > 0 && !isGroupId(id) && id !== defaultAccountId,
+  ))]
+  let address: string | undefined
+  if (value.bridgeAddress !== undefined) {
+    if (typeof value.bridgeAddress !== 'string') return null
+    try {
+      address = bridgeAddress(value.bridgeAddress)
+    } catch {
+      return null
+    }
+  }
+  const now = Date.now()
+  const createdAt = typeof value.createdAt === 'number' && Number.isSafeInteger(value.createdAt) && value.createdAt > 0
+    ? value.createdAt : now
+  const updatedAt = typeof value.updatedAt === 'number' && Number.isSafeInteger(value.updatedAt) && value.updatedAt > 0
+    ? value.updatedAt : createdAt
+  return {
+    id: value.id,
+    name: value.name.trim(),
+    accountIds,
+    ...(address ? { bridgeAddress: address } : {}),
+    ...(typeof value.autoSyncMembers === 'boolean' ? { autoSyncMembers: value.autoSyncMembers } : {}),
+    createdAt,
+    updatedAt,
   }
 }
 
@@ -136,15 +190,62 @@ function transactionComplete(transaction: IDBTransaction) {
   })
 }
 
+interface AccountHistoryRecord {
+  id: string
+  trades: SavedWorkspace['trades']
+  report: SavedWorkspace['report']
+}
+
+interface StoredAccountMeta {
+  id: string
+  identity?: AccountIdentity
+  bridgeSource?: SavedBridgeSource
+  workspace: Omit<SavedWorkspace, 'trades' | 'report'> & Partial<Pick<SavedWorkspace, 'trades' | 'report'>>
+}
+
+export interface StorageSaveOptions {
+  metaOnly?: boolean
+  groups?: AccountGroup[]
+  removedGroupIds?: readonly string[]
+  dismissedBridgeGroups?: readonly string[]
+}
+
 export function createLocalAccountStorage(factory = globalThis.indexedDB) {
   if (!factory) return null
   let connecting: Promise<IDBDatabase> | undefined
   function open() {
     connecting ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const request = factory.open('metatrader-analyzer-local', 1)
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore('accounts', { keyPath: 'id' })
-        request.result.createObjectStore('settings')
+      const request = factory.open('metatrader-analyzer-local', 2)
+      request.onupgradeneeded = (event) => {
+        const database = request.result
+        const transaction = request.transaction
+        if (!database.objectStoreNames.contains('accounts')) {
+          database.createObjectStore('accounts', { keyPath: 'id' })
+        }
+        if (!database.objectStoreNames.contains('settings')) {
+          database.createObjectStore('settings')
+        }
+        if (!database.objectStoreNames.contains('accountHistory')) {
+          database.createObjectStore('accountHistory', { keyPath: 'id' })
+        }
+        if (!database.objectStoreNames.contains('groups')) {
+          database.createObjectStore('groups', { keyPath: 'id' })
+        }
+        if (event.oldVersion > 0 && event.oldVersion < 2 && transaction) {
+          const accountStore = transaction.objectStore('accounts')
+          const historyStore = transaction.objectStore('accountHistory')
+          const allRequest = accountStore.getAll()
+          allRequest.onsuccess = () => {
+            for (const row of allRequest.result as StoredAccountMeta[]) {
+              if (!isRecord(row) || typeof row.id !== 'string' || !isRecord(row.workspace)) continue
+              if ('trades' in row.workspace || 'report' in row.workspace) {
+                const { trades = [], report = null, ...metaWorkspace } = row.workspace
+                historyStore.put({ id: row.id, trades, report })
+                accountStore.put({ ...row, workspace: metaWorkspace })
+              }
+            }
+          }
+        }
       }
       request.onsuccess = () => {
         const database = request.result
@@ -162,30 +263,86 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
 
   async function load() {
     const database = await open()
-    const transaction = database.transaction(['accounts', 'settings'])
+    const transaction = database.transaction(['accounts', 'accountHistory', 'groups', 'settings'])
     const settings = transaction.objectStore('settings')
-    const [rows, activeId] = await Promise.all([
+    const [rows, histories, groupRows, activeId, dismissed] = await Promise.all([
       requestResult(transaction.objectStore('accounts').getAll()),
+      requestResult(transaction.objectStore('accountHistory').getAll()),
+      requestResult(transaction.objectStore('groups').getAll()),
       requestResult(settings.get('activeAccount')),
+      requestResult(settings.get('dismissedBridgeGroups')),
     ])
+    const historyById = new Map<string, AccountHistoryRecord>()
+    for (const item of histories) {
+      if (isRecord(item) && typeof item.id === 'string') {
+        historyById.set(item.id, item as unknown as AccountHistoryRecord)
+      }
+    }
+    const merged = rows.map((row: unknown) => {
+      if (!isRecord(row) || typeof row.id !== 'string' || !isRecord(row.workspace)) return row
+      if (Array.isArray(row.workspace.trades) && 'report' in row.workspace) return row
+      const history = historyById.get(row.id)
+      return {
+        ...row,
+        workspace: {
+          ...row.workspace,
+          trades: history?.trades ?? [],
+          report: history?.report ?? null,
+        },
+      }
+    })
+    const dismissedBridgeGroups = Array.isArray(dismissed)
+      ? dismissed.filter((item): item is string => typeof item === 'string')
+      : []
     return {
-      accounts: rows.map(readAccount).filter((row): row is LocalAccount => row !== null),
+      accounts: merged.map(readAccount).filter((row): row is LocalAccount => row !== null),
+      groups: groupRows.map(readGroup).filter((row): row is AccountGroup => row !== null),
       activeId: typeof activeId === 'string' ? activeId : undefined,
+      dismissedBridgeGroups,
     }
   }
 
-  async function save(accounts: LocalAccount[], activeId?: string, removedIds: readonly string[] = []) {
-    // Vue proxies cannot be passed through IndexedDB's structured clone algorithm.
-    const records = accounts.map((account) => JSON.parse(JSON.stringify(account)) as LocalAccount)
+  async function save(
+    accounts: LocalAccount[],
+    activeId?: string,
+    removedIds: readonly string[] = [],
+    options: StorageSaveOptions = {},
+  ) {
+    const { metaOnly = false, groups = [], removedGroupIds = [], dismissedBridgeGroups } = options
+    const metaRecords: StoredAccountMeta[] = accounts.map((account) => {
+      const { trades: _trades, report: _report, ...metaWorkspace } = account.workspace
+      return JSON.parse(JSON.stringify({
+        id: account.id,
+        ...(account.identity ? { identity: account.identity } : {}),
+        ...(account.bridgeSource ? { bridgeSource: account.bridgeSource } : {}),
+        workspace: metaWorkspace,
+      })) as StoredAccountMeta
+    })
+    const historyRecords: AccountHistoryRecord[] = metaOnly ? [] : accounts.map((account) => JSON.parse(JSON.stringify({
+      id: account.id,
+      trades: account.workspace.trades,
+      report: account.workspace.report,
+    })) as AccountHistoryRecord)
+    const groupRecords: AccountGroup[] = groups.map((group) => JSON.parse(JSON.stringify(group)) as AccountGroup)
+
     const database = await open()
-    const transaction = database.transaction(['accounts', 'settings'], 'readwrite')
+    const transaction = database.transaction(['accounts', 'accountHistory', 'groups', 'settings'], 'readwrite')
     const complete = transactionComplete(transaction)
     const accountStore = transaction.objectStore('accounts')
+    const historyStore = transaction.objectStore('accountHistory')
+    const groupStore = transaction.objectStore('groups')
+    const settingsStore = transaction.objectStore('settings')
     try {
-      for (const account of records) accountStore.put(account)
-      for (const id of removedIds) accountStore.delete(id)
-      if (activeId !== undefined)
-        transaction.objectStore('settings').put(activeId, 'activeAccount')
+      for (const meta of metaRecords) accountStore.put(meta)
+      for (const history of historyRecords) historyStore.put(history)
+      for (const id of removedIds) {
+        accountStore.delete(id)
+        historyStore.delete(id)
+      }
+      for (const group of groupRecords) groupStore.put(group)
+      for (const id of removedGroupIds) groupStore.delete(id)
+      if (activeId !== undefined) settingsStore.put(activeId, 'activeAccount')
+      if (dismissedBridgeGroups !== undefined) settingsStore.put([...dismissedBridgeGroups], 'dismissedBridgeGroups')
     } catch (e) {
       transaction.abort()
       await complete.catch(() => {})

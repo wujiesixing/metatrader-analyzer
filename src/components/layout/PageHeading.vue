@@ -1,20 +1,46 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Upload, Cable, RefreshCw } from 'lucide-vue-next'
+import { Upload, Cable, RefreshCw, X } from 'lucide-vue-next'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { titles } from '../../config/navigation.ts'
 import { language, translate } from '../../i18n.ts'
-import { bridgeStatus } from '../../lib/metatrader/bridgeClient.ts'
 
 const {
-  page, trades, report, openImport, openTerminalConnection, busy, canRefreshTerminal,
-  autoRefreshTerminal, connectedInTab, refreshingTerminal, refreshTerminal, lastRefresh, activeRefreshError,
-  activeBridgeSource, activeBridgeEndpoint, activeBridgeWarning,
-  hasActiveData, bridgeConnections,
+  page,
+  trades,
+  report,
+  openImport,
+  openTerminalConnection,
+  busy,
+  canRefreshTerminal,
+  isGroupView,
+  activeGroup,
+  groupAggregation,
+  refreshingTerminal,
+  refreshingLive,
+  refreshTerminal,
+  groupRefreshProgress,
+  cancelGroupRefresh,
+  lastRefresh,
+  activeLiveTimestamp,
+  hasNewActivity,
+  activeRefreshError,
+  activeBridgeSource,
+  activeBridgeEndpoint,
+  flatBridgeAlerts,
 } = useTradeWorkspace()
-const activeWarnings = computed(() => [...new Set([activeBridgeWarning.value, activeRefreshError.value].filter(Boolean))])
-const terminalWarnings = computed(() => bridgeConnections.terminalIssues(activeBridgeSource.value)
-  .filter(({ id }) => id !== activeBridgeSource.value?.sourceId || !activeWarnings.value.length))
+
+const timeLocale = computed(() => (language.value === 'zh' ? 'zh-CN' : 'en'))
+const showRefreshPanel = computed(() =>
+  canRefreshTerminal.value ||
+  Boolean(activeBridgeSource.value) ||
+  refreshingTerminal.value ||
+  Boolean(activeRefreshError.value) ||
+  flatBridgeAlerts.value.length > 0,
+)
+const refreshLabel = computed(() =>
+  isGroupView.value ? translate('刷新组内历史') : translate('刷新交易历史'),
+)
 </script>
 
 <template>
@@ -23,35 +49,85 @@ const terminalWarnings = computed(() => bridgeConnections.terminalIssues(activeB
       <h1>{{ translate(titles[page][0]) }}</h1>
       <p>{{ translate(titles[page][1]) }}</p>
     </div>
-    <div v-if="page !== 'dashboard' || trades.length || report || activeBridgeSource" class="heading-actions">
-      <button v-if="canRefreshTerminal" class="button" :disabled="busy" @click="refreshTerminal()">
-        <RefreshCw :size="15" />{{ translate('刷新终端数据') }}
+    <div v-if="page !== 'dashboard' || trades.length || report || activeBridgeSource || isGroupView" class="heading-actions">
+      <button
+        v-if="canRefreshTerminal"
+        type="button"
+        class="button refresh-history-button"
+        :class="{ 'has-new-activity': hasNewActivity }"
+        :disabled="busy || refreshingTerminal"
+        :title="hasNewActivity ? translate('检测到账户结余或成交变动，点击同步最新交易历史') : undefined"
+        @click="refreshTerminal()"
+      >
+        <RefreshCw :size="15" :class="{ spin: refreshingTerminal }" />{{ refreshLabel }}
+        <span v-if="hasNewActivity" class="activity-dot" :aria-label="translate('有新交易')" />
       </button>
-      <button class="button" :disabled="busy" @click="openImport">
+      <button type="button" class="button" :disabled="busy" @click="openImport">
         <Upload :size="16" />{{ translate('导入报告') }}
       </button>
-      <button class="button primary" :disabled="busy" @click="openTerminalConnection">
+      <button type="button" class="button primary" :disabled="busy" @click="openTerminalConnection()">
         <Cable :size="16" />{{ translate('连接 MT4/MT5') }}
       </button>
     </div>
   </div>
-  <div v-if="canRefreshTerminal && (activeBridgeSource || refreshingTerminal || activeRefreshError)" class="terminal-refresh-panel">
-    <span v-if="activeBridgeSource">{{ translate('只读连接 · {endpoint}', { endpoint: activeBridgeEndpoint }) }}</span>
-    <label v-if="connectedInTab && hasActiveData">
-      <input v-model="autoRefreshTerminal" type="checkbox" />
-      {{ translate('每分钟自动刷新') }}
-    </label>
-    <span v-if="refreshingTerminal" role="status">{{ translate('正在刷新终端数据…') }}</span>
-    <span v-else-if="lastRefresh" role="status">
-      {{ translate('上次刷新 {time}', { time: lastRefresh.toLocaleTimeString(language === 'zh' ? 'zh-CN' : 'en') }) }}
+  <div v-if="showRefreshPanel" class="terminal-refresh-panel">
+    <span v-if="isGroupView && activeGroup">
+      {{ translate('账户组 · {name}（{linked} 个连接账户）', {
+        name: activeGroup.name,
+        linked: groupAggregation?.linkedCount ?? 0,
+      }) }}
     </span>
-    <div v-if="activeWarnings.length" class="error terminal-warnings" role="alert">
-      <p v-for="warning in activeWarnings" :key="warning">{{ warning }}</p>
-      <span v-if="connectedInTab && autoRefreshTerminal && hasActiveData">{{ translate('自动刷新已暂停。') }}</span>
+    <span v-else-if="activeBridgeSource">{{ translate('只读连接 · {endpoint}', { endpoint: activeBridgeEndpoint }) }}</span>
+
+    <template v-if="groupRefreshProgress">
+      <span role="status">
+        {{ translate('正在同步组内历史 {done} / {total}', {
+          done: groupRefreshProgress.completed,
+          total: groupRefreshProgress.total,
+        }) }}
+        <template v-if="groupRefreshProgress.currentName"> · {{ groupRefreshProgress.currentName }}</template>
+      </span>
+      <button
+        type="button"
+        class="button compact-button"
+        :disabled="groupRefreshProgress.cancelled"
+        @click="cancelGroupRefresh"
+      >
+        <X :size="13" />{{ translate('取消') }}
+      </button>
+    </template>
+    <span v-else-if="refreshingTerminal" role="status">{{ translate('正在刷新交易历史…') }}</span>
+    <template v-else>
+      <span v-if="activeLiveTimestamp" role="status">
+        {{ translate('账户数据 {time}', { time: activeLiveTimestamp.toLocaleTimeString(timeLocale) }) }}
+      </span>
+      <span v-else-if="refreshingLive" role="status">{{ translate('正在更新账户数据…') }}</span>
+      <span v-if="lastRefresh" role="status">
+        {{ translate('历史同步 {time}', { time: lastRefresh.toLocaleTimeString(timeLocale) }) }}
+      </span>
+      <span v-else-if="canRefreshTerminal" class="subtle" role="status">
+        {{ translate('尚未同步交易历史，请手动点击刷新') }}
+      </span>
+    </template>
+
+    <div v-if="activeRefreshError" class="error terminal-warnings" role="alert">
+      <p>{{ activeRefreshError }}</p>
     </div>
-    <ul v-if="terminalWarnings.length" class="error terminal-warnings" role="alert">
-      <li v-for="terminal in terminalWarnings" :key="terminal.id">
-        <strong>{{ terminal.label }}</strong> · {{ bridgeStatus(terminal.status) }}
+    <ul v-if="flatBridgeAlerts.length" class="error terminal-warnings flat-bridge-alerts" role="alert">
+      <li v-for="alert in flatBridgeAlerts" :key="alert.key">
+        <template v-if="alert.kind === 'connection'">
+          <strong>{{ alert.host }}</strong> · {{ alert.message }}
+          <button
+            type="button"
+            class="alert-action-link"
+            @click="openTerminalConnection(alert.address)"
+          >
+            {{ translate('重新连接') }}
+          </button>
+        </template>
+        <template v-else>
+          <strong>{{ alert.host }} · {{ alert.terminalLabel }}</strong> · {{ alert.message }}
+        </template>
       </li>
     </ul>
   </div>

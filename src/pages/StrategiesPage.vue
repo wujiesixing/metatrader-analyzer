@@ -20,6 +20,9 @@ const {
   ruleName,
   rulePrefixes,
   editingRuleName,
+  isGroupView,
+  groupAggregation,
+  switchAccount,
   money,
   signed,
   fmt,
@@ -48,7 +51,24 @@ const isEditing = computed(() => !!editingRuleName.value)
 </script>
 
 <template>
-  <section class="panel form-panel">
+  <section v-if="isGroupView" class="panel form-panel">
+    <h2>{{ translate('账户组策略汇总') }}</h2>
+    <p>
+      {{ translate('组内每个成员账户分别应用各自的策略规则，再合并统计同名策略的表现。要编辑规则，请切换到具体成员账户：') }}
+    </p>
+    <div v-if="groupAggregation?.memberSummaries.length" class="group-member-chips">
+      <button
+        v-for="member in groupAggregation.memberSummaries"
+        :key="member.id"
+        type="button"
+        class="button compact-button"
+        @click="switchAccount(member.id)"
+      >
+        {{ member.name }}<ChevronRight :size="14" />
+      </button>
+    </div>
+  </section>
+  <section v-else class="panel form-panel">
     <h2>{{ isEditing ? translate('编辑策略规则') : translate('添加策略规则') }}</h2>
     <p>
       {{ translate('选取开仓备注来归类策略。规则按保存顺序匹配。') }}

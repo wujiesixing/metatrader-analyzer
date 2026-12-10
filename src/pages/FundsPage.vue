@@ -3,6 +3,7 @@ import { translate } from "../i18n.ts"
 
 import { computed, ref, watch } from 'vue'
 import { Search } from 'lucide-vue-next'
+import AppSelect from '../components/AppSelect.vue'
 import DateRangeFields from '../components/analysis/DateRangeFields.vue'
 import FilterPanel from '../components/analysis/FilterPanel.vue'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
@@ -10,23 +11,36 @@ import { isDayInRange } from '../lib/dateRange.ts'
 import { isExternalCashFlow, roundLedgerAmount } from '../lib/reports/balanceLedger.ts'
 import type { LedgerRecord } from '../types/trading.ts'
 
-const { report, money, signed, compactMoney, compactSigned, compactCount } = useTradeWorkspace()
+const { report, money, signed, compactMoney, compactSigned, compactCount, isGroupView } = useTradeWorkspace()
 const search = ref('')
 const from = ref('')
 const to = ref('')
+const selectedAccounts = ref<string[]>([])
 const currentPage = ref(1)
 const pageSize = 20
+
+const accountOptions = computed(() => {
+  const map = new Map<string, string>()
+  for (const entry of report.value?.cashflows ?? []) {
+    if (entry.sourceAccountId) map.set(entry.sourceAccountId, entry.sourceAccountName || entry.sourceAccountId)
+  }
+  return [...map.entries()]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'zh'))
+})
 
 const flows = computed(() => {
   const start = from.value
   const end = to.value
+  const picked = selectedAccounts.value.length ? new Set(selectedAccounts.value) : null
   const list = (report.value?.cashflows ?? [])
-    .filter((entry) => isDayInRange(entry.time.slice(0, 10), start, end))
+    .filter((entry) => isDayInRange(entry.time.slice(0, 10), start, end) &&
+      (!picked || picked.has(entry.sourceAccountId ?? '')))
     .sort((a, b) => b.time.localeCompare(a.time))
   const q = search.value.trim().toLowerCase()
   if (!q) return list
   return list.filter((f) =>
-    `${f.time} ${f.id} ${f.orderId} ${f.direction} ${f.comment} ${f.net}`
+    `${f.time} ${f.id} ${f.orderId} ${f.direction} ${f.comment} ${f.net} ${f.sourceAccountName ?? ''}`
       .toLowerCase()
       .includes(q),
   )
@@ -57,7 +71,7 @@ const rows = computed(() => {
   return flows.value.slice(start, start + pageSize)
 })
 
-watch([from, to, search], () => {
+watch([from, to, search, selectedAccounts], () => {
   currentPage.value = 1
 })
 watch(pageCount, (n) => {
@@ -67,6 +81,7 @@ watch(pageCount, (n) => {
 function resetDateFilter() {
   from.value = ''
   to.value = ''
+  selectedAccounts.value = []
 }
 
 function kindLabel(entry: LedgerRecord) {
@@ -76,8 +91,17 @@ function kindLabel(entry: LedgerRecord) {
 </script>
 
 <template>
-  <FilterPanel class="funds-filters" reset-label="清除时间筛选" @reset="resetDateFilter">
+  <FilterPanel class="funds-filters" reset-label="清除筛选" @reset="resetDateFilter">
     <DateRangeFields v-model:from="from" v-model:to="to" />
+    <AppSelect
+      v-if="isGroupView && accountOptions.length > 1"
+      :label="translate('成员账户')"
+      v-model="selectedAccounts"
+      :options="accountOptions"
+      multiple
+      searchable
+      :placeholder="translate('全部账户')"
+    />
   </FilterPanel>
 
   <div class="kpi-grid funds-kpis">
@@ -121,6 +145,7 @@ function kindLabel(entry: LedgerRecord) {
       <table>
         <thead>
           <tr>
+            <th v-if="isGroupView">{{ translate('账户') }}</th>
             <th>{{ translate('时间') }}</th>
             <th>{{ translate('类型') }}</th>
             <th>{{ translate('订单 / 成交') }}</th>
@@ -131,7 +156,8 @@ function kindLabel(entry: LedgerRecord) {
           </tr>
         </thead>
         <tbody>
-          <tr v-for="f in rows" :key="f.id + f.time + f.net">
+          <tr v-for="f in rows" :key="(f.sourceAccountId || '') + ':' + f.id + ':' + f.time + ':' + f.net">
+            <td v-if="isGroupView" class="subtle">{{ f.sourceAccountName || '—' }}</td>
             <td>{{ f.time.replace('T', ' ') }}</td>
             <td>
               <span
@@ -157,7 +183,7 @@ function kindLabel(entry: LedgerRecord) {
             <td class="subtle">{{ f.comment || '—' }}</td>
           </tr>
           <tr v-if="!rows.length">
-            <td colspan="7" class="empty">
+            <td :colspan="isGroupView ? 8 : 7" class="empty">
               {{
                 report
                   ? translate('暂无出入金记录。')

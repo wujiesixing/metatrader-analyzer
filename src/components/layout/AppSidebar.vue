@@ -17,12 +17,23 @@ const {
   accountsReady,
 } = useTradeWorkspace()
 
+const sectionLabels = {
+  groups: '账户组',
+  accounts: '连接账户',
+  reports: '导入的报告',
+} as const
 const mark = import.meta.env.BASE_URL + 'brand/web-mark.png'
-const accounts = computed(() => accountOptions.value.map(({ id, name, detail }) => ({
-  value: id,
-  label: name,
-  detail,
-})))
+const accounts = computed(() => {
+  const showSections = new Set(accountOptions.value.map((item) => item.section)).size > 1 ||
+    accountOptions.value.some((item) => item.isGroup)
+  return accountOptions.value.map(({ id, name, detail, section, statusTone }) => ({
+    value: id,
+    label: name,
+    detail,
+    ...(showSections ? { section: translate(sectionLabels[section]) } : {}),
+    statusTone,
+  }))
+})
 </script>
 
 <template>

@@ -1,14 +1,20 @@
+import type { AccountGroup } from '../../types/trading.ts'
 import { isRecord } from '../workspaceValidation.ts'
-import { readAccount, type LocalAccount } from './localAccounts.ts'
+import { readAccount, readGroup, type LocalAccount } from './localAccounts.ts'
 
-interface AccountBackup {
+export interface AccountBackup {
   accounts: LocalAccount[]
+  groups: AccountGroup[]
   activeId: string
 }
 
 export function readAccountBackup(value: unknown): AccountBackup | null {
   if (!isRecord(value)) return null
-  const rawAccounts = value.version === 2 ? [value.account] : value.version === 3 ? value.accounts : undefined
+  const rawAccounts = value.version === 2
+    ? [value.account]
+    : value.version === 3 || value.version === 4
+      ? value.accounts
+      : undefined
   if (!Array.isArray(rawAccounts) || !rawAccounts.length) return null
 
   const accounts: LocalAccount[] = []
@@ -20,7 +26,20 @@ export function readAccountBackup(value: unknown): AccountBackup | null {
     ids.add(account.id)
     accounts.push(account)
   }
+
+  const groups: AccountGroup[] = []
+  const groupIds = new Set<string>()
+  if (value.version === 4 && value.groups !== undefined) {
+    if (!Array.isArray(value.groups)) return null
+    for (const raw of value.groups) {
+      const group = readGroup(raw)
+      if (!group || groupIds.has(group.id)) return null
+      groupIds.add(group.id)
+      groups.push(group)
+    }
+  }
+
   const activeId = value.version === 2 ? accounts[0].id : value.activeId
-  if (typeof activeId !== 'string' || !ids.has(activeId)) return null
-  return { accounts, activeId }
+  if (typeof activeId !== 'string' || (!ids.has(activeId) && !groupIds.has(activeId))) return null
+  return { accounts, groups, activeId }
 }

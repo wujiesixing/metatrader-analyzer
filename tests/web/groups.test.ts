@@ -1,0 +1,332 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { effectScope, nextTick } from 'vue'
+import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts'
+import { aggregateAccountGroup, mergeMemberBalanceCurves } from '../../src/lib/analytics/groupAggregation.ts'
+import { isGroupId, terminalAccountId, type LocalAccount } from '../../src/lib/metatrader/localAccounts.ts'
+import { computeTimeWeightedReturn } from '../../src/lib/analytics/twr.ts'
+import { parseRows } from '../../src/lib/reports/importer.ts'
+import type { AccountGroup, LiveAccountSnapshot } from '../../src/types/trading.ts'
+
+const bridgeA = 'https://vps1.example:8443'
+const bridgeB = 'https://vps2.example:8443'
+const bridgeIdA = '11111111-1111-4111-8111-111111111111'
+const bridgeIdB = '22222222-2222-4222-8222-222222222222'
+const codeA = 'a'.repeat(43)
+const codeB = 'b'.repeat(43)
+
+function browserStorage(items = new Map<string, string>()) {
+  return { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => { items.set(key, value) } }
+}
+
+function mt5Snapshot(login: string, server: string, balance: number, dealsRows: unknown[][] = []) {
+  const table = (columns: string, rows: unknown[][] = []) => ({ columns: columns.split('|'), rows })
+  return {
+    format: 'metatrader-analyzer-snapshot',
+    version: 1,
+    platform: 'mt5' as const,
+    capturedAt: '2026.12.05 10:00:00',
+    account: { login, server, company: 'Broker', currency: 'USD', balance, equity: balance + 5, profit: 5 },
+    tables: {
+      orders: table('Ticket|Position ID|Time|Time MSC|Symbol|Type|Volume|Price|State|Magic|Comment'),
+      deals: table(
+        'Ticket|Order|Position ID|Time|Time MSC|Symbol|Type|Entry|Volume|Price|Profit|Commission|Swap|Fee|Magic|Comment',
+        dealsRows,
+      ),
+      positions: table('Ticket|Position ID|Time|Time MSC|Symbol|Type|Volume|Price|Market Price|Profit|Swap|Magic|Comment'),
+    },
+  }
+}
+
+test('获取 1 个终端不自动建组；获取 >= 2 个终端自动建组，删除默认组后不自动复活', async (t) => {
+  const scope = effectScope()
+  const fetchBefore = globalThis.fetch
+  t.after(() => { scope.stop(); globalThis.fetch = fetchBefore })
+
+  let terminals = [
+    { id: 't1', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'Broker-A', status: 'ready', checkedAt: 10 },
+  ]
+  globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path === '/v1/sources') return Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources: terminals })
+    if (path === '/v1/accounts') {
+      return Response.json({
+        bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1,
+        accounts: terminals.map((item, idx) => ({
+          id: item.id, platform: item.platform, status: 'ready', captured: 300,
+          account: { login: item.login, server: item.server, company: 'Broker', currency: 'USD', balance: 1000 + idx * 500, equity: 1000 + idx * 500, profit: 0 },
+        })),
+      })
+    }
+    return Response.json({
+      bridgeId: bridgeIdA, sourceId: 't1', platform: 'mt5', captured: 300,
+      account: { login: '101', server: 'Broker-A', company: 'Broker', currency: 'USD', balance: 1000, equity: 1000, profit: 0 },
+    })
+  }
+
+  const w = scope.run(() => createTradeWorkspace({ storage: browserStorage(), confirm: () => true }))!
+  await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: codeA, remember: true })
+  assert.equal(w.savedGroups.value.length, 0)
+  assert.equal(w.isGroupView.value, false)
+  assert.equal(w.activeAccountId.value, terminalAccountId(terminals[0]))
+
+  // 扩展为 2 个终端：自动建组并选中。
+  terminals = [
+    ...terminals,
+    { id: 't2', label: 'MT5-2', platform: 'mt5' as const, login: '102', server: 'Broker-A', status: 'ready', checkedAt: 10 },
+  ]
+  await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: '', remember: true })
+  assert.equal(w.savedGroups.value.length, 1)
+  assert.equal(w.isGroupView.value, true)
+  const autoGroupId = w.savedGroups.value[0].id
+  assert.equal(w.activeAccountId.value, autoGroupId)
+  assert.equal(w.savedGroups.value[0].name, 'vps1.example:8443')
+  assert.equal(w.report.value?.balance, 2500)
+
+  // 删除默认组：不删除成员账户，且再次获取该桥接时不自动复活默认组。
+  assert.equal(await w.deleteGroup(autoGroupId), true)
+  assert.equal(w.savedGroups.value.length, 0)
+  assert.equal(w.savedAccounts.value.length, 2)
+  assert.equal(w.isGroupView.value, false)
+
+  await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: '', remember: true })
+  assert.equal(w.savedGroups.value.length, 0)
+  assert.equal(w.isGroupView.value, false)
+})
+
+test('支持同一账户加入多个组、普通历史报告进组（排除回测）、跨组自定义后保留成员并支持 v4 备份恢复', async (t) => {
+  const scope = effectScope()
+  const storage = browserStorage()
+  t.after(() => scope.stop())
+  const w = scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
+
+  const makeHtml = (account: string, profit: number, isBacktest = false) => isBacktest
+    ? `<html><body><table>
+        <tr><td>Strategy Tester Report</td></tr>
+        <tr><td>Symbol:</td><td>EURUSD</td></tr>
+        <tr><td>Initial Deposit:</td><td>1000</td></tr>
+        <tr><th>#</th><th>Time</th><th>Type</th><th>Order</th><th>Size</th><th>Price</th><th>S/L</th><th>T/P</th><th>Profit</th><th>Balance</th></tr>
+        <tr><td>1</td><td>2026.01.01 10:00</td><td>buy</td><td>1</td><td>0.1</td><td>1.1</td><td>0</td><td>0</td><td></td><td></td></tr>
+        <tr><td>2</td><td>2026.01.02 10:00</td><td>close</td><td>1</td><td>0.1</td><td>1.2</td><td>0</td><td>0</td><td>${profit}</td><td>${1000 + profit}</td></tr>
+      </table></body></html>`
+    : `<html><body><table>
+        <tr><td>Trade History Report</td></tr>
+        <tr><td>Account:</td><td>${account}</td></tr>
+        <tr><th>Open Time</th><th>Close Time</th><th>Order</th><th>Symbol</th><th>Type</th><th>Volume</th><th>Profit</th><th>Comment</th></tr>
+        <tr><td>2026.01.01 09:00:00</td><td>2026.01.02 09:00:00</td><td>10</td><td>EURUSD</td><td>buy</td><td>0.1</td><td>${profit}</td><td>Alpha_1</td></tr>
+      </table></body></html>`
+
+  await w.loadFile(new File([makeHtml('201 (USD, Broker-R1)', 50)], 'r1.html', { type: 'text/html' }))
+  const r1 = w.activeAccountId.value
+  await w.loadFile(new File([makeHtml('202 (USD, Broker-R2)', 80)], 'r2.html', { type: 'text/html' }))
+  const r2 = w.activeAccountId.value
+  await w.loadFile(new File([makeHtml('203 (USD, Broker-BT)', 99, true)], 'bt.html', { type: 'text/html' }))
+  const bt = w.activeAccountId.value
+
+  // 回测报告被排除在组可选列表之外，普通历史报告可选。
+  const eligibleIds = w.groupEligibleAccounts.value.map((item) => item.id)
+  assert.ok(eligibleIds.includes(r1))
+  assert.ok(eligibleIds.includes(r2))
+  assert.ok(!eligibleIds.includes(bt))
+
+  const g1 = await w.createGroup({ name: '组合一', accountIds: [r1, r2, bt], selectAfter: true })
+  assert.ok(g1)
+  assert.deepEqual(g1.accountIds, [r1, r2])
+  assert.equal(w.isGroupView.value, true)
+  assert.equal(w.stats.value.net, 130)
+
+  // 同一个账户可以同时加入多个分组。
+  const g2 = await w.createGroup({ name: '组合二', accountIds: [r1] })
+  assert.ok(g2)
+  assert.equal(w.savedGroups.value.length, 2)
+  assert.ok(w.savedGroups.value.every((g) => g.accountIds.includes(r1)))
+
+  // v4 备份恢复：保留组与成员。
+  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const originalCreateURL = URL.createObjectURL
+  let exportedBlob: Blob | undefined
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { createElement: () => ({ href: '', download: '', click() {} }) },
+  })
+  URL.createObjectURL = (blob) => { exportedBlob = blob as Blob; return originalCreateURL(blob) }
+  try {
+    w.downloadBackup('all')
+  } finally {
+    URL.createObjectURL = originalCreateURL
+    if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
+    else Reflect.deleteProperty(globalThis, 'document')
+  }
+  assert.ok(exportedBlob)
+  const payload = JSON.parse(await exportedBlob.text())
+  assert.equal(payload.version, 4)
+  assert.equal(payload.groups.length, 2)
+  assert.equal(payload.activeId, g1.id)
+
+  const fresh = scope.run(() => createTradeWorkspace({ storage: browserStorage(), confirm: () => true }))!
+  assert.equal(await fresh.restoreBackup(exportedBlob), true)
+  assert.equal(fresh.savedGroups.value.length, 2)
+  assert.equal(fresh.activeAccountId.value, g1.id)
+  assert.equal(fresh.stats.value.net, 130)
+})
+
+test('Forward-Fill 联合余额曲线准确剔除跨账户出入金，计算组合 TWR 与多币种标记', () => {
+  const accountA: LocalAccount = {
+    id: 'mt5:["broker","1"]',
+    identity: { login: '1', server: 'Broker', platform: 'mt5' },
+    workspace: {
+      account: '账户 A',
+      initial: 1000,
+      currency: 'USD',
+      rules: [{ name: '策略一', prefixes: ['EA_'] }],
+      sourceMode: 'positions',
+      ...parseRows([
+        ['Ticket', 'Position ID', 'Time', 'Symbol', 'Type', 'Entry', 'Volume', 'Price', 'Profit', 'Balance', 'Comment'],
+        ['1', '', '2026.01.01 08:00:00', '', 'balance', '', 0, 0, 1000, 1000, 'Deposit'],
+        ['2', '10', '2026.01.02 09:00:00', 'EURUSD', 'buy', 'in', 1, 1.1, 0, 1000, 'EA_1'],
+        ['3', '10', '2026.01.02 10:00:00', 'EURUSD', 'sell', 'out', 1, 1.2, 100, 1100, ''],
+      ]),
+    },
+  }
+  const accountB: LocalAccount = {
+    id: 'mt5:["broker","2"]',
+    identity: { login: '2', server: 'Broker', platform: 'mt5' },
+    workspace: {
+      account: '账户 B',
+      initial: 2000,
+      currency: 'EUR',
+      rules: [{ name: '策略一', prefixes: ['BOT_'] }],
+      sourceMode: 'positions',
+      ...parseRows([
+        ['Ticket', 'Position ID', 'Time', 'Symbol', 'Type', 'Entry', 'Volume', 'Price', 'Profit', 'Balance', 'Comment'],
+        ['4', '', '2026.01.03 08:00:00', '', 'balance', '', 0, 0, 2000, 2000, 'Deposit'],
+        ['5', '20', '2026.01.04 09:00:00', 'XAUUSD', 'buy', 'in', 1, 2000, 0, 2000, 'BOT_2'],
+        ['6', '20', '2026.01.04 10:00:00', 'XAUUSD', 'sell', 'out', 1, 2310, 310, 2310, ''],
+      ]),
+    },
+  }
+
+  const merged = mergeMemberBalanceCurves([accountA, accountB])
+  assert.ok(merged)
+  assert.equal(merged.periodStart, 0)
+  // Day 1: +1000 deposit -> 1000
+  // Day 2: +100 profit -> 1100 (R = +10%)
+  // Day 3: +2000 deposit on B -> 3100 (cashflow=2000, R = 0%)
+  // Day 4: +310 profit on B -> 3410 (R = 310/3100 = +10%)
+  // Total TWR = 1.1 * 1.1 - 1 = 21%
+  const twr = computeTimeWeightedReturn([
+    { timestamp: merged.balanceCurve[0].time, equity: merged.periodStart, cashFlow: 0 },
+    ...merged.balanceCurve.map((p) => ({ timestamp: p.time, equity: p.balance, cashFlow: p.cashFlow })),
+  ])
+  assert.ok(Math.abs(twr.totalReturn - 0.21) < 1e-6, `Expected 21% TWR, got ${twr.totalReturn}`)
+
+  const live = new Map<string, LiveAccountSnapshot>([
+    [accountA.id, { login: '1', server: 'Broker', company: 'B', currency: 'USD', balance: 1150, equity: 1160, floating: 10, captured: 500 }],
+    [accountB.id, { login: '2', server: 'Broker', company: 'B', currency: 'EUR', balance: 2310, equity: 2300, floating: -10, captured: 500 }],
+  ])
+  const group: AccountGroup = { id: 'group:mix', name: '混合组', accountIds: [accountA.id, accountB.id], createdAt: 1, updatedAt: 1 }
+  const agg = aggregateAccountGroup(group, [accountA, accountB], live)
+  assert.equal(agg.mixedCurrency, true)
+  assert.deepEqual(agg.currencies, ['USD', 'EUR'])
+  assert.equal(agg.report?.balance, 3460)
+  assert.equal(agg.report?.equity, 3460)
+  assert.equal(agg.report?.floating, 0)
+  // 各成员先按各自规则归类，均命中同名「策略一」。
+  assert.deepEqual(agg.trades.map((trade) => trade.strategy), ['策略一', '策略一'])
+})
+
+test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 ETag 304 + 账户维度相关性', async (t) => {
+  const scope = effectScope()
+  const fetchBefore = globalThis.fetch
+  t.after(() => { scope.stop(); globalThis.fetch = fetchBefore })
+
+  let bridgeBOffline = false
+  let etagSentCount = 0
+  const termA = { id: 'a1', label: 'MT5-VPS1', platform: 'mt5' as const, login: '1001', server: 'S1', status: 'ready', checkedAt: 10 }
+  const termB = { id: 'b1', label: 'MT5-VPS2', platform: 'mt5' as const, login: '2001', server: 'S2', status: 'ready', checkedAt: 10 }
+  const termBad = { id: 'a2', label: 'MT4-VPS1', platform: 'mt4' as const, login: '', server: '', status: 'mt4_indicator_required', checkedAt: 10 }
+
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input))
+    const ifNoneMatch = new Headers(init?.headers).get('If-None-Match')
+    if (url.origin === bridgeB && bridgeBOffline) throw new TypeError('Failed to fetch')
+
+    if (url.pathname === '/v1/sources') {
+      return url.origin === bridgeA
+        ? Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [termA], pending: [termBad] })
+        : Response.json({ bridgeId: bridgeIdB, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [termB] })
+    }
+    if (url.pathname === '/v1/accounts') {
+      const target = url.origin === bridgeA ? termA : termB
+      return Response.json({
+        bridgeId: url.origin === bridgeA ? bridgeIdA : bridgeIdB,
+        protocol: 'metatrader-analyzer-bridge',
+        version: 1,
+        accounts: [{
+          id: target.id, platform: target.platform, status: 'ready', captured: 400,
+          account: { login: target.login, server: target.server, company: 'B', currency: 'USD', balance: 1500, equity: 1505, profit: 5 },
+          watermark: { historyCount: 10 },
+        }],
+      })
+    }
+    if (url.pathname.endsWith('/account')) {
+      const target = url.origin === bridgeA ? termA : termB
+      return Response.json({
+        bridgeId: url.origin === bridgeA ? bridgeIdA : bridgeIdB,
+        sourceId: target.id, platform: target.platform, captured: 400,
+        account: { login: target.login, server: target.server, company: 'B', currency: 'USD', balance: 1500, equity: 1505, profit: 5 },
+        watermark: { historyCount: 10 },
+      })
+    }
+    if (url.pathname.endsWith('/snapshot')) {
+      const tag = url.origin === bridgeA ? '"etag-a"' : '"etag-b"'
+      if (ifNoneMatch === tag) {
+        etagSentCount++
+        return new Response(null, { status: 304, headers: { ETag: tag, 'X-Bridge-Captured': '405' } })
+      }
+      const target = url.origin === bridgeA ? termA : termB
+      const dealRows = [1, 2, 3, 4, 5].flatMap((day) => [
+        [String(day * 2 - 1), String(day), String(day), `2026.02.0${day} 09:00:00`, 0, 'EURUSD', 'buy', 'in', 0.1, 1.1, 0, 0, 0, 0, '', 'StratA'],
+        [String(day * 2), String(day), String(day), `2026.02.0${day} 10:00:00`, 0, 'EURUSD', 'sell', 'out', 0.1, 1.2, day * 10, 0, 0, 0, '', ''],
+      ])
+      return new Response(JSON.stringify({
+        bridgeId: url.origin === bridgeA ? bridgeIdA : bridgeIdB,
+        sourceId: target.id, platform: target.platform, captured: 400,
+        snapshot: mt5Snapshot(target.login, target.server, 1500, dealRows),
+      }), { status: 200, headers: { 'Content-Type': 'application/json', ETag: tag } })
+    }
+    return Response.json({ code: 'route_not_found' }, { status: 404 })
+  }
+
+  const w = scope.run(() => createTradeWorkspace({ storage: browserStorage(), confirm: () => true }))!
+  await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: codeA, remember: true })
+  await w.loadBridgeAccounts({ host: 'vps2.example', port: '8443', pairingCode: codeB, remember: true })
+  const idA = terminalAccountId(termA)
+  const idB = terminalAccountId(termB)
+
+  // 创建跨桥接组合并选中。
+  const combo = await w.createGroup({ name: '双VPS组合', accountIds: [idA, idB], selectAfter: true })
+  assert.ok(combo && isGroupId(w.activeAccountId.value))
+
+  // 手动同步组内全部历史（第 1 次全量，第 2 次全部命中 ETag 304）。
+  await w.refreshTerminal()
+  assert.equal(w.trades.value.length, 10)
+  assert.equal(w.report.value?.balance, 3000)
+
+  await w.refreshTerminal()
+  assert.equal(etagSentCount, 2)
+
+  // 相关性页支持按账户维度分组。
+  w.page.value = 'correlation'
+  w.corrBy.value = 'account'
+  await nextTick()
+  assert.equal(w.corrLayout.value.n, 2)
+
+  // 模拟 VPS2 离线 + VPS1 下 MT4 异常：全部平铺在 flatBridgeAlerts。
+  bridgeBOffline = true
+  await w.checkTerminalStatus()
+  const alerts = w.flatBridgeAlerts.value
+  assert.equal(alerts.length, 2)
+  assert.ok(alerts.some((item) => item.kind === 'terminal' && item.host === 'vps1.example:8443' && item.terminalLabel === 'MT4-VPS1'))
+  assert.ok(alerts.some((item) => item.kind === 'connection' && item.host === 'vps2.example:8443' && item.code === 'bridge_unavailable'))
+})

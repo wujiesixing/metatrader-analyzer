@@ -9,8 +9,17 @@ import InstrumentStrategyFilters from './InstrumentStrategyFilters.vue'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { weekdays } from '../../config/trading.ts'
 
-const { filters, filterFacets, resetFilters } = useTradeWorkspace()
+const { filters, filterFacets, resetFilters, isGroupView } = useTradeWorkspace()
 
+const accountFilterOptions = computed(() =>
+  filterFacets.value.accounts.map((item) => ({ value: item.id, label: item.name })),
+)
+const selectedAccounts = computed({
+  get: () => filters.value.accounts ?? [],
+  set: (value: string[]) => {
+    filters.value = { ...filters.value, accounts: value }
+  },
+})
 const directionOptions = computed(() => [
   { value: '', label: translate('全部方向') },
   ...filterFacets.value.directions.map((d) => ({
@@ -30,6 +39,15 @@ const weekdayOptions = computed(() => [
 <template>
   <FilterPanel @reset="resetFilters">
     <DateRangeFields v-model:from="filters.from" v-model:to="filters.to" />
+    <AppSelect
+      v-if="isGroupView && accountFilterOptions.length > 1"
+      :label="translate('成员账户')"
+      v-model="selectedAccounts"
+      :options="accountFilterOptions"
+      multiple
+      searchable
+      :placeholder="translate('全部账户')"
+    />
     <InstrumentStrategyFilters
       v-model:symbols="filters.symbols"
       v-model:strategies="filters.strategies"

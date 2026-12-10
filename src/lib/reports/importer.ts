@@ -956,11 +956,19 @@ export function exportExcel(
       [workbookReportPlatform]: backtestPlatform,
     }
   }
+  const includeAccount = trades.some((t) => Boolean(t.sourceAccountName))
   const headers = language.value === 'zh'
-    ? ['开仓时间', '平仓时间', '订单', '品种', '类型', '手数', '利润', '手续费', '库存费', '费用', 'Magic', '备注', '开仓价', '平仓价', '策略']
-    : ['Open Time', 'Close Time', 'Order', 'Symbol', 'Type', 'Volume', 'Profit', 'Commission', 'Swap', 'Fee', 'Magic', 'Comment', 'Price', 'Close Price', 'Strategy']
+    ? [
+        ...(includeAccount ? ['账户'] : []),
+        '开仓时间', '平仓时间', '订单', '品种', '类型', '手数', '利润', '手续费', '库存费', '费用', 'Magic', '备注', '开仓价', '平仓价', '策略',
+      ]
+    : [
+        ...(includeAccount ? ['Account'] : []),
+        'Open Time', 'Close Time', 'Order', 'Symbol', 'Type', 'Volume', 'Profit', 'Commission', 'Swap', 'Fee', 'Magic', 'Comment', 'Price', 'Close Price', 'Strategy',
+      ]
   const numericCell = (value: number | null | undefined) => value == null ? '' : cleanTradeNumber(value)
   const rows = trades.map((t) => [
+    ...(includeAccount ? [t.sourceAccountName ?? ''] : []),
     confirmedOpeningTime(t)?.replace('T', ' ') ?? '',
     t.time.replace('T', ' '),
     t.id, t.symbol, t.direction, numericCell(t.volume || undefined),

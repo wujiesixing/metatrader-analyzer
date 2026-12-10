@@ -1,10 +1,14 @@
 import { computed, reactive, ref } from 'vue'
-import type { SavedWorkspace, StorageAdapter } from '../types/trading.ts'
+import type { AccountGroup, SavedWorkspace, StorageAdapter } from '../types/trading.ts'
 import {
+  canJoinGroup,
   createLocalAccountStorage,
   defaultAccountId,
+  isGroupId,
   readAccount,
+  readGroup,
   type LocalAccount,
+  type StorageSaveOptions,
 } from '../lib/metatrader/localAccounts.ts'
 import { isRecord } from '../lib/workspaceValidation.ts'
 import { translate } from '../i18n.ts'
@@ -49,19 +53,61 @@ export function useAccountLibrary(
 ) {
   let database = createLocalAccountStorage()
   const accounts = reactive(new Map([[defaultAccountId, emptyAccount()]]))
+  const groups = reactive(new Map<string, AccountGroup>())
+  const dismissedBridgeGroups = reactive(new Set<string>())
   const activeId = ref(defaultAccountId)
+  const activeGroup = computed(() => isGroupId(activeId.value) ? groups.get(activeId.value) ?? null : null)
   const active = computed(() => accounts.get(activeId.value) ?? accounts.get(defaultAccountId)!)
   const ready = ref(!database)
 
-  function availableId(saved: ReadonlyMap<string, LocalAccount>, preferredId?: string) {
-    const preferred = preferredId && saved.get(preferredId)
-    if (preferred && canSelectAccount(preferred)) return preferred.id
-    return [...saved.values()].find(canSelectAccount)?.id ?? defaultAccountId
+  function groupMembersFrom(
+    group: AccountGroup,
+    savedAccounts: ReadonlyMap<string, LocalAccount>,
+  ) {
+    return group.accountIds
+      .map((id) => savedAccounts.get(id))
+      .filter((item): item is LocalAccount => Boolean(item && canJoinGroup(item)))
   }
 
-  function restoreAccounts(entries: LocalAccount[], selectedId?: string) {
+  function isValidGroup(
+    group: AccountGroup | undefined,
+    savedAccounts: ReadonlyMap<string, LocalAccount>,
+  ) {
+    return Boolean(group && groupMembersFrom(group, savedAccounts).length > 0)
+  }
+
+  function availableId(
+    saved: ReadonlyMap<string, LocalAccount>,
+    savedGroups: ReadonlyMap<string, AccountGroup>,
+    preferredId?: string,
+  ) {
+    if (preferredId && isGroupId(preferredId)) {
+      const preferredGroup = savedGroups.get(preferredId)
+      if (isValidGroup(preferredGroup, saved)) return preferredGroup!.id
+    }
+    const preferred = preferredId && saved.get(preferredId)
+    if (preferred && canSelectAccount(preferred)) return preferred.id
+    const selectable = [...saved.values()].filter(canSelectAccount)
+    const linked = selectable.find((item) => Boolean(item.bridgeSource))
+    if (linked) return linked.id
+    if (selectable[0]) return selectable[0].id
+    const firstGroup = [...savedGroups.values()].find((group) => isValidGroup(group, saved))
+    return firstGroup?.id ?? defaultAccountId
+  }
+
+  function restoreState(
+    entries: LocalAccount[],
+    groupEntries: AccountGroup[] = [],
+    selectedId?: string,
+    dismissed?: readonly string[],
+  ) {
     for (const account of entries) accounts.set(account.id, account)
-    if (selectedId !== undefined) activeId.value = availableId(accounts, selectedId)
+    for (const group of groupEntries) groups.set(group.id, group)
+    if (dismissed) {
+      dismissedBridgeGroups.clear()
+      for (const address of dismissed) dismissedBridgeGroups.add(address)
+    }
+    if (selectedId !== undefined) activeId.value = availableId(accounts, groups, selectedId)
   }
 
   function loadFallback() {
@@ -69,12 +115,29 @@ export function useAccountLibrary(
       const snapshot: unknown = JSON.parse(storage?.getItem(storageKey) ?? 'null')
       if (!isRecord(snapshot) || !Array.isArray(snapshot.accounts)) return
       const entries = snapshot.accounts.map(readAccount).filter((account): account is LocalAccount => account !== null)
-      restoreAccounts(entries, typeof snapshot.activeId === 'string' ? snapshot.activeId : defaultAccountId)
+      const groupEntries = Array.isArray(snapshot.groups)
+        ? snapshot.groups.map(readGroup).filter((group): group is AccountGroup => group !== null)
+        : []
+      const dismissed = Array.isArray(snapshot.dismissedBridgeGroups)
+        ? snapshot.dismissedBridgeGroups.filter((item): item is string => typeof item === 'string')
+        : undefined
+      restoreState(entries, groupEntries, typeof snapshot.activeId === 'string' ? snapshot.activeId : defaultAccountId, dismissed)
     } catch {}
   }
 
-  function saveFallback(saved: ReadonlyMap<string, LocalAccount> = accounts, selectedId = activeId.value) {
-    storage?.setItem(storageKey, JSON.stringify({ accounts: [...saved.values()], activeId: selectedId }))
+  function saveFallback(
+    saved: ReadonlyMap<string, LocalAccount> = accounts,
+    savedGroups: ReadonlyMap<string, AccountGroup> = groups,
+    selectedId = activeId.value,
+    dismissed: ReadonlySet<string> = dismissedBridgeGroups,
+  ) {
+    const payload: Record<string, unknown> = {
+      accounts: [...saved.values()],
+      activeId: selectedId,
+    }
+    if (savedGroups.size) payload.groups = [...savedGroups.values()]
+    if (dismissed.size) payload.dismissedBridgeGroups = [...dismissed]
+    storage?.setItem(storageKey, JSON.stringify(payload))
   }
 
   function reportStorageError() {
@@ -92,7 +155,7 @@ export function useAccountLibrary(
     }
     try {
       const stored = await database.load()
-      restoreAccounts(stored.accounts, stored.activeId ?? defaultAccountId)
+      restoreState(stored.accounts, stored.groups, stored.activeId ?? defaultAccountId, stored.dismissedBridgeGroups)
     } catch {
       database = null
       loadFallback()
@@ -102,33 +165,119 @@ export function useAccountLibrary(
     }
   }
 
-  async function put(next: LocalAccount[], selectedId?: string) {
+  async function put(
+    next: LocalAccount[],
+    selectedId?: string,
+    options: StorageSaveOptions = {},
+  ) {
     const saved = new Map(accounts)
     for (const account of next) saved.set(account.id, account)
-    const selection = selectedId === undefined ? undefined : availableId(saved, selectedId)
-    if (database) await database.save(next, selection)
-    else saveFallback(saved, selection)
-    restoreAccounts(next, selection)
+    const savedGroups = new Map(groups)
+    for (const group of options.groups ?? []) savedGroups.set(group.id, group)
+    for (const id of options.removedGroupIds ?? []) savedGroups.delete(id)
+    const nextDismissed = options.dismissedBridgeGroups !== undefined
+      ? new Set(options.dismissedBridgeGroups)
+      : new Set(dismissedBridgeGroups)
+
+    const selection = selectedId === undefined ? undefined : availableId(saved, savedGroups, selectedId)
+    if (database) await database.save(next, selection, [], options)
+    else saveFallback(saved, savedGroups, selection ?? activeId.value, nextDismissed)
+
+    for (const account of next) accounts.set(account.id, account)
+    for (const group of options.groups ?? []) groups.set(group.id, group)
+    for (const id of options.removedGroupIds ?? []) groups.delete(id)
+    if (options.dismissedBridgeGroups !== undefined) {
+      dismissedBridgeGroups.clear()
+      for (const address of nextDismissed) dismissedBridgeGroups.add(address)
+    }
+    if (selection !== undefined) activeId.value = selection
+  }
+
+  async function saveGroup(group: AccountGroup, selectAfter = false, clearDismissedBridge = false) {
+    const nextDismissed = new Set(dismissedBridgeGroups)
+    if (clearDismissedBridge && group.bridgeAddress) nextDismissed.delete(group.bridgeAddress)
+    const dismissedChanged = nextDismissed.size !== dismissedBridgeGroups.size
+    await put([], selectAfter ? group.id : undefined, {
+      groups: [group],
+      ...(dismissedChanged ? { dismissedBridgeGroups: [...nextDismissed] } : {}),
+    })
+  }
+
+  async function deleteGroup(id: string, dismissBridge = true) {
+    const target = groups.get(id)
+    if (!target) return
+    const nextDismissed = new Set(dismissedBridgeGroups)
+    if (dismissBridge && target.bridgeAddress) nextDismissed.add(target.bridgeAddress)
+    const nextGroups = new Map(groups)
+    nextGroups.delete(id)
+    const preferred = activeId.value === id ? target.accountIds[0] : activeId.value
+    const selection = availableId(accounts, nextGroups, preferred)
+    const dismissedChanged = nextDismissed.size !== dismissedBridgeGroups.size
+    if (database) {
+      await database.save([], selection, [], {
+        removedGroupIds: [id],
+        ...(dismissedChanged ? { dismissedBridgeGroups: [...nextDismissed] } : {}),
+      })
+    } else {
+      saveFallback(accounts, nextGroups, selection, nextDismissed)
+    }
+    groups.delete(id)
+    if (dismissedChanged) {
+      dismissedBridgeGroups.clear()
+      for (const address of nextDismissed) dismissedBridgeGroups.add(address)
+    }
+    activeId.value = selection
   }
 
   async function remove(ids: readonly string[], replacements: LocalAccount[] = []) {
+    const removedSet = new Set(ids)
     const remaining = new Map(accounts)
     for (const id of ids) remaining.delete(id)
     for (const account of replacements) remaining.set(account.id, account)
-    const selection = availableId(remaining, activeId.value)
-    if (database) await database.save(replacements, selection, ids)
-    else saveFallback(remaining, selection)
+
+    const updatedGroups: AccountGroup[] = []
+    const removedGroupIds: string[] = []
+    const remainingGroups = new Map(groups)
+    for (const group of groups.values()) {
+      const nextMembers = group.accountIds.filter((memberId) => !removedSet.has(memberId) && remaining.has(memberId))
+      if (nextMembers.length === group.accountIds.length) continue
+      if (nextMembers.length === 0) {
+        removedGroupIds.push(group.id)
+        remainingGroups.delete(group.id)
+      } else {
+        const updated = { ...group, accountIds: nextMembers, updatedAt: Date.now() }
+        updatedGroups.push(updated)
+        remainingGroups.set(group.id, updated)
+      }
+    }
+
+    const selection = availableId(remaining, remainingGroups, activeId.value)
+    if (database) {
+      await database.save(replacements, selection, ids, {
+        groups: updatedGroups,
+        removedGroupIds,
+      })
+    } else {
+      saveFallback(remaining, remainingGroups, selection)
+    }
 
     if (ids.includes(defaultAccountId)) accounts.set(defaultAccountId, emptyAccount())
-    restoreAccounts(replacements)
-    activeId.value = selection
+    for (const account of replacements) accounts.set(account.id, account)
     for (const id of ids) {
       if (id !== defaultAccountId) accounts.delete(id)
     }
+    for (const group of updatedGroups) groups.set(group.id, group)
+    for (const id of removedGroupIds) groups.delete(id)
+    activeId.value = selection
   }
 
   function select(id: string) {
-    if (id === activeId.value || !accounts.has(id)) return false
+    if (id === activeId.value) return false
+    if (isGroupId(id)) {
+      if (!groups.has(id)) return false
+    } else if (!accounts.has(id)) {
+      return false
+    }
     activeId.value = id
     if (database) void database.save([], id).catch(reportStorageError)
     else {
@@ -138,12 +287,13 @@ export function useAccountLibrary(
   }
 
   function field<K extends keyof SavedWorkspace>(key: K) {
+    const metaOnly = key !== 'trades' && key !== 'report'
     return computed<SavedWorkspace[K]>({
       get: () => active.value.workspace[key],
       set: (value) => {
-        if (active.value.workspace[key] === value) return
+        if (activeGroup.value || active.value.workspace[key] === value) return
         active.value.workspace[key] = value
-        if (database) void database.save([active.value]).catch(reportStorageError)
+        if (database) void database.save([active.value], undefined, [], { metaOnly }).catch(reportStorageError)
         else {
           try { saveFallback() } catch { reportStorageError() }
         }
@@ -152,5 +302,20 @@ export function useAccountLibrary(
   }
 
   void init()
-  return { accounts, activeId, active, ready, canPersist, put, remove, select, field }
+  return {
+    accounts,
+    groups,
+    dismissedBridgeGroups,
+    activeId,
+    activeGroup,
+    active,
+    ready,
+    canPersist,
+    put,
+    saveGroup,
+    deleteGroup,
+    remove,
+    select,
+    field,
+  }
 }

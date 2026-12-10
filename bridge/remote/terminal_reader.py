@@ -7,20 +7,21 @@ import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from bridge.branding import BRIDGE_FILE_STEM
-from bridge.mt5_history import current_account, read_history, snapshot_payload, timestamp
+from bridge.mt5_history import account_payload, current_account, read_history, snapshot_payload, timestamp
 from bridge.remote.windows_terminals import prevent_terminal_launch, running_terminals, terminal_started_at
 
 
 SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 IPC_TIMEOUT = 4000
-HEALTH_PROBE_INTERVAL = 5
+HEALTH_PROBE_INTERVAL = 12
+ACCOUNT_CACHE_AGE = 4
 HEALTH_IPC_TIMEOUT = 800
 HEALTH_SCAN_BUDGET = 0.75
 MT4_ACCOUNT_MAX_AGE = 8
@@ -142,6 +143,48 @@ class TerminalHealth:
     checked_at: int
     status: str
     identity: dict | None
+    account: dict | None = None
+    watermark: dict | None = None
+
+
+def safe_account_payload(account):
+    try:
+        payload = account_payload(account)
+    except AttributeError:
+        return None
+    if not payload["login"] or not isinstance(payload["server"], str) or not payload["server"].strip():
+        return None
+    if not isinstance(payload["currency"], str) or not payload["currency"].strip():
+        return None
+    if any(type(payload[field]) not in (int, float) or not math.isfinite(payload[field])
+           for field in ("balance", "equity", "profit")):
+        return None
+    return payload
+
+
+def mt4_watermark(value):
+    if not isinstance(value, dict):
+        return None
+    watermark = {}
+    for field in ("historyCount", "openCount"):
+        count = value.get(field)
+        if type(count) is int and 0 <= count < 2**31:
+            watermark[field] = count
+    return watermark or None
+
+
+def mt5_watermark(api, now):
+    total_fn = getattr(api, "history_deals_total", None)
+    if not callable(total_fn):
+        return None
+    try:
+        start = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        count = total_fn(start, now + timedelta(days=1))
+        if type(count) is int and count >= 0:
+            return {"historyCount": count}
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
 
 
 def registered_executable(value):
@@ -320,25 +363,27 @@ class ReadOnlyTerminals:
         active = []
         for path in paths:
             heartbeat = mt4_ipc_directory(path) / "account.json"
+            watermark = None
             try:
                 value = read_mt4_file(heartbeat, 16_384, earliest=started)
                 account = mt4_account(value, executable, path)
+                watermark = mt4_watermark(value)
             except TerminalError as error:
                 if error.code not in ("disconnected", "not_signed_in"):
                     raise
                 account = error
             except (OSError, ValueError, OverflowError, RecursionError):
                 continue
-            active.append((account, path))
+            active.append((account, path, watermark))
         self.check_process(executable, pid)
         if not active:
             raise TerminalError("mt4_indicator_required", "Attach the read-only indicator to the signed-in MT4 terminal.")
         if len(active) != 1 or expected_data_path is not None and active[0][1] != expected_data_path:
             raise TerminalError("terminal_mismatch", "The running MT4 data folder could not be determined uniquely.")
-        account, path = active[0]
+        account, path, watermark = active[0]
         if isinstance(account, TerminalError):
             raise account
-        return account, path, started
+        return account, path, started, watermark
 
     def mt4_pid(self, executable):
         if not (pid := self.processes().get(executable)):
@@ -350,13 +395,13 @@ class ReadOnlyTerminals:
             pid = self.mt4_pid(executable)
             fixed = isinstance(source, Source)
             expected_path = Path(source.data_path) if fixed else None
-            account, data_path, started = self.mt4_active(executable, pid, expected_path)
+            account, data_path, started, _ = self.mt4_active(executable, pid, expected_path)
             if fixed and not source.matches(account):
                 raise TerminalError("account_mismatch", "The current MT4 account differs from this terminal's binding.")
             identity = mt4_identity(account)
 
             def check_current_account():
-                current, _, current_started = self.mt4_active(executable, pid, data_path)
+                current, _, current_started, _ = self.mt4_active(executable, pid, data_path)
                 if current_started != started:
                     raise TerminalError("offline", "The selected MT4 process restarted during the read.")
                 if mt4_identity(current) != identity:
@@ -383,17 +428,23 @@ class ReadOnlyTerminals:
                     waiting_since = time.monotonic()
                     next_account_check = waiting_since + 1
                     deadline = waiting_since + MT4_HISTORY_TIMEOUT
+                    last_stat = None
                     while time.monotonic() < deadline:
                         if time.monotonic() >= next_account_check:
                             check_current_account()
                             next_account_check = time.monotonic() + 1
+                        reply = None
                         try:
-                            reply = read_mt4_file(response_file, MT4_MAX_SNAPSHOT_BYTES)
+                            stat = response_file.stat()
+                            stamp = (stat.st_mtime_ns, stat.st_size)
+                            if stamp != last_stat:
+                                reply = read_mt4_file(response_file, MT4_MAX_SNAPSHOT_BYTES)
+                                last_stat = stamp
                         except (FileNotFoundError, PermissionError):
                             reply = None
                         if isinstance(reply, dict) and reply.get("nonce") == nonce:
                             break
-                        time.sleep(0.1)
+                        time.sleep(0.05)
                     else:
                         check_current_account()
                         raise TerminalError("history_unavailable", "The MT4 indicator did not finish returning history.")
@@ -412,24 +463,34 @@ class ReadOnlyTerminals:
                     discard_mt4_file(request_file)
                     discard_mt4_file(response_file)
 
-    def identify(self, executable, *, expected_pid=None, monitoring=False):
+    def _inspect_live(self, executable, *, expected_pid=None, monitoring=False):
         executable = registered_executable(executable)
         if terminal_platform(executable) == "mt4":
             pid = expected_pid if expected_pid is not None else self.mt4_pid(executable)
-            account, data_path, _ = self.mt4_active(executable, pid)
-            return {"login": account["login"], "server": account["server"],
-                    "terminal": str(executable), "data_path": str(data_path)}
+            account, data_path, _, watermark = self.mt4_active(executable, pid)
+            identity = {"login": account["login"], "server": account["server"],
+                        "terminal": str(executable), "data_path": str(data_path)}
+            return identity, account, watermark
         with self.connection(executable, expected_pid, monitoring=monitoring) as pid:
             try:
                 account, data_path = self.active(executable)
+                payload = safe_account_payload(account)
+                watermark = mt5_watermark(self.api, datetime.now(timezone.utc)) if payload is not None else None
             finally:
                 self.check_process(executable, pid)
-            return {**current_account(account), "terminal": str(executable), "data_path": str(data_path)}
+            identity = {**current_account(account), "terminal": str(executable), "data_path": str(data_path)}
+            return identity, payload, watermark
+
+    def identify(self, executable, *, expected_pid=None, monitoring=False):
+        identity, _, _ = self._inspect_live(executable, expected_pid=expected_pid, monitoring=monitoring)
+        return identity
 
     def probe_health(self, executable, pid):
         identity = None
+        account = None
+        watermark = None
         try:
-            identity = self.identify(executable, expected_pid=pid, monitoring=True)
+            identity, account, watermark = self._inspect_live(executable, expected_pid=pid, monitoring=True)
             status = "ready"
         except TerminalError as error:
             if error.code == "checking":
@@ -437,7 +498,120 @@ class ReadOnlyTerminals:
             status = error.code
         except (OSError, ValueError, OverflowError, RecursionError):
             status = "terminal_unavailable"
-        return TerminalHealth(pid, time.monotonic() + HEALTH_PROBE_INTERVAL, int(time.time()), status, identity)
+        return TerminalHealth(
+            pid, time.monotonic() + HEALTH_PROBE_INTERVAL, int(time.time()),
+            status, identity, account, watermark,
+        )
+
+    def _source_health_status(self, source, sample):
+        status = sample.status
+        identity = sample.identity
+        if isinstance(source, Source):
+            if identity and Path(identity["data_path"]) != Path(source.data_path):
+                status = "terminal_mismatch"
+            elif identity and not source.matches(identity):
+                status = "account_mismatch"
+        return status
+
+    def account(self, source):
+        """Read lightweight live account metrics without history or open positions."""
+        try:
+            executable = registered_executable(source.terminal)
+            running = self.processes()
+            pid = running.get(executable)
+            if not pid:
+                return "offline", None
+            now_mono = time.monotonic()
+            with self.health_lock:
+                sample = self.health.get(executable)
+                if (sample is not None and sample.pid == pid and sample.status == "ready"
+                        and sample.account is not None
+                        and sample.valid_until - now_mono >= HEALTH_PROBE_INTERVAL - ACCOUNT_CACHE_AGE):
+                    status = self._source_health_status(source, sample)
+                    if status != "ready":
+                        return status, None
+                    return "ready", {
+                        "captured": sample.checked_at,
+                        "account": sample.account,
+                        **({"watermark": sample.watermark} if sample.watermark else {}),
+                    }
+            identity, payload, watermark = self._inspect_live(executable, expected_pid=pid, monitoring=False)
+            captured = int(time.time())
+            sample = TerminalHealth(
+                pid, time.monotonic() + HEALTH_PROBE_INTERVAL, captured, "ready", identity, payload, watermark,
+            )
+            with self.health_lock:
+                self.health[executable] = sample
+            status = self._source_health_status(source, sample)
+            if status != "ready":
+                return status, None
+            if payload is None:
+                return "terminal_unavailable", None
+            return "ready", {
+                "captured": captured,
+                "account": payload,
+                **({"watermark": watermark} if watermark else {}),
+            }
+        except TerminalError as error:
+            with self.health_lock:
+                self.health.pop(Path(source.terminal), None)
+            return error.code, None
+        except (OSError, ValueError, OverflowError, RecursionError):
+            return "terminal_unavailable", None
+
+    def accounts(self, sources):
+        """Batch-read lightweight live account metrics for multiple sources in one call."""
+        sources = tuple(sources)
+        with self.health_lock:
+            try:
+                running = self.processes()
+            except OSError:
+                running = None
+            if running is not None:
+                self.health = {path: sample for path, sample in self.health.items() if running.get(path) == sample.pid}
+                now = time.monotonic()
+                pending = {}
+                for source in sources:
+                    path = Path(source.terminal)
+                    sample = self.health.get(path)
+                    stale = sample is None or sample.valid_until <= now or (
+                        sample.status == "ready" and sample.account is None
+                    )
+                    if path in running and stale:
+                        pending[path] = sample.valid_until if sample else 0
+                for path in sorted(pending, key=pending.get):
+                    if time.monotonic() >= now + HEALTH_SCAN_BUDGET:
+                        break
+                    if sample := self.probe_health(path, running[path]):
+                        self.health[path] = sample
+            now = time.monotonic()
+            items = []
+            for source in sources:
+                executable = Path(source.terminal)
+                if running is None:
+                    status, captured, account, watermark = "terminal_unavailable", int(time.time()), None, None
+                elif executable in running:
+                    sample = self.health.get(executable)
+                    if sample and sample.valid_until > now:
+                        status = self._source_health_status(source, sample)
+                        captured = sample.checked_at
+                        account = sample.account if status == "ready" else None
+                        watermark = sample.watermark if status == "ready" else None
+                    else:
+                        status, captured, account, watermark = "checking", sample.checked_at if sample else 0, None, None
+                else:
+                    status, captured, account, watermark = "offline", int(time.time()), None, None
+                entry = {
+                    "id": source.id,
+                    "platform": source.platform,
+                    "status": status,
+                    "captured": captured,
+                    "account": account,
+                }
+                if watermark:
+                    entry["watermark"] = watermark
+                items.append(entry)
+        return items
 
     def roster(self, sources):
         """Inspect terminal/account identity without requesting any trading history."""
@@ -535,12 +709,16 @@ class ReadOnlyTerminals:
 
 def open_windows_reader():
     prevent_terminal_launch()
-    from MetaTrader5 import (
-        account_info, history_deals_get, history_orders_get, initialize, positions_get, shutdown, terminal_info,
-    )
+    import MetaTrader5
 
     api = SimpleNamespace(
-        initialize=initialize, shutdown=shutdown, terminal_info=terminal_info, account_info=account_info,
-        history_orders_get=history_orders_get, history_deals_get=history_deals_get, positions_get=positions_get,
+        initialize=MetaTrader5.initialize,
+        shutdown=MetaTrader5.shutdown,
+        terminal_info=MetaTrader5.terminal_info,
+        account_info=MetaTrader5.account_info,
+        history_orders_get=MetaTrader5.history_orders_get,
+        history_deals_get=MetaTrader5.history_deals_get,
+        history_deals_total=getattr(MetaTrader5, "history_deals_total", None),
+        positions_get=MetaTrader5.positions_get,
     )
     return ReadOnlyTerminals(api, running_terminals)

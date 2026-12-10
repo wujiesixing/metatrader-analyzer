@@ -9,7 +9,7 @@ export type PageId =
   | 'correlation'
   | 'settings'
 export type Direction = 'buy' | 'sell'
-export type CorrelationKey = 'strategy' | 'symbol' | 'strategySymbol'
+export type CorrelationKey = 'strategy' | 'symbol' | 'strategySymbol' | 'account' | 'accountStrategy'
 export type CorrelationMethod = 'spearman' | 'pearson' | 'direction'
 export type CorrelationPeriod = 'day' | 'week' | 'month'
 export type CorrelationView = 'pnl' | 'opening'
@@ -53,6 +53,9 @@ export interface Trade extends TradeOutcome {
   closePrice?: number | null
   marketPrice?: number | null
   durationMinutes?: number
+  /** 仅在账户组汇总视图中填充，标识所属成员账户。 */
+  sourceAccountId?: string
+  sourceAccountName?: string
 }
 /** 成交账本也包含 balance 等非交易方向，不可直接作为已平仓持仓统计。 */
 export interface LedgerRecord extends Omit<Trade, 'direction'> {
@@ -148,6 +151,35 @@ export interface TradeFilters extends InstrumentStrategySelection {
   to: string
   direction: Direction | ''
   weekday: number | ''
+  /** 账户组视图下按成员账户 ID 多选筛选；空数组表示全部成员。 */
+  accounts?: string[]
+}
+export interface LiveAccountWatermark {
+  historyCount?: number
+  openCount?: number
+}
+export interface LiveAccountSnapshot {
+  login: string
+  server: string
+  company: string
+  currency: string
+  balance: number
+  equity: number
+  floating: number
+  credit?: number
+  margin?: number
+  freeMargin?: number
+  captured: number
+  watermark?: LiveAccountWatermark
+}
+export interface AccountGroup {
+  id: string
+  name: string
+  accountIds: string[]
+  bridgeAddress?: string
+  autoSyncMembers?: boolean
+  createdAt: number
+  updatedAt: number
 }
 export type CorrelationFilters = Pick<TradeFilters, 'from' | 'to' | 'symbols' | 'strategies'>
 export interface GroupValue {
@@ -223,6 +255,8 @@ export interface WorkspaceState {
   drawdown: Ref<boolean>
   /** 绩效图把当前策略各自画成一条线，而不是合并成一条。 */
   splitStrategies: Ref<boolean>
+  /** 账户组视图下，绩效图把各成员账户各自画成一条线。 */
+  splitAccounts: Ref<boolean>
   performanceMode: Ref<'growth' | 'balance'>
   corrBy: Ref<CorrelationKey>
   corrView: Ref<CorrelationView>

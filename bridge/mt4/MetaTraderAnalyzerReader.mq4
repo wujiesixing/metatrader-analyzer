@@ -1,13 +1,14 @@
 // Copyright (c) 2026 wujiesixing. Distributed under the MIT License.
 #property strict
-#property version "1.00"
+#property version "1.10"
 #property indicator_chart_window
 #property indicator_buffers 0
 
 const string Exchange = "MetaTraderAnalyzerBridge\\";
-const int TimerIntervalMs = 100;
+const int TimerIntervalMs = 50;
 const uint HeartbeatIntervalMs = 1500;
-const uint HistorySliceMs = 25;
+const uint HistorySliceMs = 40;
+const int HistoryBatchSize = 64;
 const uint ReplyLifetimeMs = 10000;
 const ulong MaxSnapshotBytes = 32 * 1024 * 1024;
 
@@ -25,14 +26,29 @@ bool hasHeartbeat = false;
 bool heartbeatConnected = false;
 string heartbeatLogin = "";
 string heartbeatServer = "";
+int heartbeatHistoryCount = -1;
+int heartbeatOpenCount = -1;
 bool hasReply = false;
 uint heartbeatAt = 0;
 uint replyAt = 0;
 
 string JsonString(const string text)
 {
+   int len = StringLen(text);
+   bool needsEscape = false;
+   for(int i = 0; i < len; ++i)
+   {
+      ushort character = StringGetCharacter(text, i);
+      if(character == 34 || character == 92 || character < 32)
+      {
+         needsEscape = true;
+         break;
+      }
+   }
+   if(!needsEscape)
+      return "\"" + text + "\"";
    string result = "\"";
-   for(int i = 0; i < StringLen(text); ++i)
+   for(int i = 0; i < len; ++i)
    {
       ushort character = StringGetCharacter(text, i);
       if(character == 34 || character == 92)
@@ -64,7 +80,9 @@ string AccountEnvelope(const bool connected, const string login, const string se
           ",\"currency\":" + JsonString(AccountCurrency()) +
           ",\"balance\":" + JsonNumber(AccountBalance()) +
           ",\"equity\":" + JsonNumber(AccountEquity()) +
-          ",\"profit\":" + JsonNumber(AccountProfit()) + "}";
+          ",\"profit\":" + JsonNumber(AccountProfit()) + "}" +
+          ",\"historyCount\":" + IntegerToString(OrdersHistoryTotal()) +
+          ",\"openCount\":" + IntegerToString(OrdersTotal());
 }
 
 string RequestNonce()
@@ -172,10 +190,22 @@ void ContinueHistory()
       return;
    }
    uint started = GetTickCount();
+   string chunk = "";
+   int buffered = 0;
    do
    {
       if(nextOrder == historyCount + openCount)
       {
+         if(buffered > 0)
+         {
+            if(!WriteHistory(chunk))
+            {
+               DiscardHistory();
+               return;
+            }
+            chunk = "";
+            buffered = 0;
+         }
          if(!SameHistory() || RequestNonce() != lastRequest || !WriteHistory("]}"))
          {
             DiscardHistory();
@@ -206,14 +236,23 @@ void ContinueHistory()
       bool cashEntry = historical && (orderType == 6 || orderType == 7);
       if(!marketOrder && !cashEntry)
          continue;
-      if(!WriteHistory((firstOrder ? "" : ",") + SelectedOrderJson(orderType)))
-      {
-         DiscardHistory();
-         return;
-      }
+      chunk += (firstOrder ? "" : ",") + SelectedOrderJson(orderType);
       firstOrder = false;
+      ++buffered;
+      if(buffered >= HistoryBatchSize)
+      {
+         if(!WriteHistory(chunk))
+         {
+            DiscardHistory();
+            return;
+         }
+         chunk = "";
+         buffered = 0;
+      }
    }
    while((uint)(GetTickCount() - started) < HistorySliceMs);
+   if(buffered > 0 && !WriteHistory(chunk))
+      DiscardHistory();
 }
 
 int OnInit()
@@ -263,13 +302,18 @@ void OnTimer()
       hasReply = false;
    }
 
+   int curHistoryCount = canRead ? OrdersHistoryTotal() : -1;
+   int curOpenCount = canRead ? OrdersTotal() : -1;
    if(!hasHeartbeat || connected != heartbeatConnected || login != heartbeatLogin || server != heartbeatServer ||
+      curHistoryCount != heartbeatHistoryCount || curOpenCount != heartbeatOpenCount ||
       (uint)(now - heartbeatAt) >= HeartbeatIntervalMs)
    {
       hasHeartbeat = PublishHeartbeat(connected, login, server);
       heartbeatConnected = connected;
       heartbeatLogin = login;
       heartbeatServer = server;
+      heartbeatHistoryCount = curHistoryCount;
+      heartbeatOpenCount = curOpenCount;
       heartbeatAt = now;
    }
    if(!canRead)

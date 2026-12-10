@@ -4,8 +4,17 @@ import { translate } from "../i18n.ts"
 import { Download, Search } from 'lucide-vue-next'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
 import { formatTradeNumber } from '../lib/reports/tradeNumbers.ts'
-const { search, currentPage, money, signed, tableTrades, pageCount, rows, exportTrades } =
-  useTradeWorkspace()
+const {
+  search,
+  currentPage,
+  money,
+  signed,
+  tableTrades,
+  pageCount,
+  rows,
+  exportTrades,
+  isGroupView,
+} = useTradeWorkspace()
 import TradeFilters from '../components/analysis/TradeFilters.vue'
 </script>
 
@@ -30,6 +39,7 @@ import TradeFilters from '../components/analysis/TradeFilters.vue'
       <table>
         <thead>
           <tr>
+            <th v-if="isGroupView">{{ translate('账户') }}</th>
             <th>{{ translate('平仓时间') }}</th>
             <th>{{ translate('持仓 / 订单') }}</th>
             <th>{{ translate('开仓时间') }}</th>
@@ -44,7 +54,8 @@ import TradeFilters from '../components/analysis/TradeFilters.vue'
           </tr>
         </thead>
         <tbody>
-          <tr v-for="t in rows" :key="t.id + t.time">
+          <tr v-for="t in rows" :key="(t.sourceAccountId || '') + ':' + t.id + ':' + t.time">
+            <td v-if="isGroupView" class="subtle">{{ t.sourceAccountName || '—' }}</td>
             <td>{{ t.time.replace('T', ' ') }}</td>
             <td class="subtle">{{ t.id }}</td>
             <td>{{ t.openTime?.replace('T', ' ') || '—' }}</td>
@@ -66,7 +77,7 @@ import TradeFilters from '../components/analysis/TradeFilters.vue'
             </td>
           </tr>
           <tr v-if="!rows.length">
-            <td colspan="11" class="empty">{{ translate('没有匹配的交易。') }}</td>
+            <td :colspan="isGroupView ? 12 : 11" class="empty">{{ translate('没有匹配的交易。') }}</td>
           </tr>
         </tbody>
       </table>

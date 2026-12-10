@@ -25,6 +25,7 @@ export function useChartOptions(
     initial,
     drawdown,
     splitStrategies,
+    splitAccounts,
     performanceMode,
     activeTrades,
     filters,
@@ -97,7 +98,7 @@ export function useChartOptions(
   const displayCurve = computed(() => equityCurve.value)
   const displayedBalance = computed(() => {
     if (page.value === 'dashboard' && report.value?.balance !== undefined) return report.value.balance
-    if (page.value === 'analysis' && splitStrategies.value) return roundLedgerAmount(initial.value + stats.value.net)
+    if (page.value === 'analysis' && (splitStrategies.value || splitAccounts.value)) return roundLedgerAmount(initial.value + stats.value.net)
     return equityCurve.value.at(-1)?.balance ?? initial.value
   })
   const twrGrowthLabel = computed(() =>
@@ -184,17 +185,19 @@ export function useChartOptions(
     '#e879f9',
   ]
 
-  /** 当前筛选结果里的每个策略一条线，数值都从同一起始资金单独累计。 */
-  function strategySplitOption(
+  /** 当前筛选结果里的每个策略或每个账户一条线，数值都从同一起始资金单独累计。 */
+  function splitSeriesOption(
     kind: 'growth' | 'balance' | 'drawdown',
+    by: 'strategy' | 'account',
   ): EChartsOption | null {
     const groups = new Map<string, typeof activeTrades.value>()
     for (const trade of activeTrades.value) {
-      const list = groups.get(trade.strategy)
+      const groupName = by === 'account' ? (trade.sourceAccountName || '未分配') : trade.strategy
+      const list = groups.get(groupName)
       if (list) list.push(trade)
-      else groups.set(trade.strategy, [trade])
+      else groups.set(groupName, [trade])
     }
-    const picked = filters.value.strategies
+    const picked = by === 'strategy' ? filters.value.strategies : []
     const names = (
       picked.length
         ? picked
@@ -317,13 +320,14 @@ export function useChartOptions(
   }
 
   const balanceOption = computed<EChartsOption>(() => {
-    if (page.value === 'analysis' && splitStrategies.value) {
-      const split = strategySplitOption(
+    if (page.value === 'analysis' && (splitStrategies.value || splitAccounts.value)) {
+      const split = splitSeriesOption(
         drawdown.value
           ? 'drawdown'
           : performanceMode.value === 'growth'
             ? 'growth'
             : 'balance',
+        splitAccounts.value ? 'account' : 'strategy',
       )
       if (split) return split
     }
@@ -958,10 +962,14 @@ export function useChartOptions(
   const corrLabels = computed(() => {
     const matrix = corrMatrix.value
     return matrix?.names.map((name) => {
-      if (matrix.grouping === 'strategy' && name === '未分配') return translate(name)
+      if ((matrix.grouping === 'strategy' || matrix.grouping === 'account') && name === '未分配') return translate(name)
       if (matrix.grouping === 'strategySymbol') {
         const [strategy, symbol]: [string, string] = JSON.parse(name)
         return `${strategy === '未分配' ? translate(strategy) : strategy} · ${symbol}`
+      }
+      if (matrix.grouping === 'accountStrategy') {
+        const [accountName, strategy]: [string, string] = JSON.parse(name)
+        return `${accountName === '未分配' ? translate(accountName) : accountName} · ${strategy === '未分配' ? translate(strategy) : strategy}`
       }
       return name
     }) ?? []
@@ -1016,7 +1024,15 @@ export function useChartOptions(
           const item = Array.isArray(params) ? params[0] : params
           if (!item) return ''
           const [x, y, value, samples, available] = heatmapValues(item.value)
-          const label = `${format.encodeHTML(names[x + columnStart])} / ${format.encodeHTML(names[y + rowStart])}`
+          const gx = x + columnStart
+          const gy = y + rowStart
+          if (gx === gy) {
+            return [
+              `${format.encodeHTML(names[gx])} · —`,
+              translate('同一分组，不参与相关性计算'),
+            ].join('<br/>')
+          }
+          const label = `${format.encodeHTML(names[gx])} / ${format.encodeHTML(names[gy])}`
           const lines = [`${label} · ${available ? display(value, cellDigits + 1) : '—'}`]
           if (c.view === 'opening') {
             const cell = c.data[cellIndex(x, y)]

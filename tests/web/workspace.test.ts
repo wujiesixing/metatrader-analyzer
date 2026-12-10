@@ -154,6 +154,12 @@ test('相关性窗口偏移后，数值和详情仍对应原矩阵的同一行�
       assert.match(tooltip, /Beta \/ Gamma/)
       assert.ok(tooltip.includes(view === 'pnl' ? translate('共同交易日 {count} 天', { count: 3 }) :
         translate('匹配窗口 {matching} / 活跃并集 {active}', { matching: 1, active: 5 })))
+      // 对角线（Gamma / Gamma，即 series.data[1]）自身不计入相关性。
+      const diagonal = series.data[1] as { value: number[] }
+      assert.equal(diagonal.value[4], 0)
+      assert.equal((cellFormatter as (params: unknown) => string)(diagonal), '—')
+      const diagTooltip = (formatter as (params: unknown) => string)(diagonal)
+      assert.match(diagTooltip, /同一分组，不参与相关性计算/)
     }
   } finally {
     scope.stop()
@@ -359,25 +365,44 @@ test('切换页面共享策略规则与筛选，交易数据变化仍可保存�
     scope.stop()
   }
 })
-test('自动刷新读取并保存当前账户连接类型的设置', async () => {
-  const values = new Map([
-    ['metatrader-analyzer-auto-refresh', 'true'],
-    ['metatrader-analyzer-remote-auto-refresh', 'false'],
-  ])
-  const storage: StorageAdapter = {
-    getItem: (key) => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, value),
-  }
-  const scope = effectScope()
+test('连接账户在切换列表与已保存数据中始终排在导入报告上方', async () => {
+  const { workspace: w, scope } = setup()
   try {
-    const w = scope.run(() => createTradeWorkspace({ storage }))!
-    assert.equal(w.autoRefreshTerminal.value, true)
-    w.autoRefreshTerminal.value = false
-    await nextTick()
-    assert.equal(values.get('metatrader-analyzer-auto-refresh'), 'false')
-    assert.equal(values.get('metatrader-analyzer-remote-auto-refresh'), 'false')
-    const reopened = scope.run(() => createTradeWorkspace({ storage }))!
-    assert.equal(reopened.autoRefreshTerminal.value, false)
+    const html = `<html><body><table>
+      <tr><td>Trade History Report</td></tr>
+      <tr><td>Account:</td><td>999 (USD, Broker-Report)</td></tr>
+      <tr><th>Open Time</th><th>Close Time</th><th>Order</th><th>Symbol</th><th>Type</th><th>Volume</th><th>Profit</th></tr>
+      <tr><td>2026.01.01 09:00:00</td><td>2026.01.02 09:00:00</td><td>1</td><td>EURUSD</td><td>buy</td><td>0.1</td><td>15</td></tr>
+    </table></body></html>`
+    await w.loadFile(new File([html], 'report.html', { type: 'text/html' }))
+    const reportId = w.activeAccountId.value
+    const fetchBefore = globalThis.fetch
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/v1/sources') {
+        return Response.json({
+          bridgeId: '03fd3881-7622-4f84-878c-6a5ebfad3510',
+          protocol: 'metatrader-analyzer-bridge',
+          version: 1,
+          sources: [{ id: 'a', label: 'MT5-1', platform: 'mt5', login: '123', server: 'Broker-Live', status: 'ready', checkedAt: 10 }],
+        })
+      }
+      return Response.json({
+        bridgeId: '03fd3881-7622-4f84-878c-6a5ebfad3510',
+        sourceId: 'a',
+        platform: 'mt5',
+        captured: 200,
+        account: { login: '123', server: 'Broker-Live', company: 'Broker', currency: 'USD', balance: 500, equity: 500, profit: 0 },
+      })
+    }
+    try {
+      await w.loadBridgeAccounts({ host: '127.0.0.1', port: '8765', pairingCode: 'a'.repeat(43), remember: true })
+    } finally {
+      globalThis.fetch = fetchBefore
+    }
+    const linkedId = w.activeAccountId.value
+    assert.deepEqual(w.accountOptions.value.map((item) => item.id), [linkedId, reportId])
+    assert.deepEqual(w.savedAccounts.value.map((item) => item.id), [linkedId, reportId])
   } finally {
     scope.stop()
   }

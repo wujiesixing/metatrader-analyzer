@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { effectScope, nextTick } from 'vue'
 import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts'
 import { useBridgeConnections } from '../../src/composables/useBridgeConnections.ts'
-import { reportAccountId, terminalAccountId } from '../../src/lib/metatrader/localAccounts.ts'
+import { isGroupId, reportAccountId, terminalAccountId } from '../../src/lib/metatrader/localAccounts.ts'
 import { bridgeAddress, bridgeEndpoint } from '../../src/lib/metatrader/bridgeClient.ts'
 
 const address = 'https://vps.example:8443'
@@ -19,6 +19,18 @@ function browserStorage(items = new Map<string, string>()) {
   return { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => { items.set(key, value) } }
 }
 
+function liveAccount(terminal: typeof a, balance: number) {
+  return {
+    login: terminal.login,
+    server: terminal.server,
+    company: 'Broker',
+    currency: 'USD',
+    balance,
+    equity: balance,
+    profit: 0,
+  }
+}
+
 function snapshot(terminal: typeof a, balance: number) {
   const table = (columns: string) => ({ columns: columns.split('|'), rows: [] })
   return {
@@ -26,7 +38,7 @@ function snapshot(terminal: typeof a, balance: number) {
     version: 1,
     platform: terminal.platform,
     capturedAt: '2026.12.04 09:00:00',
-    account: { login: terminal.login, server: terminal.server, company: 'Broker', currency: 'USD', balance, equity: balance, profit: 0 },
+    account: liveAccount(terminal, balance),
     tables: {
       orders: table('Ticket|Position ID|Time|Time MSC|Symbol|Type|Volume|Price|State|Magic|Comment'),
       deals: table('Ticket|Order|Position ID|Time|Time MSC|Symbol|Type|Entry|Volume|Price|Profit|Commission|Swap|Fee|Magic|Comment'),
@@ -166,7 +178,7 @@ test('过期的配对码会清除，输错新配对码不会覆盖已验证的�
   }
 })
 
-test('远程同号异服独立读取，账号不符和较旧的快照都不覆盖已保存的数据', async () => {
+test('远程同号异服独立读取，连接时只拉取实时账号，历史仅手动刷新且拒绝不符与过期快照', async () => {
   const storage = new Map<string, string>()
   const secret = 'a'.repeat(43)
   let accountA = { bridgeId, sourceId: a.id, captured: 200, platform: a.platform, snapshot: snapshot(a, 100) }
@@ -184,36 +196,65 @@ test('远程同号异服独立读取，账号不符和较旧的快照都不覆�
     if (url.pathname === '/v1/sources') {
       return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [a, b] })
     }
+    if (url.pathname === '/v1/accounts') {
+      return Response.json({
+        bridgeId,
+        protocol: 'metatrader-analyzer-bridge',
+        version: 1,
+        accounts: [
+          { id: a.id, platform: a.platform, status: 'ready', captured: 200, account: liveAccount(a, 100) },
+          { id: b.id, platform: b.platform, status: 'ready', captured: 200, account: liveAccount(b, 200) },
+        ],
+      })
+    }
+    if (url.pathname.endsWith('/account')) {
+      const target = url.pathname.includes('/a/') ? a : b
+      return Response.json({
+        bridgeId, sourceId: target.id, platform: target.platform, captured: 200,
+        account: liveAccount(target, target.id === a.id ? 100 : 200),
+      })
+    }
     return Response.json(url.pathname.endsWith('/a/snapshot') ? accountA : accountB)
   }
   try {
     const workspace = scope.run(() => createTradeWorkspace({ storage: browserStorage(storage) }))!
     assert.equal(await workspace.loadBridgeAccounts({ ...remoteConnection, pairingCode: secret }), true)
     assert.deepEqual([...storage.keys()].filter((key) => storage.get(key)?.includes(secret)), [connectionsKey])
-    assert.deepEqual(workspace.accountOptions.value.map((item) => item.id), [terminalAccountId(a), terminalAccountId(b)])
+    // 2 个终端自动创建默认分组并选中该组，同时只走分类 2 批量拉取实时结余（不自动拉历史）。
+    assert.ok(isGroupId(workspace.activeAccountId.value))
+    assert.equal(workspace.report.value?.balance, 300)
+    assert.deepEqual(paths, ['/v1/sources', '/v1/accounts'])
+    assert.deepEqual(
+      workspace.accountOptions.value.filter((item) => !item.isGroup).map((item) => item.id),
+      [terminalAccountId(a), terminalAccountId(b)],
+    )
+
+    const currentBalance = () => workspace.report.value?.balance
+    await workspace.switchAccount(terminalAccountId(a))
     assert.equal(workspace.activeIdentity.value?.server, a.server)
-    assert.equal(workspace.report.value?.balance, 100)
-    assert.deepEqual(paths, ['/v1/sources', '/v1/sources/a/snapshot'])
+    assert.equal(workspace.report.value, null)
+    assert.equal(workspace.activeLiveAccount.value?.balance, 100)
+    await workspace.refreshTerminal()
+    assert.equal(currentBalance(), 100)
+
     await workspace.switchAccount(terminalAccountId(b))
     assert.equal(workspace.activeIdentity.value?.server, b.server)
-    assert.equal(workspace.report.value?.balance, 200)
-    assert.deepEqual(paths.slice(2), ['/v1/sources/b/snapshot'])
-    const reads = paths.length
+    await workspace.refreshTerminal()
+    assert.equal(currentBalance(), 200)
+
     await workspace.switchAccount(terminalAccountId(a))
-    assert.equal(paths.length, reads)
-    assert.equal(workspace.report.value?.balance, 100)
     accountA = { ...accountA, captured: 210, snapshot: snapshot(b, 500) }
     await workspace.refreshTerminal()
     assert.match(workspace.activeRefreshError.value, /登记账户不同/)
-    assert.equal(workspace.report.value?.balance, 100)
+    assert.equal(currentBalance(), 100)
     accountA = { ...accountA, captured: 190, snapshot: snapshot(a, 800) }
     await workspace.refreshTerminal()
     assert.match(workspace.activeRefreshError.value, /更早/)
-    assert.equal(workspace.report.value?.balance, 100)
+    assert.equal(currentBalance(), 100)
     accountA = { ...accountA, captured: 220, snapshot: snapshot(a, 120) }
     await workspace.refreshTerminal()
     assert.equal(workspace.activeRefreshError.value, '')
-    assert.equal(workspace.report.value?.balance, 120)
+    assert.equal(currentBalance(), 120)
     assert.equal(workspace.activeBridgeSource.value?.sourceId, a.id)
 
     const reopened = scope.run(() => createTradeWorkspace({ storage: browserStorage(storage) }))!
@@ -249,12 +290,23 @@ test('首账户暂不可读时保留全部可识别账户，重开后仍按终�
     if (path === '/v1/sources') return Response.json({
       bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [last, duplicate, first, blank],
     })
-    if (path === '/v1/sources/a/snapshot') {
+    if (path === '/v1/accounts') {
       const registered = JSON.parse(items.get(key)!)
       assert.deepEqual(registered.accounts.filter((item: { id: string }) => item.id !== 'local')
         .map((item: { id: string }) => item.id), [terminalAccountId(first), terminalAccountId(last)])
-      return Response.json({ code: 'offline' }, { status: 409 })
+      return Response.json({
+        bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
+        accounts: [
+          { id: first.id, platform: first.platform, status: 'offline', captured: 0, account: null },
+          { id: last.id, platform: last.platform, status: 'ready', captured: 240, account: liveAccount(last, 200) },
+        ],
+      })
     }
+    if (path === '/v1/sources/a/account') return Response.json({ code: 'offline' }, { status: 409 })
+    if (path === '/v1/sources/b/account') {
+      return Response.json({ bridgeId, sourceId: last.id, platform: last.platform, captured: 240, account: liveAccount(last, 200) })
+    }
+    if (path === '/v1/sources/a/snapshot') return Response.json({ code: 'offline' }, { status: 409 })
     assert.equal(path, '/v1/sources/b/snapshot')
     return Response.json({ bridgeId, sourceId: last.id, captured: 240, platform: last.platform, snapshot: snapshot(last, 200) })
   })
@@ -262,25 +314,27 @@ test('首账户暂不可读时保留全部可识别账户，重开后仍按终�
   workspace.terminalOpen.value = true
   assert.equal(await workspace.loadBridgeAccounts({ ...localConnection, pairingCode: 'a'.repeat(43), remember: false }), true)
   assert.equal(workspace.terminalOpen.value, false)
-  assert.equal(workspace.activeAccountId.value, terminalAccountId(first))
-  assert.match(workspace.activeRefreshError.value, /终端未运行/)
-  assert.deepEqual(paths, ['/v1/sources', '/v1/sources/a/snapshot'])
+  assert.ok(isGroupId(workspace.activeAccountId.value))
+  assert.deepEqual(paths, ['/v1/sources', '/v1/accounts'])
   const expectedIds = [terminalAccountId(first), terminalAccountId(last)]
-  assert.deepEqual(workspace.accountOptions.value.map(({ id }) => id), expectedIds)
+  assert.deepEqual(workspace.accountOptions.value.filter((item) => !item.isGroup).map(({ id }) => id), expectedIds)
 
   // 保存顺序与 IndexedDB 键顺序可能不同，账户排序不能依赖载入顺序。
   const saved = JSON.parse(items.get(key)!)
   items.set(key, JSON.stringify({ ...saved, accounts: saved.accounts.toReversed() }))
   const reopened = scope.run(() => createTradeWorkspace({ storage }))!
-  assert.deepEqual(reopened.accountOptions.value.map(({ id }) => id), expectedIds)
+  assert.deepEqual(reopened.accountOptions.value.filter((item) => !item.isGroup).map(({ id }) => id), expectedIds)
   await reopened.switchAccount(terminalAccountId(last))
   assert.equal(reopened.activeAccountId.value, terminalAccountId(last))
   assert.equal(reopened.report.value, null)
-  assert.deepEqual(paths, ['/v1/sources', '/v1/sources/a/snapshot'])
+
+  await workspace.switchAccount(terminalAccountId(first))
+  await workspace.refreshTerminal()
+  assert.match(workspace.activeRefreshError.value, /终端未运行/)
 
   await workspace.switchAccount(terminalAccountId(last))
+  await workspace.refreshTerminal()
   assert.equal(workspace.report.value?.balance, 200)
-  assert.equal(paths[2], '/v1/sources/b/snapshot')
 })
 
 test('本机多终端只读，手动切换后旧账户刷新不覆盖历史', async () => {
@@ -297,6 +351,22 @@ test('本机多终端只读，手动切换后旧账户刷新不覆盖历史', as
     assert.equal(options?.method, undefined)
     if (url.pathname === '/v1/sources')
       return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [current, b] })
+    if (url.pathname === '/v1/accounts') {
+      return Response.json({
+        bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
+        accounts: [
+          { id: current.id, platform: current.platform, status: 'ready', captured: 230, account: liveAccount(current, 100) },
+          { id: b.id, platform: b.platform, status: 'ready', captured: 230, account: liveAccount(b, 200) },
+        ],
+      })
+    }
+    if (url.pathname.endsWith('/account')) {
+      const terminal = url.pathname.includes('/a/') ? current : b
+      return Response.json({
+        bridgeId, sourceId: terminal.id, platform: terminal.platform, captured: 230,
+        account: liveAccount(terminal, terminal.id === a.id ? 100 : 200),
+      })
+    }
     const terminal = url.pathname.endsWith('/a/snapshot') ? current : b
     return Response.json({ bridgeId, sourceId: terminal.id, captured: 230, platform: terminal.platform,
       snapshot: snapshot(terminal, terminal.id === a.id ? 100 : 200) })
@@ -304,11 +374,14 @@ test('本机多终端只读，手动切换后旧账户刷新不覆盖历史', as
   try {
     const workspace = scope.run(() => createTradeWorkspace({ storage }))!
     await workspace.loadBridgeAccounts({ ...localConnection, pairingCode: code })
-    assert.equal(workspace.accountOptions.value.length, 2)
+    assert.equal(workspace.accountOptions.value.filter((item) => !item.isGroup).length, 2)
     await workspace.switchAccount(terminalAccountId(b))
+    await workspace.refreshTerminal()
     assert.equal(workspace.report.value?.balance, 200)
     assert.equal(workspace.activeBridgeSource.value?.sourceId, b.id)
     await workspace.switchAccount(terminalAccountId(a))
+    await workspace.refreshTerminal()
+    assert.equal(workspace.report.value?.balance, 100)
     current = changed
     await workspace.refreshTerminal()
     assert.match(workspace.activeRefreshError.value, /账户已变化/)
@@ -316,6 +389,7 @@ test('本机多终端只读，手动切换后旧账户刷新不覆盖历史', as
     assert.equal(workspace.report.value?.balance, 100)
 
     await workspace.loadBridgeAccounts({ ...localConnection, pairingCode: '' })
+    await workspace.switchAccount(terminalAccountId(changed))
     assert.equal(workspace.activeIdentity.value?.login, changed.login)
     assert.equal(workspace.activeRefreshError.value, '')
     assert.ok(workspace.accountOptions.value.some((account) => account.id === terminalAccountId(a)))
@@ -342,6 +416,15 @@ test('轮询区分当前桥接账户异常，取消共享或恢复后清除提�
     if (!bridgeReachable) throw new TypeError('Failed to fetch')
     if (url.pathname === '/v1/sources')
       return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources })
+    if (url.pathname === '/v1/accounts') {
+      return Response.json({
+        bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
+        accounts: [{ id: a.id, platform: a.platform, status: 'ready', captured: 240, account: liveAccount(a, 100) }],
+      })
+    }
+    if (url.pathname === '/v1/sources/a/account') {
+      return Response.json({ bridgeId, sourceId: a.id, platform: a.platform, captured: 240, account: liveAccount(a, 100) })
+    }
     assert.equal(url.pathname, '/v1/sources/a/snapshot')
     if (snapshotFailure) return Response.json({ code: snapshotFailure }, { status: 409 })
     return Response.json({ bridgeId, sourceId: a.id, platform: a.platform, captured: 240, snapshot: snapshot(a, 100) })
@@ -349,6 +432,8 @@ test('轮询区分当前桥接账户异常，取消共享或恢复后清除提�
 
   const workspace = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
   await workspace.loadBridgeAccounts({ ...localConnection, pairingCode: code })
+  await workspace.switchAccount(terminalAccountId(a))
+  await workspace.refreshTerminal()
   const before = paths.length
   for (const [status, warning] of [
     ['offline', /终端未运行/],
@@ -389,18 +474,16 @@ test('轮询区分当前桥接账户异常，取消共享或恢复后清除提�
   await workspace.refreshTerminal()
   await workspace.checkTerminalStatus()
   assert.match(workspace.activeRefreshError.value, /终端已从.*移除/)
-  await workspace.refreshTerminal(true)
-  assert.equal(workspace.activeRefreshError.value, '')
   sources = [a, b]
 
   snapshotFailure = 'disconnected'
-  await workspace.refreshTerminal(true)
+  await workspace.refreshTerminal()
   assert.match(workspace.activeRefreshError.value, /交易服务器断开/)
   await workspace.checkTerminalStatus()
   assert.equal(workspace.activeRefreshError.value, '')
 
   snapshotFailure = 'history_unavailable'
-  await workspace.refreshTerminal(true)
+  await workspace.refreshTerminal()
   await workspace.checkTerminalStatus()
   assert.match(workspace.activeRefreshError.value, /未能完整返回历史/)
   assert.equal(workspace.activeBridgeSource.value?.captured, 240)
@@ -419,6 +502,15 @@ test('远程未绑定终端和已绑定账户的异常同时保留，状态检�
     paths.push(path)
     if (path === '/v1/sources') {
       return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources, pending })
+    }
+    if (path === '/v1/accounts') {
+      return Response.json({
+        bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
+        accounts: [{ id: a.id, platform: a.platform, status: 'ready', captured: 240, account: liveAccount(a, 100) }],
+      })
+    }
+    if (path === '/v1/sources/a/account') {
+      return Response.json({ bridgeId, sourceId: a.id, platform: a.platform, captured: 240, account: liveAccount(a, 100) })
     }
     assert.equal(path, '/v1/sources/a/snapshot')
     return Response.json({ bridgeId, sourceId: a.id, platform: a.platform, captured: 240, snapshot: snapshot(a, 100) })
@@ -443,6 +535,8 @@ test('远程未绑定终端和已绑定账户的异常同时保留，状态检�
   pending = [blocked]
   assert.equal(await workspace.loadBridgeAccounts(connection), true)
   assert.equal(workspace.terminalOpen.value, false)
+  await workspace.switchAccount(terminalAccountId(a))
+  await workspace.refreshTerminal()
   const checkFrom = paths.length
   sources = [{ ...a, status: 'account_mismatch' }, { ...b, status: 'disconnected' }]
   await workspace.checkTerminalStatus()
@@ -480,6 +574,22 @@ test('合并并发终端状态请求，忽略已切走账户的迟到响应', as
       await new Promise<void>((resolve) => { resume = resolve })
       return roster([{ ...a, status: 'disconnected' }, b])
     }
+    if (path === '/v1/accounts') {
+      return Response.json({
+        bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
+        accounts: [
+          { id: a.id, platform: a.platform, status: 'ready', captured: 240, account: liveAccount(a, 100) },
+          { id: b.id, platform: b.platform, status: 'ready', captured: 240, account: liveAccount(b, 200) },
+        ],
+      })
+    }
+    if (path.endsWith('/account')) {
+      const terminal = path.includes('/a/') ? a : b
+      return Response.json({
+        bridgeId, sourceId: terminal.id, platform: terminal.platform, captured: 240,
+        account: liveAccount(terminal, terminal.id === a.id ? 100 : 200),
+      })
+    }
     const terminal = path === '/v1/sources/a/snapshot' ? a : b
     if (failSnapshot) return Response.json({ code: 'disconnected' }, { status: 409 })
     return Response.json({ bridgeId, sourceId: terminal.id, platform: terminal.platform, captured: 240,
@@ -488,6 +598,7 @@ test('合并并发终端状态请求，忽略已切走账户的迟到响应', as
   const workspace = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
   await workspace.loadBridgeAccounts({ ...remoteConnection, pairingCode: 'f'.repeat(43) })
   await workspace.switchAccount(terminalAccountId(b))
+  await workspace.refreshTerminal()
   await workspace.switchAccount(terminalAccountId(a))
   deferRoster = true
   const checkA = workspace.checkTerminalStatus()
@@ -502,7 +613,7 @@ test('合并并发终端状态请求，忽略已切走账户的迟到响应', as
 
   const earlierCheck = workspace.checkTerminalStatus()
   failSnapshot = true
-  await workspace.refreshTerminal(true)
+  await workspace.refreshTerminal()
   const repeatedCheck = workspace.checkTerminalStatus()
   resume()
   await Promise.all([earlierCheck, repeatedCheck])
@@ -516,9 +627,12 @@ test('同一个账户的报告与桥接历史独立保存，只有桥接历史�
   const scope = effectScope()
   const items = new Map<string, string>()
   const fetchBefore = globalThis.fetch
-  globalThis.fetch = async (input) => String(input).endsWith('/v1/sources')
-    ? Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [a] })
-    : Response.json({ bridgeId, sourceId: a.id, captured: 200, platform: a.platform, snapshot: snapshot(a, 100) })
+  globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path === '/v1/sources') return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [a] })
+    if (path === '/v1/sources/a/account') return Response.json({ bridgeId, sourceId: a.id, captured: 200, platform: a.platform, account: liveAccount(a, 100) })
+    return Response.json({ bridgeId, sourceId: a.id, captured: 200, platform: a.platform, snapshot: snapshot(a, 100) })
+  }
   const reportRows = [
     ['Trade History Report'],
     ['Account:', `${a.login} (USD, ${a.server}, real, Hedge)`],
@@ -600,6 +714,15 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
     if (url.pathname === '/v1/sources') {
       return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [a, b] })
     }
+    if (url.pathname === '/v1/accounts') {
+      return Response.json({
+        bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
+        accounts: [{ id: a.id, platform: a.platform, status: 'ready', captured, account: liveAccount(a, 100 + profit) }],
+      })
+    }
+    if (url.pathname === '/v1/sources/a/account') {
+      return Response.json({ bridgeId, sourceId: a.id, platform: a.platform, captured, account: liveAccount(a, 100 + profit) })
+    }
     assert.equal(url.pathname, '/v1/sources/a/snapshot')
     const value = snapshot(a, 100 + profit)
     return Response.json({
@@ -622,12 +745,13 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
   const workspace = openWorkspace()
   await workspace.loadBridgeAccounts({ ...remoteConnection, pairingCode: token })
   const linkedId = terminalAccountId(a)
+  await workspace.switchAccount(linkedId)
+  await workspace.refreshTerminal()
   assert.equal(workspace.activeAccountId.value, linkedId, workspace.terminalError.value)
   assert.equal(workspace.trades.value[0]?.net, 10)
   workspace.account.value = 'My connected account'
   workspace.currency.value = 'EUR'
   workspace.initial.value = 2000
-  workspace.autoRefreshTerminal.value = true
   workspace.ruleName.value = 'Example rule'
   workspace.rulePrefixes.value = ['EA_']
   workspace.addRule()
@@ -647,6 +771,9 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
   assert.equal(activeBinding(), undefined)
   assert.equal(workspace.canRefreshTerminal.value, false)
   assert.match(workspace.accountOptions.value.find((item) => item.id === fileId)?.detail ?? '', /导入的报告/)
+  // 导入的报告永远排在已连接账户下面。
+  const nonGroups = workspace.accountOptions.value.filter((item) => !item.isGroup).map((item) => item.id)
+  assert.equal(nonGroups.at(-1), fileId)
 
   await workspace.switchAccount(linkedId)
   const binding = { ...activeBinding() }
@@ -655,7 +782,6 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
     assert.deepEqual(w.activeBridgeSource.value, binding)
     assert.equal(w.connectedInTab.value, true)
     assert.equal(w.canRefreshTerminal.value, true)
-    assert.equal(w.autoRefreshTerminal.value, true)
     assert.equal(w.report.value, null)
     assert.deepEqual(w.trades.value, [])
     assert.equal(w.account.value, 'My connected account')
@@ -692,7 +818,7 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
   assert.deepEqual(reopened.savedAccounts.value.map((item) => item.id), [linkedId, terminalAccountId(b)])
   const restored = openWorkspace()
   assertClearedLinked(restored)
-  assert.deepEqual(restored.accountOptions.value.map((item) => item.id), [linkedId, terminalAccountId(b)])
+  assert.deepEqual(restored.accountOptions.value.filter((item) => !item.isGroup).map((item) => item.id), [linkedId, terminalAccountId(b)])
 })
 
 test('同交易账号和券商的 MT4 与 MT5 独立保存，并按 MT4 订单读取净额和现金流', async () => {
@@ -720,6 +846,22 @@ test('同交易账号和券商的 MT4 与 MT5 独立保存，并按 MT4 订单�
     if (path === '/v1/sources') {
       return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [a, mt4] })
     }
+    if (path === '/v1/accounts') {
+      return Response.json({
+        bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
+        accounts: [
+          { id: mt4.id, platform: 'mt4', status: 'ready', captured: 240, account: mt4Snapshot.account },
+          { id: a.id, platform: 'mt5', status: 'ready', captured: 240, account: liveAccount(a, 200) },
+        ],
+      })
+    }
+    if (path.endsWith('/account')) {
+      const source = path.includes('/mt4/') ? mt4 : a
+      return Response.json({
+        bridgeId, sourceId: source.id, platform: source.platform, captured: 240,
+        account: source.platform === 'mt4' ? mt4Snapshot.account : liveAccount(a, 200),
+      })
+    }
     const source = path === '/v1/sources/mt4/snapshot' ? mt4 : a
     return Response.json({ bridgeId, sourceId: source.id, platform: source.platform, captured: 240,
       snapshot: source.platform === 'mt4' ? mt4Snapshot : snapshot(a, 200) })
@@ -727,8 +869,13 @@ test('同交易账号和券商的 MT4 与 MT5 独立保存，并按 MT4 订单�
   try {
     const workspace = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
     await workspace.loadBridgeAccounts({ ...remoteConnection, pairingCode: code })
-    assert.deepEqual(workspace.accountOptions.value.map(({ id }) => id), [terminalAccountId(mt4), terminalAccountId(a)])
+    assert.deepEqual(
+      workspace.accountOptions.value.filter((item) => !item.isGroup).map(({ id }) => id),
+      [terminalAccountId(mt4), terminalAccountId(a)],
+    )
     assert.equal(workspace.terminalError.value, '')
+    await workspace.switchAccount(terminalAccountId(mt4))
+    await workspace.refreshTerminal()
     assert.equal(workspace.activeIdentity.value?.platform, 'mt4')
     assert.equal(workspace.report.value?.balance, 108)
     assert.equal(workspace.report.value?.cashflowNet, 100)
@@ -737,6 +884,7 @@ test('同交易账号和券商的 MT4 与 MT5 独立保存，并按 MT4 订单�
     assert.equal(workspace.trades.value[0]?.comment, 'Strategy 101')
     assert.equal(workspace.trades.value[0]?.magic, '101')
     await workspace.switchAccount(terminalAccountId(a))
+    await workspace.refreshTerminal()
     assert.equal(workspace.activeIdentity.value?.platform, 'mt5')
     assert.equal(workspace.report.value?.balance, 200)
   } finally {

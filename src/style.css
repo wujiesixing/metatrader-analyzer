@@ -2302,3 +2302,158 @@ tr:hover td {
     flex: 0 0 auto;
   }
 }
+
+/* 账户切换分组标题与状态点 */
+.app-select-section {
+  padding: 7px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.2px;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+}
+.app-select-section:first-child {
+  border-top: 0;
+  margin-top: 0;
+}
+.select-option-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.picker-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+.picker-status-dot.ok {
+  background: var(--green);
+}
+.picker-status-dot.warn {
+  background: #f0b429;
+}
+.picker-status-dot.offline {
+  background: var(--red);
+}
+
+/* 刷新交易历史角标与加载动效 */
+.refresh-history-button {
+  position: relative;
+}
+.activity-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f0b429;
+  box-shadow: 0 0 0 2px rgba(240, 180, 41, 0.24);
+  flex: 0 0 auto;
+}
+.inline-dot {
+  margin-left: 4px;
+}
+.spin {
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.compact-button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+/* 平铺连接异常列表与快捷重连 */
+.flat-bridge-alerts li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.alert-action-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--accent);
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* 账户组汇总、多币种提醒与成员明细表 */
+.warn-tag {
+  background: rgba(240, 180, 41, 0.16);
+  color: #f6ca5c;
+  border-color: rgba(240, 180, 41, 0.35);
+}
+.mixed-currency-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 21px 14px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(240, 180, 41, 0.12);
+  border: 1px solid rgba(240, 180, 41, 0.32);
+  color: #f6ca5c;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.group-members-block {
+  border-top: 1px solid var(--border);
+  padding: 12px 21px 18px;
+}
+.group-members-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.group-members-toggle:hover {
+  color: #e5eef4;
+}
+.group-members-table-wrap {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.group-members-table th,
+.group-members-table td {
+  padding: 8px 10px;
+}
+.member-link-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+}
+.member-link-button:hover b {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.member-subdetail {
+  margin-top: 2px;
+  font-size: 11px;
+}
+.member-row-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+.group-member-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}

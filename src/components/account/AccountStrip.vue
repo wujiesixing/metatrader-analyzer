@@ -11,6 +11,8 @@ const {
   initial,
   currency,
   account,
+  isGroupView,
+  groupAggregation,
   money,
   compactMoney,
   compactCount,
@@ -42,15 +44,29 @@ const countHint = computed(() => {
     title: translate(' · 已筛选 {shown}/{total}', { shown, total }),
   }
 })
+
+const groupBadge = computed(() => {
+  const agg = groupAggregation.value
+  if (!agg) return ''
+  return translate('{total} 个账户 · {synced} 个已同步历史', {
+    total: agg.members.length,
+    synced: agg.historySyncedCount,
+  })
+})
 </script>
 
 <template>
   <div class="account-strip">
     <div>
-      <span class="status-dot" /><b>{{ account && account !== '本地账户' ? account : translate('未命名数据') }}</b
-      ><span class="tag">{{ currency }}</span
-      ><span :title="money(initial)">{{ translate('起始资金') }} {{ compactMoney(initial) }}</span
-      ><span v-if="countHint" class="strip-filter-hint" :title="countHint.title">{{ countHint.text }}</span>
+      <span class="status-dot" /><b>{{ account && account !== '本地账户' ? account : translate('未命名数据') }}</b>
+      <span v-if="isGroupView" class="tag">{{ translate('账户组') }}</span>
+      <span v-if="groupAggregation?.mixedCurrency" class="tag warn-tag" :title="groupAggregation.currencies.join(' / ')">
+        {{ translate('多币种') }}
+      </span>
+      <span v-else class="tag">{{ currency }}</span>
+      <span v-if="groupBadge" class="subtle">{{ groupBadge }}</span>
+      <span :title="money(initial)">{{ translate('起始资金') }} {{ compactMoney(initial) }}</span>
+      <span v-if="countHint" class="strip-filter-hint" :title="countHint.title">{{ countHint.text }}</span>
     </div>
     <span>{{ rangeText }}</span>
   </div>

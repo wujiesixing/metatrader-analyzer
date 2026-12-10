@@ -12,7 +12,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from bridge.remote.remote_reader import (
-    BRIDGE_ROUTE, LocalReader, RemoteReader, index_sources, normalize_website_origins,
+    ACCOUNTS_ROUTE, BRIDGE_ROUTE, LocalReader, RemoteReader, index_sources, normalize_website_origins,
     token_digest,
 )
 from bridge.remote.terminal_reader import HEALTH_IPC_TIMEOUT, IPC_TIMEOUT, LocalSource, ReadOnlyTerminals, Source
@@ -88,8 +88,8 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         return Source(f"account-{suffix}", f"Account {suffix}", "123", broker,
                       str(self.root / suffix / "terminal64.exe"), str(self.root / f"data-{suffix}"))
 
-    async def request(self, path=BRIDGE_ROUTE, *, method="GET", origin=None, token=True, host="vps.example:8443", scheme="https", query=b""):
-        headers = [(b"host", host.encode())]
+    async def request(self, path=BRIDGE_ROUTE, *, method="GET", origin=None, token=True, host="vps.example:8443", scheme="https", query=b"", extra_headers=()):
+        headers = [(b"host", host.encode()), *extra_headers]
         if origin != "":
             headers.append((b"origin", (origin or self.origin).encode()))
         if token:
@@ -108,7 +108,12 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
             "type": "http", "method": method, "path": path, "scheme": scheme,
             "query_string": query, "headers": headers,
         }, None, send)
-        return sent[0]["status"], dict(sent[0]["headers"]), json.loads(sent[1]["body"] or b"null")
+        response_headers = dict(sent[0]["headers"])
+        raw_body = sent[1]["body"]
+        if response_headers.get(b"content-encoding") == b"gzip":
+            import gzip as _gzip
+            raw_body = _gzip.decompress(raw_body)
+        return sent[0]["status"], response_headers, json.loads(raw_body or b"null")
 
     async def test_preflight_auth_and_methods(self):
         status, headers, _ = await self.request(method="OPTIONS", token=False)
@@ -450,6 +455,76 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.api.connections, [])
         with self.assertRaises(ValueError):
             Source("../account-a", "Invalid", "123", self.a.server, self.a.terminal, self.a.data_path)
+
+    async def test_lightweight_account_and_batch_accounts_skip_history_and_share_cache(self):
+        self.api.history_deals_total = lambda start, end: 42
+        status, _, roster = await self.request(BRIDGE_ROUTE)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(self.api.connections), 2)
+
+        status, _, live = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/account")
+        self.assertEqual(status, 200)
+        self.assertEqual(live["sourceId"], self.a.id)
+        self.assertEqual(live["account"]["balance"], 100)
+        self.assertEqual(live["watermark"], {"historyCount": 42})
+        self.assertEqual(self.api.history_calls, [])
+        # Reused the fresh health sample without reconnecting to MT5.
+        self.assertEqual(len(self.api.connections), 2)
+
+        status, _, batch = await self.request(ACCOUNTS_ROUTE)
+        self.assertEqual(status, 200)
+        self.assertEqual([(item["id"], item["status"], item["account"]["balance"]) for item in batch["accounts"]], [
+            (self.a.id, "ready", 100),
+            (self.b.id, "ready", 101),
+        ])
+        self.assertEqual(self.api.history_calls, [])
+
+        self.terminals.health.clear()
+        self.api.accounts[self.a.terminal].login = 999
+        status, _, error = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/account")
+        self.assertEqual((status, error), (409, {"code": "account_mismatch"}))
+        status, _, batch = await self.request(ACCOUNTS_ROUTE)
+        self.assertEqual(batch["accounts"][0]["status"], "account_mismatch")
+        self.assertIsNone(batch["accounts"][0]["account"])
+        self.assertEqual(batch["accounts"][1]["account"]["balance"], 101)
+
+    async def test_snapshot_supports_etag_304_and_gzip_compression(self):
+        status, headers, data = await self.request(
+            f"{BRIDGE_ROUTE}/{self.a.id}/snapshot",
+            extra_headers=[(b"accept-encoding", b"gzip")],
+        )
+        self.assertEqual(status, 200)
+        etag = headers[b"etag"]
+        self.assertTrue(etag.startswith(b'"') and etag.endswith(b'"'))
+        self.assertIn(b"ETag", headers[b"access-control-expose-headers"])
+        self.assertEqual(data["snapshot"]["account"]["balance"], 100)
+
+        status, not_modified_headers, body = await self.request(
+            f"{BRIDGE_ROUTE}/{self.a.id}/snapshot",
+            extra_headers=[(b"if-none-match", etag)],
+        )
+        self.assertEqual(status, 304)
+        self.assertIsNone(body)
+        self.assertEqual(not_modified_headers[b"etag"], etag)
+
+        self.api.accounts[self.a.terminal].balance = 155
+        status, next_headers, updated = await self.request(
+            f"{BRIDGE_ROUTE}/{self.a.id}/snapshot",
+            extra_headers=[(b"if-none-match", etag)],
+        )
+        self.assertEqual(status, 200)
+        self.assertNotEqual(next_headers[b"etag"], etag)
+        self.assertEqual(updated["snapshot"]["account"]["balance"], 155)
+
+        # Large payloads use gzip when the client advertises gzip.
+        self.api.accounts[self.a.terminal].company = "Broker " * 400
+        status, gz_headers, gz_data = await self.request(
+            f"{BRIDGE_ROUTE}/{self.a.id}/snapshot",
+            extra_headers=[(b"accept-encoding", b"gzip")],
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(gz_headers.get(b"content-encoding"), b"gzip")
+        self.assertEqual(gz_data["snapshot"]["account"]["balance"], 155)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows process restriction")
     async def test_windows_job_blocks_process_creation(self):

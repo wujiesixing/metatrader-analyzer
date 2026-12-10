@@ -1,4 +1,5 @@
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import type { Ref } from 'vue'
 import { language, translate } from '../i18n.ts'
 import type { WorkspaceState, KpiItem, Trade } from '../types/trading.ts'
 import { metrics, monthlyPnlHeatmap } from '../lib/analytics/statistics.ts'
@@ -26,7 +27,10 @@ function compactFormatter(locale: string, options: Intl.NumberFormatOptions = {}
   return (value: number) => (Math.abs(value) < 1e15 ? compact : scientific).format(value)
 }
 
-export function useTradeAnalytics(state: WorkspaceState) {
+export function useTradeAnalytics(
+  state: WorkspaceState,
+  preclassified: Readonly<Ref<boolean>> = ref(false),
+) {
   const {
     trades,
     rules,
@@ -39,12 +43,17 @@ export function useTradeAnalytics(state: WorkspaceState) {
     report,
   } = state
   // 按保存顺序用开仓备注前缀匹配策略（MT5 历史导出无 Magic）。
+  // 账户组模式下每个成员已在聚合前按各自规则归类完成，不再重复覆盖。
   function classify<T extends Trade>(trade: T): T {
+    if (preclassified.value) return trade
     const rule = rules.value.find((rule) => rule.prefixes.some((prefix) => trade.comment.startsWith(prefix)))
     return { ...trade, strategy: rule?.name || trade.strategy }
   }
-  const resolved = computed(() => trades.value.map(classify))
-  const resolvedOpen = computed(() => (report.value?.openPositions ?? []).map(classify))
+  const resolved = computed(() => preclassified.value ? trades.value : trades.value.map(classify))
+  const resolvedOpen = computed(() => {
+    const list = report.value?.openPositions ?? []
+    return preclassified.value ? list : list.map(classify)
+  })
   const strategies = computed(() =>
     [...new Set(resolved.value.map((t) => t.strategy))].sort(),
   )
@@ -60,18 +69,20 @@ export function useTradeAnalytics(state: WorkspaceState) {
     return values
   })
   const filterScope = computed(() => {
-    const { direction, weekday } = filters.value
+    const { direction, weekday, accounts } = filters.value
     const selectedWeekday = weekday === '' ? undefined : Number(weekday)
+    const selectedAccounts = accounts?.length ? new Set(accounts) : null
     return {
       ...instrumentStrategyScope(filters.value),
       direction: (trade: Trade) => direction === '' || trade.direction === direction,
       weekday: (value: number) => selectedWeekday === undefined || value === selectedWeekday,
+      account: (trade: Trade) => !selectedAccounts || selectedAccounts.has(trade.sourceAccountId ?? ''),
     }
   })
 
   function matchesScope(trade: Trade, day: string, scope: typeof filterScope.value) {
     return scope.symbol(trade) && scope.strategy(trade) && scope.direction(trade) &&
-      scope.weekday(weekdaysByDay.value.get(day)!)
+      scope.weekday(weekdaysByDay.value.get(day)!) && scope.account(trade)
   }
 
   const filtered = computed(() => {
@@ -105,6 +116,7 @@ export function useTradeAnalytics(state: WorkspaceState) {
     const instrumentStrategy = collectInstrumentStrategyFacets()
     const directions = new Set<Trade['direction']>()
     const days = new Set<number>()
+    const accountMap = new Map<string, string>()
     for (const trade of resolved.value) {
       const day = trade.time.slice(0, 10)
       if (!isDayInRange(day, from, to)) continue
@@ -113,16 +125,26 @@ export function useTradeAnalytics(state: WorkspaceState) {
       const strategyMatches = scope.strategy(trade)
       const directionMatches = scope.direction(trade)
       const weekdayMatches = scope.weekday(weekday)
-      if (directionMatches && weekdayMatches) instrumentStrategy.add(trade, symbolMatches, strategyMatches)
-      if (symbolMatches && strategyMatches && weekdayMatches) directions.add(trade.direction)
-      if (symbolMatches && strategyMatches && directionMatches) days.add(weekday)
+      const accountMatches = scope.account(trade)
+      if (directionMatches && weekdayMatches && accountMatches) {
+        instrumentStrategy.add(trade, symbolMatches, strategyMatches)
+      }
+      if (symbolMatches && strategyMatches && weekdayMatches && accountMatches) directions.add(trade.direction)
+      if (symbolMatches && strategyMatches && directionMatches && accountMatches) days.add(weekday)
+      if (symbolMatches && strategyMatches && directionMatches && weekdayMatches && trade.sourceAccountId) {
+        accountMap.set(trade.sourceAccountId, trade.sourceAccountName || trade.sourceAccountId)
+      }
     }
     const ordered = <T extends string | number>(values: Set<T>) =>
       [...values].sort((a, b) => String(a).localeCompare(String(b), 'zh'))
+    const accounts = [...accountMap.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh'))
     return {
       ...instrumentStrategy.values(),
       directions: ordered(directions),
       weekdays: ordered(days),
+      accounts,
     }
   })
 
@@ -134,8 +156,17 @@ export function useTradeAnalytics(state: WorkspaceState) {
       const next = pruneInstrumentStrategyFilters(f, facets)
       const direction = f.direction && !facets.directions.includes(f.direction) ? '' : f.direction
       const weekday = f.weekday !== '' && !facets.weekdays.includes(Number(f.weekday)) ? '' : f.weekday
-      if (next !== f || direction !== f.direction || weekday !== f.weekday) {
-        filters.value = { ...next, direction, weekday }
+      const reachableAccounts = new Set(facets.accounts.map((item) => item.id))
+      const currentAccounts = f.accounts ?? []
+      const prunedAccounts = currentAccounts.filter((id) => reachableAccounts.has(id))
+      const accountsChanged = prunedAccounts.length !== currentAccounts.length
+      if (next !== f || direction !== f.direction || weekday !== f.weekday || accountsChanged) {
+        filters.value = {
+          ...next,
+          direction,
+          weekday,
+          ...(f.accounts !== undefined || accountsChanged ? { accounts: prunedAccounts } : {}),
+        }
       }
     },
     { flush: 'post' },
@@ -143,14 +174,15 @@ export function useTradeAnalytics(state: WorkspaceState) {
   const usesFilters = computed(() => page.value === 'analysis' || page.value === 'trades')
   const activeTrades = computed(() => usesFilters.value ? filtered.value : resolved.value)
 
-  /** 品种/策略/方向/星期任一生效时，不能再走全账户账本曲线。 */
+  /** 品种/策略/方向/星期/账户任一生效时，不能再走全账户账本曲线。 */
   const hasTradeScopeFilters = computed(() => {
     const f = filters.value
     return (
       f.symbols.length > 0 ||
       f.strategies.length > 0 ||
       Boolean(f.direction) ||
-      f.weekday !== ''
+      f.weekday !== '' ||
+      Boolean(f.accounts?.length)
     )
   })
 
@@ -305,7 +337,7 @@ export function useTradeAnalytics(state: WorkspaceState) {
   const tableTrades = computed(() => {
     const keyword = search.value.toLowerCase()
     return keyword ? orderedTrades.value.filter((t) =>
-      `${t.id} ${t.symbol} ${t.strategy} ${t.comment}`.toLowerCase().includes(keyword),
+      `${t.id} ${t.symbol} ${t.strategy} ${t.comment} ${t.sourceAccountName ?? ''}`.toLowerCase().includes(keyword),
     ) : orderedTrades.value
   })
   const pageCount = computed(() =>

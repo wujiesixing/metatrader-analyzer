@@ -1,7 +1,12 @@
 import type { AccountIdentity } from './localAccounts.ts'
 import { isRecord } from '../workspaceValidation.ts'
 import { translate } from '../../i18n.ts'
-import { isMetaTraderPlatform, type MetaTraderPlatform } from '../../types/trading.ts'
+import {
+  isMetaTraderPlatform,
+  type LiveAccountSnapshot,
+  type LiveAccountWatermark,
+  type MetaTraderPlatform,
+} from '../../types/trading.ts'
 
 export interface BridgeProfile {
   address: string
@@ -27,12 +32,21 @@ export interface BridgeTerminalHealth {
 
 export type BridgeTerminal = BridgeTerminalHealth & AccountIdentity
 
+export interface BridgeAccountEntry {
+  id: string
+  platform: MetaTraderPlatform
+  status: BridgeTerminalStatus
+  captured: number
+  account?: LiveAccountSnapshot
+}
+
 export const defaultBridgeHost = '127.0.0.1'
 export const defaultBridgePort = '8765'
 const sourceId = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const bridgeId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 const accessKey = /^[A-Za-z0-9_-]{43}$/
 const route = '/v1/sources'
+const accountsRoute = '/v1/accounts'
 const maxResponseBytes = 34 * 1024 * 1024
 
 const terminalStatuses = [
@@ -40,7 +54,7 @@ const terminalStatuses = [
   'mt4_indicator_required', 'mt5_ipc_unavailable', 'account_mismatch', 'terminal_mismatch', 'history_unavailable',
 ] as const
 
-type BridgeTerminalStatus = typeof terminalStatuses[number]
+export type BridgeTerminalStatus = typeof terminalStatuses[number]
 
 const errors: Record<string, string> = {
   bridge_unavailable: '无法连接桥接。请确认桥接正在运行，并检查网络连接。',
@@ -195,39 +209,87 @@ async function responseJson(response: Response): Promise<unknown> {
   }
 }
 
-async function bridgeGet(address: string, path: string, key: string) {
+function finiteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function readWatermark(value: unknown): LiveAccountWatermark | undefined {
+  if (!isRecord(value)) return
+  const result: LiveAccountWatermark = {}
+  if (typeof value.historyCount === 'number' && Number.isSafeInteger(value.historyCount) && value.historyCount >= 0) {
+    result.historyCount = value.historyCount
+  }
+  if (typeof value.openCount === 'number' && Number.isSafeInteger(value.openCount) && value.openCount >= 0) {
+    result.openCount = value.openCount
+  }
+  return result.historyCount !== undefined || result.openCount !== undefined ? result : undefined
+}
+
+function readLiveAccount(value: unknown, captured: number, watermark?: unknown): LiveAccountSnapshot | undefined {
+  if (!isRecord(value) || typeof value.login !== 'string' || !/^[1-9][0-9]{0,18}$/.test(value.login) ||
+      typeof value.server !== 'string' || !value.server.trim() || value.server.length > 255 ||
+      typeof value.company !== 'string' || typeof value.currency !== 'string' || !value.currency.trim() ||
+      !finiteNumber(value.balance) || !finiteNumber(value.equity) || !finiteNumber(value.profit)) return
+  const parsedWatermark = readWatermark(watermark)
+  return {
+    login: value.login,
+    server: value.server.trim(),
+    company: value.company,
+    currency: value.currency.trim().toUpperCase(),
+    balance: value.balance,
+    equity: value.equity,
+    floating: value.profit,
+    ...(finiteNumber(value.credit) ? { credit: value.credit } : {}),
+    ...(finiteNumber(value.margin) ? { margin: value.margin } : {}),
+    ...(finiteNumber(value.freeMargin) ? { freeMargin: value.freeMargin } : {}),
+    captured,
+    ...(parsedWatermark ? { watermark: parsedWatermark } : {}),
+  }
+}
+
+async function bridgeRequest(
+  address: string,
+  fullPath: string,
+  key: string,
+  { timeoutMs, ifNoneMatch }: { timeoutMs?: number; ifNoneMatch?: string } = {},
+) {
   if (!isPairingCode(key)) throw new BridgeError(translate('请输入桥接显示的配对码。'))
   const endpoint = bridgeAddress(address)
   const local = endpoint.startsWith('http:')
+  const headers: Record<string, string> = { Authorization: 'Bearer ' + key }
+  if (ifNoneMatch) headers['If-None-Match'] = ifNoneMatch
   const options: RequestInit & { targetAddressSpace?: 'loopback' } = {
-    headers: { Authorization: 'Bearer ' + key },
+    headers,
     credentials: 'omit',
     mode: 'cors',
     cache: 'no-store',
     redirect: 'error',
     referrerPolicy: 'no-referrer',
-    signal: AbortSignal.timeout(local ? 60_000 : 30_000),
+    signal: AbortSignal.timeout(timeoutMs ?? (local ? 60_000 : 30_000)),
     ...(local ? { targetAddressSpace: 'loopback' } as const : {}),
   }
   let response: Response
   try {
-    response = await fetch(endpoint + route + path, options)
+    response = await fetch(endpoint + fullPath, options)
   } catch {
     throw new BridgeError(translate(local
       ? '连接本机桥接失败。请确认桥接已启动、配置了当前网页地址，并批准浏览器的本机网络访问。'
       : '连接 MetaTrader Analyzer Bridge 失败。请确认程序已启动，并检查端口、防火墙、证书和允许的网页地址。'), 'bridge_unavailable')
+  }
+  if (response.status === 304) {
+    return { status: 304 as const, headers: response.headers, data: null }
   }
   const data = await responseJson(response)
   if (!response.ok) {
     const code = isRecord(data) && typeof data.code === 'string' ? data.code : undefined
     throw new BridgeError(translate(code && Object.hasOwn(errors, code) ? errors[code] : '连接桥接失败。'), code)
   }
-  return data
+  return { status: response.status, headers: response.headers, data }
 }
 
 export async function listBridgeTerminals(address: string, token: string) {
   const local = address.startsWith('http:')
-  const value = await bridgeGet(address, '', token)
+  const { data: value } = await bridgeRequest(address, route, token, { timeoutMs: local ? 15_000 : 10_000 })
   if (!isRecord(value) || value.protocol !== 'metatrader-analyzer-bridge' ||
       value.version !== 1 || typeof value.bridgeId !== 'string' || !bridgeId.test(value.bridgeId) ||
       !Array.isArray(value.sources) || value.sources.length > 100 ||
@@ -242,13 +304,70 @@ export async function listBridgeTerminals(address: string, token: string) {
   return { bridgeId: value.bridgeId, sources: value.sources.sort(compareTerminalLabels), pending: pending.sort(compareTerminalLabels) }
 }
 
-export async function readBridgeSnapshot(profile: BridgeProfile, terminalId: string, token: string) {
+export async function readBridgeAccount(profile: BridgeProfile, terminalId: string, token: string) {
   if (!sourceId.test(terminalId)) throw new BridgeError(translate('终端标识不正确。'))
-  const value = await bridgeGet(profile.address, '/' + terminalId + '/snapshot', token)
+  const local = profile.address.startsWith('http:')
+  const { data: value } = await bridgeRequest(profile.address, route + '/' + terminalId + '/account', token, {
+    timeoutMs: local ? 12_000 : 10_000,
+  })
+  const binding = isRecord(value) && readBridgeBinding({ ...value, address: profile.address })
+  const account = binding && isRecord(value) ? readLiveAccount(value.account, binding.captured, value.watermark) : undefined
+  if (!binding || !account || binding.bridgeId !== profile.bridgeId || binding.sourceId !== terminalId) {
+    throw new BridgeError(bridgeStatus('bridge_identity_changed'), 'bridge_identity_changed')
+  }
+  return { binding, account }
+}
+
+export async function listBridgeAccounts(profile: BridgeProfile, token: string) {
+  const local = profile.address.startsWith('http:')
+  const { data: value } = await bridgeRequest(profile.address, accountsRoute, token, {
+    timeoutMs: local ? 15_000 : 10_000,
+  })
+  if (!isRecord(value) || value.protocol !== 'metatrader-analyzer-bridge' ||
+      value.version !== 1 || value.bridgeId !== profile.bridgeId ||
+      !Array.isArray(value.accounts) || value.accounts.length > 100) {
+    throw new BridgeError(bridgeStatus('bridge_response_invalid'), 'bridge_response_invalid')
+  }
+  const accounts: BridgeAccountEntry[] = []
+  for (const item of value.accounts) {
+    if (!isRecord(item) || typeof item.id !== 'string' || !sourceId.test(item.id) ||
+        !isMetaTraderPlatform(item.platform) ||
+        !terminalStatuses.some((status) => status === item.status) ||
+        typeof item.captured !== 'number' || !Number.isSafeInteger(item.captured) || item.captured < 0) {
+      throw new BridgeError(bridgeStatus('bridge_response_invalid'), 'bridge_response_invalid')
+    }
+    const account = item.account !== null && item.account !== undefined
+      ? readLiveAccount(item.account, item.captured, item.watermark)
+      : undefined
+    accounts.push({
+      id: item.id,
+      platform: item.platform,
+      status: item.status as BridgeTerminalStatus,
+      captured: item.captured,
+      ...(account ? { account } : {}),
+    })
+  }
+  return { bridgeId: value.bridgeId, accounts }
+}
+
+export async function readBridgeSnapshot(profile: BridgeProfile, terminalId: string, token: string, ifNoneMatch?: string) {
+  if (!sourceId.test(terminalId)) throw new BridgeError(translate('终端标识不正确。'))
+  const { status, headers, data: value } = await bridgeRequest(
+    profile.address,
+    route + '/' + terminalId + '/snapshot',
+    token,
+    { ifNoneMatch },
+  )
+  const etag = headers.get('etag') || undefined
+  if (status === 304) {
+    const capturedHeader = Number(headers.get('x-bridge-captured'))
+    const captured = Number.isSafeInteger(capturedHeader) && capturedHeader > 0 ? capturedHeader : undefined
+    return { notModified: true as const, etag: etag ?? ifNoneMatch, captured }
+  }
   const binding = isRecord(value) && readBridgeBinding({ ...value, address: profile.address })
   if (!binding || !isRecord(value) || binding.bridgeId !== profile.bridgeId || binding.sourceId !== terminalId ||
       !isRecord(value.snapshot) || value.snapshot.platform !== binding.platform) {
     throw new BridgeError(bridgeStatus('bridge_identity_changed'), 'bridge_identity_changed')
   }
-  return { binding, snapshot: value.snapshot }
+  return { notModified: false as const, binding, snapshot: value.snapshot, etag }
 }

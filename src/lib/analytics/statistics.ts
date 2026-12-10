@@ -429,6 +429,18 @@ export function correlation<T extends TradeOutcome>(
   const data: CorrelationMatrix['data'] = []
   for (let i = 0; i < series.length; i++) {
     for (let j = i; j < series.length; j++) {
+      if (i === j) {
+        let selfCount = 0
+        if (method === 'direction') {
+          for (const value of series[i].values()) {
+            if (value !== 0) selfCount++
+          }
+        } else {
+          selfCount = series[i].size
+        }
+        data.push([i, i, null, selfCount])
+        continue
+      }
       const a: number[] = []
       const b: number[] = []
       const shared: number[] | undefined = method === 'spearman' ? [] : undefined

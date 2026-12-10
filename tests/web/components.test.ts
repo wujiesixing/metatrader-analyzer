@@ -219,7 +219,7 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
     })
     const html = await renderToString(app)
     assert.match(html.match(/<small>([^<]*)<\/small>/)?.[1] ?? '', /Example-Live.*127\.0\.0\.1:8765/)
-    assert.ok(/刷新终端数据\s*<\/button>/.test(html), 'Empty linked account offers refresh on the dashboard')
+    assert.ok(/刷新交易历史/.test(html), 'Empty linked account offers history refresh on the dashboard')
     assert.ok(!html.includes('<span class="tag">导入的报告</span>'))
 
     const fetchBefore = globalThis.fetch
@@ -246,8 +246,49 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       const warningsHtml = await renderToString(warningsApp)
       assert.match(warningsHtml, /交易服务器断开/)
       assert.match(warningsHtml, /MT5-2<\/strong> · .*工具 → 选项 → 社区.*与 Python 集成/)
+      assert.doesNotMatch(warningsHtml, /每分钟自动刷新/)
     } finally {
       globalThis.fetch = fetchBefore
+    }
+
+    // 验证账户组视图下所有 7 个页面 SSR 渲染无任何组件或状态警告。
+    const secondLinked = {
+      ...linked,
+      id: 'mt5:["example-live","456"]',
+      identity: { login: '456', server: 'Example-Live', platform: 'mt5' },
+      bridgeSource: { ...linked.bridgeSource, sourceId: 'b' },
+      workspace: { ...linked.workspace, account: 'Second linked account' },
+    }
+    const groupData = JSON.stringify({
+      accounts: [linked, secondLinked],
+      groups: [{
+        id: 'group:test-group',
+        name: '测试分组',
+        accountIds: [linked.id, secondLinked.id],
+        createdAt: 1000,
+        updatedAt: 1000,
+      }],
+      activeId: 'group:test-group',
+    })
+    for (const [name, pageId] of Object.entries(ids)) {
+      const { default: Page } = await server.ssrLoadModule(`/src/pages/${name}.vue`)
+      const warnings: string[] = []
+      const groupApp = createSSRApp({
+        setup() {
+          const w = provideTradeWorkspace(createTradeWorkspace({
+            storage: {
+              getItem: (key: string) => key === 'metatrader-analyzer-accounts' ? groupData : null,
+              setItem() {},
+            },
+          }))
+          w.page.value = pageId as PageId
+          return () => h(Page)
+        },
+      })
+      groupApp.config.warnHandler = (m) => warnings.push(m)
+      const groupHtml = await renderToString(groupApp)
+      assert.ok(groupHtml.length > 50, `Group view ${name} rendered content`)
+      assert.deepEqual(warnings, [], `Group view ${name} rendered without warnings`)
     }
   } finally {
     await server.close()

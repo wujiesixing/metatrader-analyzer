@@ -109,8 +109,8 @@ If Windows Task Scheduler and MetaTrader Analyzer Bridge both start the same ter
 ### Read accounts in the browser
 
 1. Open **Connect MT4/MT5**. Enter the bridge's **Domain / IP** and **Port** in the corresponding fields. For the same computer, the form starts at `127.0.0.1` and `8765`. If the browser asks for permission to access the local network, allow it for this site. [Chrome local network access](https://developer.chrome.com/blog/local-network-access)
-2. Copy the bridge's **Pairing code** into the website and select **Get terminal accounts**. The browser saves the account list in terminal order and automatically selects the first account.
-3. Use **Analysis data** in the sidebar to switch between saved accounts and reports. The browser loads a linked account's history on its first selection, including when the first account is selected automatically. Later switches open the saved history. To add accounts from another bridge, repeat these steps with its address.
+2. Copy the bridge's **Pairing code** into the website and select **Get terminal accounts**. The browser saves the account list in terminal order and automatically creates a default group whenever **2 or more terminals** are returned. Only lightweight live account metrics are fetched immediately so switching stays fast.
+3. Use **Analysis data** in the sidebar to switch between account groups, linked accounts, and imported reports (imported reports always stay below linked accounts). Manage custom groups under **Settings & backup → Account groups** — an account can belong to multiple groups, imported history reports can be included, and deleting a group keeps all member data intact. To add accounts from another bridge, repeat these steps with its address.
 
 Accounts already identified by the bridge can appear while their terminals are offline. To discover a missing account, start its terminal, sign in, and get the accounts again. For MT4, first make sure the reader is attached to a chart.
 
@@ -141,15 +141,17 @@ python .\MetaTraderAnalyzerBridge-Python-VERSION.py --terminal "C:\Program Files
 
 ## Refresh a linked account
 
-To sync the current account again, select **Refresh terminal data** at the top of the page. The terminal must be signed in to the same account and broker server. If the connection dialog opens, reconnect with the bridge's current pairing code. Refresh keeps strategy rules and applies the current filters to the updated history. A failed sync leaves the last saved data available.
+Bridge data is split into three tiers; imported reports are never refreshed automatically:
 
-After a successful read, you can enable **Auto-refresh every minute**. It starts off disabled and remembers your preference. It runs in a visible tab for the linked account. Refresh pauses during a connection issue and resumes after the status check confirms recovery. For a history-reading error, select **Refresh terminal data** to try again.
+1. **All connection statuses**: While the tab is visible, the browser automatically checks every saved bridge and its selected terminals every minute, listing all unreachable bridges and terminal issues flat at the top of the page.
+2. **Current account / group metrics**: Every minute (and immediately when switching accounts or groups), the browser refreshes lightweight balance, equity, and floating P/L (without open position lists).
+3. **Trade history**: Full trade history only loads when you manually select **Refresh history** or **Refresh group history** (using gzip compression and ETag `304` short-circuiting). An indicator dot appears on the button when live balance or history counts change. Refresh keeps strategy rules, and a failed sync preserves saved data.
 
 ## Terminal status and email alerts
 
 **In the desktop app**, MetaTrader Analyzer Bridge checks selected terminals while the app is open, including in the tray and while the bridge server is stopped. The terminal list shows whether each terminal is running, connected to its broker, signed in, and readable. A remote terminal also shows when its current account differs from the one registered with the bridge. If a running MT5 terminal has a read issue, check [the MT5 connection settings](#set-up-the-mt5-connection). For an inactive MT4 reader, use **MT4 reader setup**, then manually attach the current reader to one chart. Remove the older copy from the chart first if one is attached.
 
-**In the browser**, **Get terminal accounts** can show an issue for a checked terminal before its account is available. While you view a linked account in a visible tab with a pairing code, the site checks the selected terminals on that bridge about every 30 seconds. Warnings distinguish an unreachable bridge, terminal issues, and account issues. Terminal and account warnings clear on recovery or when you uncheck the terminal in the bridge. Status checks run separately from trade history refresh.
+**In the browser**, **Get terminal accounts** can show an issue for a checked terminal before its account is available. While the tab is visible, the site concurrently checks every saved bridge and its selected terminals every minute, displaying all bridge, terminal, and account warnings flat without hiding offline bridges. Warnings clear on recovery or when you uncheck the terminal in the bridge. Status checks and live account updates run separately from trade history refresh.
 
 **Email alerts** are optional and keep working when the browser is closed. Keep the desktop app open to monitor the selected terminals.
 

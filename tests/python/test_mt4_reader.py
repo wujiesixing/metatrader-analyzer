@@ -193,6 +193,20 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.terminals.snapshot(self.source), ("terminal_mismatch", None))
         read.assert_not_called()
 
+    async def test_lightweight_mt4_account_reads_heartbeat_with_watermark_without_snapshot_ipc(self):
+        self.publish("account.json", dict(self.envelope, historyCount=17, openCount=2))
+        status, reply = await self.request(f"{BRIDGE_ROUTE}/{self.source.id}/account")
+        self.assertEqual(status, 200)
+        self.assertEqual(reply["account"], self.account)
+        self.assertEqual(reply["watermark"], {"historyCount": 17, "openCount": 2})
+        self.assertFalse((self.directory / "request.txt").exists())
+
+        status, batch = await self.request("/v1/accounts")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(batch["accounts"]), 1)
+        self.assertEqual(batch["accounts"][0]["account"], self.account)
+        self.assertEqual(batch["accounts"][0]["watermark"], {"historyCount": 17, "openCount": 2})
+
     async def test_account_change_and_process_restart_discard_a_valid_nonce_reply(self):
         pending, nonce = await self.pending_snapshot()
         self.account["login"] = "933"

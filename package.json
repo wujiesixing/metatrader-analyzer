@@ -1,6 +1,6 @@
 {
   "name": "metatrader-analyzer",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Local-first trade analytics for MetaTrader 4 and 5. Import account statements and backtest reports or connect through a read-only bridge. Analyze performance, drawdown, and strategy correlations in your browser.",
   "keywords": ["metatrader", "metatrader4", "metatrader5", "mt4", "mt5", "trading-analytics", "trade-history", "backtest-analysis", "strategy-correlation", "drawdown", "local-first"],
   "license": "MIT",
