@@ -4,7 +4,11 @@ import { translate } from "../i18n.ts"
 import { computed, ref } from 'vue'
 import { Upload, Download, Trash2, Plus, Pencil, Check, Layers3 } from 'lucide-vue-next'
 import AppSelect from '../components/AppSelect.vue'
-import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
+import {
+  minAccountRefreshSeconds,
+  minHistoryRefreshMinutes,
+  useTradeWorkspace,
+} from '../composables/useTradeWorkspace.ts'
 import { isCurrency } from '../lib/workspaceValidation.ts'
 
 const {
@@ -34,6 +38,8 @@ const {
   removeGroupRules,
   ruleLabel,
   bridgeUpdateNoticeEnabled,
+  accountRefreshSeconds,
+  historyRefreshMinutes,
   busy,
   report,
 } = useTradeWorkspace()
@@ -112,6 +118,30 @@ function endpointHost(address: string) {
   } catch {
     return address
   }
+}
+
+function changeAccountRefreshSeconds(event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  const parsed = Math.floor(input.valueAsNumber)
+  const next = Number.isFinite(parsed) && parsed >= minAccountRefreshSeconds
+    ? parsed
+    : accountRefreshSeconds.value
+  accountRefreshSeconds.value = next
+  input.value = String(next)
+}
+
+function changeHistoryRefreshMinutes(event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  const parsed = Math.floor(input.valueAsNumber)
+  const next = Number.isFinite(parsed) && parsed >= minHistoryRefreshMinutes
+    ? parsed
+    : historyRefreshMinutes.value
+  historyRefreshMinutes.value = next
+  input.value = String(next)
+}
+
+function commitNumberInput(event: KeyboardEvent) {
+  (event.currentTarget as HTMLInputElement).blur()
 }
 </script>
 
@@ -363,7 +393,36 @@ function endpointHost(address: string) {
   </section>
 
   <section class="panel form-panel">
-    <h2>{{ translate('提醒设置') }}</h2>
+    <h2>{{ translate('自动更新与提醒') }}</h2>
+    <p>{{ translate('自动更新仅在标签页可见且已连接终端时生效，导入的报告不参与更新。') }}</p>
+    <div class="settings-grid refresh-settings-grid">
+      <label>
+        {{ translate('账户数据更新间隔（秒，最小 30）') }}
+        <input
+          class="control-input"
+          type="number"
+          inputmode="numeric"
+          :min="minAccountRefreshSeconds"
+          step="1"
+          :value="accountRefreshSeconds"
+          @change="changeAccountRefreshSeconds"
+          @keydown.enter.prevent="commitNumberInput"
+        />
+      </label>
+      <label>
+        {{ translate('交易历史数据更新间隔（分钟，最小 1）') }}
+        <input
+          class="control-input"
+          type="number"
+          inputmode="numeric"
+          :min="minHistoryRefreshMinutes"
+          step="1"
+          :value="historyRefreshMinutes"
+          @change="changeHistoryRefreshMinutes"
+          @keydown.enter.prevent="commitNumberInput"
+        />
+      </label>
+    </div>
     <label class="settings-toggle-row">
       <input type="checkbox" v-model="bridgeUpdateNoticeEnabled" />
       <span>{{ translate('桥接程序版本不是最新时，在网页顶部提醒更新') }}</span>

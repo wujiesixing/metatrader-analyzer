@@ -25,13 +25,13 @@ const {
     <PerformanceCharts v-if="trades.length || (report?.balanceCurve && report.balanceCurve.length > 1)" />
     <section v-else-if="canRefreshTerminal" class="panel dashboard-empty" aria-labelledby="sync-history-title">
       <div>
-        <h2 id="sync-history-title">{{ translate('暂无交易数据') }}</h2>
-        <p>{{ translate('实时账户数据每分钟自动更新；交易数据仅在手动点击更新时读取，避免拖慢切换与浏览。') }}</p>
+        <h2 id="sync-history-title">{{ translate('暂无交易历史数据') }}</h2>
+        <p>{{ translate('账户数据与交易历史数据均支持在「设置」中配置自动更新间隔，也可在页面顶部点击更新图标随时手动更新。') }}</p>
       </div>
       <div class="heading-actions">
         <button type="button" class="button primary" :disabled="refreshingTerminal" @click="refreshTerminal()">
           <RefreshCw :size="15" :class="{ spin: refreshingTerminal }" />
-          {{ translate(refreshingTerminal ? '更新中…' : '更新交易数据') }}
+          {{ translate(refreshingTerminal ? '更新中…' : '更新交易历史数据') }}
         </button>
       </div>
     </section>

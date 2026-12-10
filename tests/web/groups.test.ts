@@ -324,14 +324,44 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
   assert.ok(alerts.some((item) => item.kind === 'terminal' && item.host === 'vps1.example:8443' && item.terminalLabel === 'MT4-VPS1'))
   assert.ok(alerts.some((item) => item.kind === 'connection' && item.host === 'vps2.example:8443' && item.code === 'bridge_unavailable'))
 
-  // VPS1 版本为 1.3.0（低于 1.4.0），默认开启更新提醒；关闭设置开关后隐藏并持久化。
+  // VPS1 版本为 1.3.0（低于 1.4.1），默认开启更新提醒；支持单条关闭与设置总开关。
   assert.equal(w.bridgeUpdateNoticeEnabled.value, true)
   assert.equal(w.outdatedBridgeNotices.value.length, 1)
+  assert.equal(w.visibleOutdatedBridgeNotices.value.length, 1)
   assert.equal(w.outdatedBridgeNotices.value[0].host, 'vps1.example:8443')
   assert.equal(w.outdatedBridgeNotices.value[0].currentVersion, '1.3.0')
+
+  // 支持点击叉子关闭某条断线警告和版本提醒，关闭后 visible 列表隐藏。
+  assert.equal(w.visibleBridgeAlerts.value.length, 2)
+  w.dismissBridgeAlert(w.visibleBridgeAlerts.value[0])
+  assert.equal(w.visibleBridgeAlerts.value.length, 1)
+  w.dismissOutdatedBridge(w.visibleOutdatedBridgeNotices.value[0])
+  assert.equal(w.visibleOutdatedBridgeNotices.value.length, 0)
+
+  // 断线恢复后再发生断线时，已关闭记录会被清理并重新提醒。
+  bridgeBOffline = false
+  await w.checkTerminalStatus()
+  bridgeBOffline = true
+  await w.checkTerminalStatus()
+  assert.ok(w.visibleBridgeAlerts.value.some((item) => item.host === 'vps2.example:8443'))
+
   w.bridgeUpdateNoticeEnabled.value = false
   await nextTick()
   assert.equal(w.outdatedBridgeNotices.value.length, 0)
+
+  // 校验自动更新间隔配置与下限约束（账户数据默认 60s 最小 30s；交易历史默认 10m 最小 1m）。
+  assert.equal(w.accountRefreshSeconds.value, 60)
+  assert.equal(w.historyRefreshMinutes.value, 10)
+  w.accountRefreshSeconds.value = 10
+  w.historyRefreshMinutes.value = 0
+  await nextTick()
+  assert.equal(w.accountRefreshSeconds.value, 30)
+  assert.equal(w.historyRefreshMinutes.value, 1)
+  w.accountRefreshSeconds.value = 45
+  w.historyRefreshMinutes.value = 5
+  await nextTick()
+  assert.equal(w.accountRefreshSeconds.value, 45)
+  assert.equal(w.historyRefreshMinutes.value, 5)
 })
 
 test('账户组支持独立配置策略规则：组规则优先、成员规则兜底，不污染成员且支持 v4 备份恢复', async (t) => {

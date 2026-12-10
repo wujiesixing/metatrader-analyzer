@@ -221,8 +221,8 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
     })
     const html = await renderToString(app)
     assert.match(html.match(/<small>([^<]*)<\/small>/)?.[1] ?? '', /Example-Live.*127\.0\.0\.1:8765/)
-    assert.ok(/更新交易数据/.test(html), 'Dashboard offers update trade data button for linked accounts')
-    assert.ok(/>\s*查询\s*</.test(html), 'Filter panel offers Query button for linked accounts')
+    assert.ok(/aria-label="更新账户数据"/.test(html), 'Top status bar offers manual refresh icon for account data')
+    assert.ok(/aria-label="更新交易历史数据"/.test(html), 'Top status bar offers manual refresh icon for trade history')
     assert.ok(!html.includes('<span class="tag">导入的报告</span>'))
 
     const fetchBefore = globalThis.fetch

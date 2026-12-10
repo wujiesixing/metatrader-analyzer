@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Upload, Cable, X } from 'lucide-vue-next'
+import { Upload, Cable, RefreshCw, X } from 'lucide-vue-next'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { titles } from '../../config/navigation.ts'
 import { language, translate } from '../../i18n.ts'
@@ -18,6 +18,9 @@ const {
   groupAggregation,
   refreshingTerminal,
   refreshingLive,
+  hasNewActivity,
+  checkTerminalStatus,
+  refreshTerminal,
   groupRefreshProgress,
   cancelGroupRefresh,
   lastRefresh,
@@ -25,18 +28,18 @@ const {
   activeRefreshError,
   activeBridgeSource,
   activeBridgeEndpoint,
-  flatBridgeAlerts,
-  outdatedBridgeNotices,
+  visibleBridgeAlerts,
+  visibleOutdatedBridgeNotices,
+  dismissBridgeAlert,
+  dismissOutdatedBridge,
+  dismissRefreshError,
 } = useTradeWorkspace()
 
 const timeLocale = computed(() => (language.value === 'zh' ? 'zh-CN' : 'en'))
-const showRefreshPanel = computed(() =>
+const showStatusPanel = computed(() =>
   canRefreshTerminal.value ||
   Boolean(activeBridgeSource.value) ||
-  refreshingTerminal.value ||
-  Boolean(activeRefreshError.value) ||
-  flatBridgeAlerts.value.length > 0 ||
-  outdatedBridgeNotices.value.length > 0,
+  refreshingTerminal.value,
 )
 </script>
 
@@ -55,7 +58,9 @@ const showRefreshPanel = computed(() =>
       </button>
     </div>
   </div>
-  <div v-if="showRefreshPanel" class="terminal-refresh-panel">
+
+  <!-- 顶部状态与手动更新栏（非消息类，不可关闭） -->
+  <div v-if="showStatusPanel" class="terminal-refresh-panel">
     <span v-if="isGroupView && activeGroup">
       {{ translate('账户组 · {name}（{linked} 个连接账户）', {
         name: activeGroup.name,
@@ -64,76 +69,142 @@ const showRefreshPanel = computed(() =>
     </span>
     <span v-else-if="activeBridgeSource">{{ translate('只读连接 · {endpoint}', { endpoint: activeBridgeEndpoint }) }}</span>
 
-    <template v-if="groupRefreshProgress">
-      <span role="status">
-        {{ translate('正在更新组内交易数据 {done} / {total}', {
-          done: groupRefreshProgress.completed,
-          total: groupRefreshProgress.total,
-        }) }}
-        <template v-if="groupRefreshProgress.currentName"> · {{ groupRefreshProgress.currentName }}</template>
-      </span>
+    <span class="status-metric-item" role="status">
+      <template v-if="refreshingLive">{{ translate('正在更新账户数据…') }}</template>
+      <template v-else-if="activeLiveTimestamp">
+        {{ translate('账户数据 {time}', { time: activeLiveTimestamp.toLocaleTimeString(timeLocale) }) }}
+      </template>
+      <template v-else>{{ translate('账户数据 —') }}</template>
       <button
         type="button"
-        class="button compact-button"
-        :disabled="groupRefreshProgress.cancelled"
-        @click="cancelGroupRefresh"
+        class="inline-refresh-btn"
+        :disabled="busy || refreshingLive"
+        :title="translate('更新账户数据')"
+        :aria-label="translate('更新账户数据')"
+        @click="checkTerminalStatus()"
       >
-        <X :size="13" />{{ translate('取消') }}
+        <RefreshCw :size="13" :class="{ spin: refreshingLive }" />
       </button>
-    </template>
-    <span v-else-if="refreshingTerminal" role="status">{{ translate('正在更新交易数据…') }}</span>
-    <template v-else>
-      <span v-if="activeLiveTimestamp" role="status">
-        {{ translate('账户数据 {time}', { time: activeLiveTimestamp.toLocaleTimeString(timeLocale) }) }}
-      </span>
-      <span v-else-if="refreshingLive" role="status">{{ translate('正在更新账户数据…') }}</span>
-      <span v-if="lastRefresh" role="status">
-        {{ translate('交易数据 {time}', { time: lastRefresh.toLocaleTimeString(timeLocale) }) }}
-      </span>
-      <span v-else-if="canRefreshTerminal" class="subtle" role="status">
-        {{ translate('暂无交易数据，请点击查询或更新') }}
-      </span>
-    </template>
+    </span>
 
-    <div v-if="activeRefreshError" class="error terminal-warnings" role="alert">
-      <p>{{ activeRefreshError }}</p>
-    </div>
-    <ul v-if="flatBridgeAlerts.length" class="error terminal-warnings flat-bridge-alerts" role="alert">
-      <li v-for="alert in flatBridgeAlerts" :key="alert.key">
-        <template v-if="alert.kind === 'connection'">
-          <strong>{{ alert.host }}</strong> · {{ alert.message }}
-          <button
-            type="button"
-            class="alert-action-link"
-            @click="openTerminalConnection(alert.address)"
-          >
-            {{ translate('重新连接') }}
-          </button>
-        </template>
-        <template v-else>
-          <strong>{{ alert.host }} · {{ alert.terminalLabel }}</strong> · {{ alert.message }}
-        </template>
-      </li>
-    </ul>
-    <ul v-if="outdatedBridgeNotices.length" class="bridge-update-notices" role="status">
-      <li v-for="item in outdatedBridgeNotices" :key="item.address">
-        <strong>{{ item.host }}</strong> ·
-        {{ item.currentVersion
-          ? translate('桥接程序版本较旧（当前 {current}，最新 {latest}），建议更新。', {
-            current: item.currentVersion,
-            latest: item.latestVersion,
-          })
-          : translate('桥接程序版本较旧（最新 {latest}），建议更新。', {
-            latest: item.latestVersion,
+    <span class="status-metric-item" role="status">
+      <template v-if="groupRefreshProgress">
+        <span>
+          {{ translate('正在更新组内交易历史数据 {done} / {total}', {
+            done: groupRefreshProgress.completed,
+            total: groupRefreshProgress.total,
           }) }}
+          <template v-if="groupRefreshProgress.currentName"> · {{ groupRefreshProgress.currentName }}</template>
+        </span>
+        <button
+          type="button"
+          class="button compact-button"
+          :disabled="groupRefreshProgress.cancelled"
+          @click="cancelGroupRefresh"
+        >
+          <X :size="13" />{{ translate('取消') }}
+        </button>
+      </template>
+      <template v-else>
+        <template v-if="refreshingTerminal">{{ translate('正在更新交易历史数据…') }}</template>
+        <template v-else-if="lastRefresh">
+          {{ translate('交易历史数据 {time}', { time: lastRefresh.toLocaleTimeString(timeLocale) }) }}
+        </template>
+        <template v-else>{{ translate('交易历史数据 —') }}</template>
+        <button
+          type="button"
+          class="inline-refresh-btn"
+          :class="{ 'has-new-activity': hasNewActivity }"
+          :disabled="busy || refreshingTerminal"
+          :title="hasNewActivity ? translate('检测到账户结余或成交变动，点击更新交易历史数据') : translate('更新交易历史数据')"
+          :aria-label="translate('更新交易历史数据')"
+          @click="refreshTerminal()"
+        >
+          <RefreshCw :size="13" :class="{ spin: refreshingTerminal }" />
+          <span v-if="hasNewActivity" class="activity-dot" :aria-label="translate('有新交易')" />
+        </button>
+      </template>
+    </span>
+  </div>
+
+  <!-- 独立消息提醒条（彼此独立，可点击关闭） -->
+  <div v-if="activeRefreshError" class="notice-banner error" role="alert">
+    <div class="notice-banner-body">{{ activeRefreshError }}</div>
+    <button
+      type="button"
+      class="banner-close-btn"
+      :title="translate('关闭提示')"
+      :aria-label="translate('关闭提示')"
+      @click="dismissRefreshError"
+    >
+      <X :size="14" />
+    </button>
+  </div>
+
+  <div
+    v-for="alert in visibleBridgeAlerts"
+    :key="alert.key"
+    class="notice-banner error"
+    role="alert"
+  >
+    <div class="notice-banner-body">
+      <template v-if="alert.kind === 'connection'">
+        <strong>{{ alert.host }}</strong> · {{ alert.message }}
         <button
           type="button"
           class="alert-action-link"
-          @click="openTerminalConnection(item.address)"
+          @click="openTerminalConnection(alert.address)"
         >
-          {{ translate('下载新版') }}
+          {{ translate('重新连接') }}
         </button>
-      </li>
-    </ul>
+      </template>
+      <template v-else>
+        <strong>{{ alert.host }} · {{ alert.terminalLabel }}</strong> · {{ alert.message }}
+      </template>
+    </div>
+    <button
+      type="button"
+      class="banner-close-btn"
+      :title="translate('关闭提示')"
+      :aria-label="translate('关闭提示')"
+      @click="dismissBridgeAlert(alert)"
+    >
+      <X :size="14" />
+    </button>
+  </div>
+
+  <div
+    v-for="item in visibleOutdatedBridgeNotices"
+    :key="item.address"
+    class="notice-banner warning"
+    role="status"
+  >
+    <div class="notice-banner-body">
+      <strong>{{ item.host }}</strong> ·
+      {{ item.currentVersion
+        ? translate('桥接程序版本较旧（当前 {current}，最新 {latest}），建议更新。', {
+          current: item.currentVersion,
+          latest: item.latestVersion,
+        })
+        : translate('桥接程序版本较旧（最新 {latest}），建议更新。', {
+          latest: item.latestVersion,
+        }) }}
+      <button
+        type="button"
+        class="alert-action-link"
+        @click="openTerminalConnection(item.address)"
+      >
+        {{ translate('下载新版') }}
+      </button>
+    </div>
+    <button
+      type="button"
+      class="banner-close-btn"
+      :title="translate('关闭提示')"
+      :aria-label="translate('关闭提示')"
+      @click="dismissOutdatedBridge(item)"
+    >
+      <X :size="14" />
+    </button>
   </div>
 </template>

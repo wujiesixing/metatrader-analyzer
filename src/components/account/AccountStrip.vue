@@ -2,7 +2,6 @@
 import { translate } from "../../i18n.ts"
 
 import { computed } from 'vue'
-import { RefreshCw } from 'lucide-vue-next'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 
 const {
@@ -14,11 +13,6 @@ const {
   account,
   isGroupView,
   groupAggregation,
-  canRefreshTerminal,
-  busy,
-  refreshingTerminal,
-  hasNewActivity,
-  refreshTerminal,
   money,
   compactMoney,
   compactCount,
@@ -79,21 +73,6 @@ const groupBadge = computed(() => {
       <span :title="money(initial)">{{ translate('起始资金') }} {{ compactMoney(initial) }}</span>
       <span v-if="countHint" class="strip-filter-hint" :title="countHint.title">{{ countHint.text }}</span>
     </div>
-    <div class="account-strip-right">
-      <span>{{ rangeText }}</span>
-      <button
-        v-if="page === 'dashboard' && canRefreshTerminal"
-        type="button"
-        class="button primary compact-button refresh-history-button"
-        :class="{ 'has-new-activity': hasNewActivity }"
-        :disabled="busy || refreshingTerminal"
-        :title="hasNewActivity ? translate('检测到账户结余或成交变动，点击获取最新交易数据') : translate('从终端获取最新交易数据')"
-        @click="refreshTerminal()"
-      >
-        <RefreshCw :size="14" :class="{ spin: refreshingTerminal }" />
-        {{ translate(refreshingTerminal ? '更新中…' : '更新交易数据') }}
-        <span v-if="hasNewActivity" class="activity-dot" :aria-label="translate('有新交易')" />
-      </button>
-    </div>
+    <span>{{ rangeText }}</span>
   </div>
 </template>

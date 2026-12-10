@@ -11,7 +11,6 @@ import {
   List,
   Pencil,
   Check,
-  RefreshCw,
 } from 'lucide-vue-next'
 import CommentPrefixPicker from '../components/CommentPrefixPicker.vue'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
@@ -22,11 +21,6 @@ const {
   rulePrefixes,
   editingRuleName,
   isGroupView,
-  canRefreshTerminal,
-  busy,
-  refreshingTerminal,
-  hasNewActivity,
-  refreshTerminal,
   money,
   signed,
   fmt,
@@ -52,9 +46,6 @@ const excludeComments = computed(() =>
 )
 
 const isEditing = computed(() => !!editingRuleName.value)
-const refreshLabel = computed(() =>
-  translate(refreshingTerminal.value ? '更新中…' : '更新交易数据'),
-)
 </script>
 
 <template>
@@ -160,43 +151,29 @@ const refreshLabel = computed(() =>
     <span class="results-count" :title="translate('{count} 个策略', { count: strategyStats.length })"
       >{{ translate('{count} 个策略', { count: compactCount(strategyStats.length) }) }}</span
     >
-    <div class="toolbar-right-actions">
+    <div class="view-toggle" role="group" :aria-label="translate('视图切换')">
       <button
-        v-if="canRefreshTerminal"
         type="button"
-        class="button compact-button refresh-history-button"
-        :class="{ 'has-new-activity': hasNewActivity }"
-        :disabled="busy || refreshingTerminal"
-        :title="hasNewActivity ? translate('检测到账户结余或成交变动，点击同步最新交易历史') : undefined"
-        @click="refreshTerminal()"
+        class="view-toggle-btn"
+        :class="{ active: viewMode === 'cards' }"
+        :aria-pressed="viewMode === 'cards'"
+        :title="translate('卡片视图')"
+        :aria-label="translate('卡片视图')"
+        @click="viewMode = 'cards'"
       >
-        <RefreshCw :size="14" :class="{ spin: refreshingTerminal }" />{{ refreshLabel }}
-        <span v-if="hasNewActivity" class="activity-dot" :aria-label="translate('有新交易')" />
+        <LayoutGrid :size="16" />
       </button>
-      <div class="view-toggle" role="group" :aria-label="translate('视图切换')">
-        <button
-          type="button"
-          class="view-toggle-btn"
-          :class="{ active: viewMode === 'cards' }"
-          :aria-pressed="viewMode === 'cards'"
-          :title="translate('卡片视图')"
-          :aria-label="translate('卡片视图')"
-          @click="viewMode = 'cards'"
-        >
-          <LayoutGrid :size="16" />
-        </button>
-        <button
-          type="button"
-          class="view-toggle-btn"
-          :class="{ active: viewMode === 'list' }"
-          :aria-pressed="viewMode === 'list'"
-          :title="translate('列表视图')"
-          :aria-label="translate('列表视图')"
-          @click="viewMode = 'list'"
-        >
-          <List :size="16" />
-        </button>
-      </div>
+      <button
+        type="button"
+        class="view-toggle-btn"
+        :class="{ active: viewMode === 'list' }"
+        :aria-pressed="viewMode === 'list'"
+        :title="translate('列表视图')"
+        :aria-label="translate('列表视图')"
+        @click="viewMode = 'list'"
+      >
+        <List :size="16" />
+      </button>
     </div>
   </div>
 
