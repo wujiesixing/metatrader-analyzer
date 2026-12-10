@@ -51,8 +51,14 @@ export interface GroupAggregation {
   hasAnyNewActivity: boolean
 }
 
-export function classifyWithRules<T extends Trade>(trade: T, rules: readonly StrategyRule[]): T {
-  const rule = rules.find((item) => item.prefixes.some((prefix) => trade.comment.startsWith(prefix)))
+export function classifyWithRules<T extends Trade>(
+  trade: T,
+  primaryRules: readonly StrategyRule[],
+  fallbackRules: readonly StrategyRule[] = [],
+): T {
+  const match = (rules: readonly StrategyRule[]) =>
+    rules.find((item) => item.prefixes.some((prefix) => trade.comment.startsWith(prefix)))
+  const rule = match(primaryRules) ?? match(fallbackRules)
   return rule ? { ...trade, strategy: rule.name } : trade
 }
 
@@ -201,6 +207,7 @@ export function aggregateAccountGroup(
   let liveCount = 0
   let hasAnyNewActivity = false
 
+  const groupRules = group.rules ?? []
   for (const member of members) {
     const name = savedAccountName(member)
     const { workspace, identity, bridgeSource } = member
@@ -216,14 +223,14 @@ export function aggregateAccountGroup(
     if (hasHistory || live) currencySet.add(memberCurrency)
 
     const memberTrades = workspace.trades.map((trade) => ({
-      ...classifyWithRules(trade, workspace.rules),
+      ...classifyWithRules(trade, groupRules, workspace.rules),
       sourceAccountId: member.id,
       sourceAccountName: name,
     }))
     trades.push(...memberTrades)
 
     const memberOpen = (report?.openPositions ?? []).map((pos) => ({
-      ...classifyWithRules(pos, workspace.rules),
+      ...classifyWithRules(pos, groupRules, workspace.rules),
       sourceAccountId: member.id,
       sourceAccountName: name,
     }))

@@ -5,26 +5,99 @@ import gzip
 import hashlib
 import ipaddress
 import json
+import math
 import re
 import secrets
 import ssl
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from bridge.branding import BRIDGE_VERSION
 from bridge.remote.terminal_reader import SOURCE_ID
 
 
 BRIDGE_PROTOCOL = "metatrader-analyzer-bridge"
 BRIDGE_ROUTE = "/v1/sources"
-ACCOUNTS_ROUTE = "/v1/accounts"
-ACCOUNT_ROUTE = re.compile(rf"{BRIDGE_ROUTE}/({SOURCE_ID.pattern})/account")
 SNAPSHOT_ROUTE = re.compile(rf"{BRIDGE_ROUTE}/({SOURCE_ID.pattern})/snapshot")
 LOCAL_HOST, LOCAL_PORT = "127.0.0.1", 8765
 ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 MAX_SOURCES = 100
 GZIP_MIN_BYTES = 1024
+AUTH_MAX_FAILURES = 5
+AUTH_BASE_LOCKOUT = 5.0
+AUTH_MAX_LOCKOUT = 300.0
+AUTH_FAILURE_WINDOW = 300.0
+AUTH_MAX_TRACKED_CLIENTS = 1024
+
+
+class AuthRateLimiter:
+    """Rate-limit repeated invalid pairing codes per client IP with exponential backoff."""
+
+    def __init__(
+        self,
+        *,
+        max_failures=AUTH_MAX_FAILURES,
+        base_lockout=AUTH_BASE_LOCKOUT,
+        max_lockout=AUTH_MAX_LOCKOUT,
+        failure_window=AUTH_FAILURE_WINDOW,
+        max_clients=AUTH_MAX_TRACKED_CLIENTS,
+        clock=time.monotonic,
+    ):
+        self.max_failures = max_failures
+        self.base_lockout = base_lockout
+        self.max_lockout = max_lockout
+        self.failure_window = failure_window
+        self.max_clients = max_clients
+        self.clock = clock
+        self.entries = {}
+
+    def _prune(self, now):
+        expired = [
+            key for key, (_, last_seen, locked_until) in self.entries.items()
+            if locked_until <= now and now - last_seen > self.failure_window
+        ]
+        for key in expired:
+            del self.entries[key]
+        while len(self.entries) >= self.max_clients:
+            oldest = min(self.entries, key=lambda key: self.entries[key][1])
+            del self.entries[oldest]
+
+    def retry_after(self, client_ip):
+        now = self.clock()
+        entry = self.entries.get(client_ip)
+        if entry is None:
+            return 0
+        _, last_seen, locked_until = entry
+        if locked_until > now:
+            return max(1, math.ceil(locked_until - now))
+        if now - last_seen > self.failure_window:
+            del self.entries[client_ip]
+        return 0
+
+    def record_failure(self, client_ip):
+        now = self.clock()
+        entry = self.entries.get(client_ip)
+        if entry is not None and now - entry[1] <= self.failure_window:
+            failures = entry[0] + 1
+        else:
+            if client_ip not in self.entries and len(self.entries) >= self.max_clients:
+                self._prune(now)
+            failures = 1
+        locked_until = 0.0
+        retry = 0
+        if failures >= self.max_failures:
+            exponent = min(failures - self.max_failures, 10)
+            delay = min(self.max_lockout, self.base_lockout * (2 ** exponent))
+            locked_until = now + delay
+            retry = max(1, math.ceil(delay))
+        self.entries[client_ip] = (failures, now, locked_until)
+        return retry
+
+    def record_success(self, client_ip):
+        self.entries.pop(client_ip, None)
 
 
 def encode_json(data):
@@ -143,6 +216,7 @@ class RemoteReader:
         self.terminals = terminals
         self.read_slots = asyncio.Semaphore(2)
         self.roster_slot = asyncio.Semaphore(1)
+        self.auth_limiter = AuthRateLimiter()
 
     def authorized(self, headers):
         auth = headers.get(b"authorization", b"")
@@ -156,31 +230,8 @@ class RemoteReader:
     def roster(self, sources):
         return self.terminals.roster(sources)
 
-    def batch_accounts(self, sources):
-        return self.terminals.accounts(sources)
-
-    async def account_response(self, source_id):
-        missing_source = (404, b'{"code":"remote_source_not_found"}')
-        source = self.sources.get(source_id)
-        if source is None:
-            return missing_source
-        async with self.read_slots:
-            if self.sources.get(source_id) is not source:
-                return missing_source
-            state, info = await asyncio.to_thread(self.terminals.account, source)
-            status, data = (409, {"code": state}) if info is None else (
-                200, {"bridgeId": self.bridge_id, "sourceId": source_id, "platform": source.platform, **info},
-            )
-            try:
-                payload = await asyncio.to_thread(encode_json, data)
-            except (ValueError, RecursionError):
-                status, payload = 502, b'{"code":"terminal_unavailable"}'
-            if self.sources.get(source_id) is not source:
-                return missing_source
-            return status, payload
-
     async def snapshot_response(self, source_id, if_none_match=None):
-        missing_source = (404, b'{"code":"remote_source_not_found"}', [])
+        missing_source = (404, encode_json({"code": "remote_source_not_found", "bridgeVersion": BRIDGE_VERSION}), [])
         source = self.sources.get(source_id)
         if source is None:
             return missing_source
@@ -190,35 +241,45 @@ class RemoteReader:
             state, snapshot = await asyncio.to_thread(self.terminals.snapshot, source)
             extra_headers = []
             if snapshot is None:
-                status, data = 409, {"code": state}
+                status, data = 409, {"code": state, "bridgeVersion": BRIDGE_VERSION}
                 try:
                     payload = await asyncio.to_thread(encode_json, data)
                 except (ValueError, RecursionError):
-                    status, payload = 502, b'{"code":"history_unavailable"}'
+                    status = 502
+                    payload = encode_json({"code": "history_unavailable", "bridgeVersion": BRIDGE_VERSION})
             else:
                 def build_snapshot_payload():
-                    body = {"bridgeId": self.bridge_id, "sourceId": source_id, "platform": source.platform, **snapshot}
-                    encoded = encode_json(body)
+                    snap = snapshot["snapshot"]
+                    captured_at = snap.get("capturedAt", "")
+                    stable_items = {k: v for k, v in snap.items() if k != "capturedAt"}
+                    # Encode the large history payload once and reuse those bytes for both ETag and response body.
+                    stable_json = encode_json(stable_items)
+                    etag = '"' + hashlib.sha256(
+                        f"{self.bridge_id}:{source_id}:{source.platform}:".encode("ascii") + stable_json,
+                    ).hexdigest()[:32] + '"'
+                    snap_json = stable_json[:-1] + b',"capturedAt":' + encode_json(captured_at) + b"}"
+                    prefix = encode_json({
+                        "bridgeVersion": BRIDGE_VERSION,
+                        "bridgeId": self.bridge_id,
+                        "sourceId": source_id,
+                        "platform": source.platform,
+                        "captured": snapshot["captured"],
+                    })
+                    encoded = prefix[:-1] + b',"snapshot":' + snap_json + b"}"
                     if len(encoded) > MAX_SNAPSHOT_BYTES:
                         raise ValueError("History exceeds the response size limit.")
-                    snap = snapshot.get("snapshot", {})
-                    fingerprint = encode_json({
-                        "bridgeId": self.bridge_id, "sourceId": source_id, "platform": source.platform,
-                        **{k: v for k, v in snap.items() if k != "capturedAt"},
-                    })
-                    etag = '"' + hashlib.sha256(fingerprint).hexdigest()[:32] + '"'
                     return encoded, etag
 
                 try:
                     payload, etag = await asyncio.to_thread(build_snapshot_payload)
                 except (ValueError, RecursionError):
-                    status, payload = 502, b'{"code":"history_unavailable"}'
+                    status = 502
+                    payload = encode_json({"code": "history_unavailable", "bridgeVersion": BRIDGE_VERSION})
                 else:
                     captured_header = str(snapshot["captured"]).encode("ascii")
                     extra_headers.extend([
                         (b"etag", etag.encode("ascii")),
                         (b"x-bridge-captured", captured_header),
-                        (b"access-control-expose-headers", b"ETag, X-Bridge-Captured"),
                     ])
                     if matches_etag(if_none_match, etag):
                         status, payload = 304, b""
@@ -238,27 +299,28 @@ class RemoteReader:
             allowed_origin = b"*"
         method = scope["method"]
         path = scope["path"]
-        account_match = ACCOUNT_ROUTE.fullmatch(path)
         snapshot_match = SNAPSHOT_ROUTE.fullmatch(path)
-        valid_path = path in (BRIDGE_ROUTE, ACCOUNTS_ROUTE) or account_match is not None or snapshot_match is not None
+        valid_path = path == BRIDGE_ROUTE or snapshot_match is not None
         response_headers = [
             (b"cache-control", b"no-store"), (b"vary", b"Origin, Accept-Encoding"),
             (b"x-content-type-options", b"nosniff"),
+            (b"x-bridge-version", BRIDGE_VERSION.encode("ascii")),
         ]
         if allowed_origin:
             response_headers.append((b"access-control-allow-origin", allowed_origin))
+            response_headers.append((b"access-control-expose-headers", b"X-Bridge-Version, ETag, X-Bridge-Captured"))
         status, data = 200, None
         if (
             scope["scheme"] != self.scheme or not allowed_origin
             or headers.get(b"host", b"").lower() != self.authority.encode("ascii")
         ):
-            status, data = 403, {"code": "remote_origin_forbidden"}
+            status, data = 403, {"code": "remote_origin_forbidden", "bridgeVersion": BRIDGE_VERSION}
         elif not valid_path or scope["query_string"]:
-            status, data = 404, {"code": "route_not_found"}
+            status, data = 404, {"code": "route_not_found", "bridgeVersion": BRIDGE_VERSION}
         elif method == "OPTIONS":
             requested_headers = set(headers.get(b"access-control-request-headers", b"").lower().replace(b" ", b"").split(b","))
             if headers.get(b"access-control-request-method") != b"GET" or requested_headers - {b"authorization", b"if-none-match", b""}:
-                status, data = 403, {"code": "remote_origin_forbidden"}
+                status, data = 403, {"code": "remote_origin_forbidden", "bridgeVersion": BRIDGE_VERSION}
             else:
                 status = 204
                 allow_headers = b"Authorization, If-None-Match" if b"if-none-match" in requested_headers else b"Authorization"
@@ -270,55 +332,53 @@ class RemoteReader:
                 if self.scheme == "http" and headers.get(b"access-control-request-private-network") == b"true":
                     response_headers.append((b"access-control-allow-private-network", b"true"))
         elif method != "GET" or headers.get(b"content-length", b"0") != b"0" or b"transfer-encoding" in headers:
-            status, data = 405, {"code": "remote_read_only"}
-        elif not self.authorized(headers):
-            status, data = 401, {"code": "remote_key_invalid"}
-        elif path == BRIDGE_ROUTE:
-            async with self.roster_slot:
-                sources = self.sources
-                pending = self.pending_sources
-                selected = (*sources.values(), *pending.values())
-                listed = await asyncio.to_thread(self.roster, selected) if selected else []
-                current = self.sources
-                data = {
-                    "protocol": BRIDGE_PROTOCOL,
-                    "version": 1,
-                    "bridgeId": self.bridge_id,
-                    "sources": [item for item in listed if item["id"] in sources
-                                and current.get(item["id"]) is sources[item["id"]]],
-                }
-                if pending:
-                    current_pending = self.pending_sources
-                    # A selected terminal can report problems before a remote account is bound.
-                    data["pending"] = [
-                        {key: item[key] for key in ("id", "label", "platform", "status", "checkedAt")}
-                        for item in listed
-                        if item["id"] in pending and current_pending.get(item["id"]) == pending[item["id"]]
-                    ]
-        elif path == ACCOUNTS_ROUTE:
-            async with self.roster_slot:
-                sources = self.sources
-                selected = tuple(sources.values())
-                listed = await asyncio.to_thread(self.batch_accounts, selected) if selected else []
-                current = self.sources
-                data = {
-                    "protocol": BRIDGE_PROTOCOL,
-                    "version": 1,
-                    "bridgeId": self.bridge_id,
-                    "accounts": [item for item in listed if item["id"] in sources
-                                 and current.get(item["id"]) is sources[item["id"]]],
-                }
-        elif account_match is not None:
-            status, payload = await self.account_response(account_match.group(1))
-            await self.respond(send, status, response_headers, payload, use_gzip=accepts_gzip(headers))
-            return
+            status, data = 405, {"code": "remote_read_only", "bridgeVersion": BRIDGE_VERSION}
         else:
-            status, payload, extra_headers = await self.snapshot_response(
-                snapshot_match.group(1), headers.get(b"if-none-match"),
-            )
-            response_headers.extend(extra_headers)
-            await self.respond(send, status, response_headers, payload, use_gzip=accepts_gzip(headers))
-            return
+            client = scope.get("client")
+            client_ip = str(client[0]) if isinstance(client, (list, tuple)) and client and client[0] else "unknown"
+            retry_after = self.auth_limiter.retry_after(client_ip)
+            if retry_after > 0:
+                status, data = 429, {"code": "remote_rate_limited", "bridgeVersion": BRIDGE_VERSION}
+                response_headers.append((b"retry-after", str(retry_after).encode("ascii")))
+            elif not self.authorized(headers):
+                lockout = self.auth_limiter.record_failure(client_ip)
+                if lockout > 0:
+                    status, data = 429, {"code": "remote_rate_limited", "bridgeVersion": BRIDGE_VERSION}
+                    response_headers.append((b"retry-after", str(lockout).encode("ascii")))
+                else:
+                    status, data = 401, {"code": "remote_key_invalid", "bridgeVersion": BRIDGE_VERSION}
+            else:
+                self.auth_limiter.record_success(client_ip)
+                if path == BRIDGE_ROUTE:
+                    async with self.roster_slot:
+                        sources = self.sources
+                        pending = self.pending_sources
+                        selected = (*sources.values(), *pending.values())
+                        listed = await asyncio.to_thread(self.roster, selected) if selected else []
+                        current = self.sources
+                        data = {
+                            "protocol": BRIDGE_PROTOCOL,
+                            "version": 1,
+                            "bridgeVersion": BRIDGE_VERSION,
+                            "bridgeId": self.bridge_id,
+                            "sources": [item for item in listed if item["id"] in sources
+                                        and current.get(item["id"]) is sources[item["id"]]],
+                        }
+                        if pending:
+                            current_pending = self.pending_sources
+                            # A selected terminal can report problems before a remote account is bound.
+                            data["pending"] = [
+                                {key: item[key] for key in ("id", "label", "platform", "status", "checkedAt")}
+                                for item in listed
+                                if item["id"] in pending and current_pending.get(item["id"]) == pending[item["id"]]
+                            ]
+                else:
+                    status, payload, extra_headers = await self.snapshot_response(
+                        snapshot_match.group(1), headers.get(b"if-none-match"),
+                    )
+                    response_headers.extend(extra_headers)
+                    await self.respond(send, status, response_headers, payload, use_gzip=accepts_gzip(headers))
+                    return
         payload = encode_json(data) if data is not None else b""
         await self.respond(send, status, response_headers, payload, use_gzip=accepts_gzip(headers))
 

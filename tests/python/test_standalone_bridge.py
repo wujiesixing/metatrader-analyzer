@@ -117,7 +117,7 @@ class LocalReaderTests(unittest.IsolatedAsyncioTestCase):
         self.api.after_orders = lambda: setattr(self.api.accounts[self.first.terminal], "login", 987)
         status, _, body = await self.request(f"{BRIDGE_ROUTE}/{self.sources[0].id}/snapshot")
         self.assertEqual(status, 409)
-        self.assertEqual(body, {"code": "account_mismatch"})
+        self.assertEqual(body["code"], "account_mismatch")
 
     async def test_stopped_terminal_stays_listed_without_sdk_connection(self):
         self.running.pop(self.paths[0])
@@ -125,5 +125,5 @@ class LocalReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((roster["sources"][0]["status"], roster["sources"][0]["login"]), ("offline", ""))
         status, _, body = await self.request(f"{BRIDGE_ROUTE}/{self.sources[0].id}/snapshot")
         self.assertEqual(status, 409)
-        self.assertEqual(body, {"code": "offline"})
+        self.assertEqual(body["code"], "offline")
         self.assertTrue(all(path == self.second.terminal for path, _ in self.api.connections))

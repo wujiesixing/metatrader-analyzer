@@ -6,29 +6,30 @@ from dataclasses import dataclass
 from http.client import HTTPException
 from urllib.request import Request, urlopen
 
-from bridge.branding import BRIDGE_FILE_STEM, WEBSITE_URL
+from bridge.branding import BRIDGE_FILE_STEM, BRIDGE_VERSION as VERSION, WEBSITE_URL
 
-VERSION = "1.3.0"
 DOWNLOAD_BASE = WEBSITE_URL + "bridge-downloads/"
 MANIFEST_LIMIT = 16_384
 SHA256 = re.compile(r"[0-9a-f]{64}")
-PACKAGE_SUFFIXES = {
-    "windows": ("Windows-x64", "exe"),
-    "mac": ("macOS-Wine", "zip"),
-    "linux": ("Linux-Wine", "tar.gz"),
-    "python": ("Python", "py"),
+FIXED_PACKAGES = {
+    "windows": f"{BRIDGE_FILE_STEM}.exe",
+    "mac": f"{BRIDGE_FILE_STEM}-macOS-Wine.zip",
+    "linux": f"{BRIDGE_FILE_STEM}-Linux-Wine.tar.gz",
+    "python": f"{BRIDGE_FILE_STEM}.py",
 }
-VERSIONED_PACKAGE = re.compile("|".join(
+LEGACY_VERSIONED_PACKAGE = re.compile("|".join(
     rf"{BRIDGE_FILE_STEM}-{platform}-[0-9]+\.[0-9]+\.[0-9]+\.{re.escape(extension)}"
-    for platform, extension in PACKAGE_SUFFIXES.values()
+    for platform, extension in (
+        ("Windows-x64", "exe"),
+        ("macOS-Wine", "zip"),
+        ("Linux-Wine", "tar.gz"),
+        ("Python", "py"),
+    )
 ))
 
 
-def package_names(version):
-    return {
-        key: f"{BRIDGE_FILE_STEM}-{platform}-{version}.{extension}"
-        for key, (platform, extension) in PACKAGE_SUFFIXES.items()
-    }
+def package_names(_version=None):
+    return dict(FIXED_PACKAGES)
 
 
 def version_parts(version):
@@ -38,9 +39,9 @@ def version_parts(version):
 
 
 def remove_previous_packages(directory):
-    keep = set(package_names(VERSION).values())
+    keep = set(package_names().values())
     for path in directory.glob("*"):
-        if path.name not in keep and path.is_file() and VERSIONED_PACKAGE.fullmatch(path.name):
+        if path.name not in keep and path.is_file() and LEGACY_VERSIONED_PACKAGE.fullmatch(path.name):
             path.unlink(missing_ok=True)
 
 

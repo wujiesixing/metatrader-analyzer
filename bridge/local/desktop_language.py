@@ -87,6 +87,10 @@ ZH = {
     "The MT4 indicator path points outside its data folder.": "MT4 指标安装路径不在终端的数据目录内。",
     "Could not install the MT4 reader.": "无法安装 MT4 读取器。",
     "Could not prepare the MT4 reader.": "无法准备 MT4 读取器。",
+    "Outdated MT4 reader ({version}) detected for {terminals}. Update via MT4 reader setup and reattach MetaTraderAnalyzerReader to the chart.":
+        "检测到 {terminals} 的 MT4 读取器不是最新版本（最新 {version}）。请点「设置 MT4 读取器」更新，并在 MT4 图表重新挂载 MetaTraderAnalyzerReader。",
+    "MT4 reader update ({version}) available for {terminals}. Select MT4 reader setup to install the latest version.":
+        "{terminals} 有新版 MT4 读取器（{version}）可用，请点「设置 MT4 读取器」安装更新。",
     ("In MT4, refresh Navigator > Indicators and attach MetaTraderAnalyzerReader to one chart. "
      "Select All History in Account History to read the full available history."):
         "在 MT4 的「导航器 → 指标」中刷新列表，将 MetaTraderAnalyzerReader 挂载到一个图表。"

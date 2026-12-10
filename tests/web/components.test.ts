@@ -162,7 +162,7 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       if (name === 'layout/LocalDataNotice') assert.match(html, /<dt\b[^>]*>MetaTrader Analyzer Bridge<\/dt>/)
       if (name === 'import/TerminalConnectDialog') {
         assert.match(html, /MetaTrader Analyzer Bridge/)
-        assert.match(html, /href="[^"]*\/bridge-downloads\/MetaTraderAnalyzerBridge-Python-[\d.]+\.py"/)
+        assert.match(html, /href="[^"]*\/bridge-downloads\/MetaTraderAnalyzerBridge\.py"/)
         assert.match(html, /获取终端账户/)
         assert.doesNotMatch(html, /选择账户|读取账户/)
       }
@@ -208,18 +208,20 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       workspace: { trades: [], report: null, rules: [], account: 'Example linked account', currency: 'USD', initial: 5000, sourceMode: 'deals' },
     }
     const browserData = JSON.stringify({ accounts: [linked], activeId: id })
+    const { default: DashboardPage } = await server.ssrLoadModule('/src/pages/DashboardPage.vue')
+    const { default: TradesPage } = await server.ssrLoadModule('/src/pages/TradesPage.vue')
     const app = createSSRApp({
       setup() {
         provideTradeWorkspace(createTradeWorkspace({ storage: {
           getItem: (key: string) => key === 'metatrader-analyzer-accounts' ? browserData : null,
           setItem() {},
         } }))
-        return () => [h(AppSidebar), h(PageHeading)]
+        return () => [h(AppSidebar), h(PageHeading), h(DashboardPage), h(TradesPage)]
       },
     })
     const html = await renderToString(app)
     assert.match(html.match(/<small>([^<]*)<\/small>/)?.[1] ?? '', /Example-Live.*127\.0\.0\.1:8765/)
-    assert.ok(/刷新交易历史/.test(html), 'Empty linked account offers history refresh on the dashboard')
+    assert.ok(/刷新交易历史/.test(html), 'Filter panel and dashboard offer history refresh for linked accounts')
     assert.ok(!html.includes('<span class="tag">导入的报告</span>'))
 
     const fetchBefore = globalThis.fetch

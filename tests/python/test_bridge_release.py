@@ -55,14 +55,19 @@ class BridgeReleaseTests(unittest.TestCase):
 
     def test_build_cleanup_keeps_current_packages_and_unrelated_files(self):
         keep = {*package_names(VERSION).values(), "my-backup.exe", "manifest.json"}
-        previous = set(package_names("0.9.0").values())
+        previous = {
+            "MetaTraderAnalyzerBridge-Windows-x64-0.9.0.exe",
+            "MetaTraderAnalyzerBridge-macOS-Wine-0.9.0.zip",
+            "MetaTraderAnalyzerBridge-Linux-Wine-0.9.0.tar.gz",
+            "MetaTraderAnalyzerBridge-Python-0.9.0.py",
+        }
         package = Path(__file__).resolve().parents[2] / "package.json"
         self.assertEqual(VERSION, json.loads(package.read_text(encoding="utf-8"))["version"])
         self.assertEqual(package_names(VERSION), {
-            "windows": f"MetaTraderAnalyzerBridge-Windows-x64-{VERSION}.exe",
-            "mac": f"MetaTraderAnalyzerBridge-macOS-Wine-{VERSION}.zip",
-            "linux": f"MetaTraderAnalyzerBridge-Linux-Wine-{VERSION}.tar.gz",
-            "python": f"MetaTraderAnalyzerBridge-Python-{VERSION}.py",
+            "windows": "MetaTraderAnalyzerBridge.exe",
+            "mac": "MetaTraderAnalyzerBridge-macOS-Wine.zip",
+            "linux": "MetaTraderAnalyzerBridge-Linux-Wine.tar.gz",
+            "python": "MetaTraderAnalyzerBridge.py",
         })
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory)
@@ -90,7 +95,7 @@ class PublishBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "release tag must be"):
             release_assets(self.directory, f"v{NEWER_VERSION}")
         self.files[3].unlink()
-        with self.assertRaisesRegex(ValueError, r"missing downloads.*MetaTraderAnalyzerBridge-Python"):
+        with self.assertRaisesRegex(ValueError, r"missing downloads.*MetaTraderAnalyzerBridge\.py"):
             release_assets(self.directory, self.tag)
 
     def test_release_rejects_development_downloads_with_the_same_version(self):

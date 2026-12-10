@@ -194,24 +194,15 @@ test('远程同号异服独立读取，连接时只拉取实时账号，历史�
     assert.equal(url.origin, address)
     paths.push(url.pathname)
     if (url.pathname === '/v1/sources') {
-      return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [a, b] })
-    }
-    if (url.pathname === '/v1/accounts') {
       return Response.json({
         bridgeId,
+        bridgeVersion: '1.4.0',
         protocol: 'metatrader-analyzer-bridge',
         version: 1,
-        accounts: [
-          { id: a.id, platform: a.platform, status: 'ready', captured: 200, account: liveAccount(a, 100) },
-          { id: b.id, platform: b.platform, status: 'ready', captured: 200, account: liveAccount(b, 200) },
+        sources: [
+          { ...a, account: liveAccount(a, 100) },
+          { ...b, account: liveAccount(b, 200) },
         ],
-      })
-    }
-    if (url.pathname.endsWith('/account')) {
-      const target = url.pathname.includes('/a/') ? a : b
-      return Response.json({
-        bridgeId, sourceId: target.id, platform: target.platform, captured: 200,
-        account: liveAccount(target, target.id === a.id ? 100 : 200),
       })
     }
     return Response.json(url.pathname.endsWith('/a/snapshot') ? accountA : accountB)
@@ -220,17 +211,19 @@ test('远程同号异服独立读取，连接时只拉取实时账号，历史�
     const workspace = scope.run(() => createTradeWorkspace({ storage: browserStorage(storage) }))!
     assert.equal(await workspace.loadBridgeAccounts({ ...remoteConnection, pairingCode: secret }), true)
     assert.deepEqual([...storage.keys()].filter((key) => storage.get(key)?.includes(secret)), [connectionsKey])
-    // 2 个终端自动创建默认分组并选中该组，同时只走分类 2 批量拉取实时结余（不自动拉历史）。
+    // 2 个终端自动创建默认分组并选中该组，单次 /v1/sources 同时拿齐状态与实时结余（零额外请求）。
     assert.ok(isGroupId(workspace.activeAccountId.value))
     assert.equal(workspace.report.value?.balance, 300)
-    assert.deepEqual(paths, ['/v1/sources', '/v1/accounts'])
+    assert.deepEqual(paths, ['/v1/sources'])
     assert.deepEqual(
       workspace.accountOptions.value.filter((item) => !item.isGroup).map((item) => item.id),
       [terminalAccountId(a), terminalAccountId(b)],
     )
 
     const currentBalance = () => workspace.report.value?.balance
+    // 切换账户 0 网络请求，直接从合并缓存读取实时结余。
     await workspace.switchAccount(terminalAccountId(a))
+    assert.deepEqual(paths, ['/v1/sources'])
     assert.equal(workspace.activeIdentity.value?.server, a.server)
     assert.equal(workspace.report.value, null)
     assert.equal(workspace.activeLiveAccount.value?.balance, 100)
@@ -288,25 +281,15 @@ test('首账户暂不可读时保留全部可识别账户，重开后仍按终�
     const path = new URL(String(input)).pathname
     paths.push(path)
     if (path === '/v1/sources') return Response.json({
-      bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [last, duplicate, first, blank],
+      bridgeId, bridgeVersion: '1.4.0', protocol: 'metatrader-analyzer-bridge', version: 1,
+      sources: [{ ...last, account: liveAccount(last, 200) }, duplicate, first, blank],
     })
-    if (path === '/v1/accounts') {
+    if (path === '/v1/sources/a/snapshot') {
       const registered = JSON.parse(items.get(key)!)
       assert.deepEqual(registered.accounts.filter((item: { id: string }) => item.id !== 'local')
         .map((item: { id: string }) => item.id), [terminalAccountId(first), terminalAccountId(last)])
-      return Response.json({
-        bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
-        accounts: [
-          { id: first.id, platform: first.platform, status: 'offline', captured: 0, account: null },
-          { id: last.id, platform: last.platform, status: 'ready', captured: 240, account: liveAccount(last, 200) },
-        ],
-      })
+      return Response.json({ code: 'offline' }, { status: 409 })
     }
-    if (path === '/v1/sources/a/account') return Response.json({ code: 'offline' }, { status: 409 })
-    if (path === '/v1/sources/b/account') {
-      return Response.json({ bridgeId, sourceId: last.id, platform: last.platform, captured: 240, account: liveAccount(last, 200) })
-    }
-    if (path === '/v1/sources/a/snapshot') return Response.json({ code: 'offline' }, { status: 409 })
     assert.equal(path, '/v1/sources/b/snapshot')
     return Response.json({ bridgeId, sourceId: last.id, captured: 240, platform: last.platform, snapshot: snapshot(last, 200) })
   })
@@ -315,7 +298,7 @@ test('首账户暂不可读时保留全部可识别账户，重开后仍按终�
   assert.equal(await workspace.loadBridgeAccounts({ ...localConnection, pairingCode: 'a'.repeat(43), remember: false }), true)
   assert.equal(workspace.terminalOpen.value, false)
   assert.ok(isGroupId(workspace.activeAccountId.value))
-  assert.deepEqual(paths, ['/v1/sources', '/v1/accounts'])
+  assert.deepEqual(paths, ['/v1/sources'])
   const expectedIds = [terminalAccountId(first), terminalAccountId(last)]
   assert.deepEqual(workspace.accountOptions.value.filter((item) => !item.isGroup).map(({ id }) => id), expectedIds)
 

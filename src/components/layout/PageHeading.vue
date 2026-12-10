@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Upload, Cable, RefreshCw, X } from 'lucide-vue-next'
+import { Upload, Cable, X } from 'lucide-vue-next'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { titles } from '../../config/navigation.ts'
 import { language, translate } from '../../i18n.ts'
@@ -18,16 +18,15 @@ const {
   groupAggregation,
   refreshingTerminal,
   refreshingLive,
-  refreshTerminal,
   groupRefreshProgress,
   cancelGroupRefresh,
   lastRefresh,
   activeLiveTimestamp,
-  hasNewActivity,
   activeRefreshError,
   activeBridgeSource,
   activeBridgeEndpoint,
   flatBridgeAlerts,
+  outdatedBridgeNotices,
 } = useTradeWorkspace()
 
 const timeLocale = computed(() => (language.value === 'zh' ? 'zh-CN' : 'en'))
@@ -36,10 +35,8 @@ const showRefreshPanel = computed(() =>
   Boolean(activeBridgeSource.value) ||
   refreshingTerminal.value ||
   Boolean(activeRefreshError.value) ||
-  flatBridgeAlerts.value.length > 0,
-)
-const refreshLabel = computed(() =>
-  isGroupView.value ? translate('刷新组内历史') : translate('刷新交易历史'),
+  flatBridgeAlerts.value.length > 0 ||
+  outdatedBridgeNotices.value.length > 0,
 )
 </script>
 
@@ -50,18 +47,6 @@ const refreshLabel = computed(() =>
       <p>{{ translate(titles[page][1]) }}</p>
     </div>
     <div v-if="page !== 'dashboard' || trades.length || report || activeBridgeSource || isGroupView" class="heading-actions">
-      <button
-        v-if="canRefreshTerminal"
-        type="button"
-        class="button refresh-history-button"
-        :class="{ 'has-new-activity': hasNewActivity }"
-        :disabled="busy || refreshingTerminal"
-        :title="hasNewActivity ? translate('检测到账户结余或成交变动，点击同步最新交易历史') : undefined"
-        @click="refreshTerminal()"
-      >
-        <RefreshCw :size="15" :class="{ spin: refreshingTerminal }" />{{ refreshLabel }}
-        <span v-if="hasNewActivity" class="activity-dot" :aria-label="translate('有新交易')" />
-      </button>
       <button type="button" class="button" :disabled="busy" @click="openImport">
         <Upload :size="16" />{{ translate('导入报告') }}
       </button>
@@ -128,6 +113,26 @@ const refreshLabel = computed(() =>
         <template v-else>
           <strong>{{ alert.host }} · {{ alert.terminalLabel }}</strong> · {{ alert.message }}
         </template>
+      </li>
+    </ul>
+    <ul v-if="outdatedBridgeNotices.length" class="bridge-update-notices" role="status">
+      <li v-for="item in outdatedBridgeNotices" :key="item.address">
+        <strong>{{ item.host }}</strong> ·
+        {{ item.currentVersion
+          ? translate('桥接程序版本较旧（当前 {current}，最新 {latest}），建议更新。', {
+            current: item.currentVersion,
+            latest: item.latestVersion,
+          })
+          : translate('桥接程序版本较旧（最新 {latest}），建议更新。', {
+            latest: item.latestVersion,
+          }) }}
+        <button
+          type="button"
+          class="alert-action-link"
+          @click="openTerminalConnection(item.address)"
+        >
+          {{ translate('下载新版') }}
+        </button>
       </li>
     </ul>
   </div>

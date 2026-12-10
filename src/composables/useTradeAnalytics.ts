@@ -269,17 +269,24 @@ export function useTradeAnalytics(
   const pct = (v: number) => `${formatNum(v)}%`
   const compactPct = (v: number) => Number.isFinite(v) ? `${compactNum(v)}%` : pct(v)
 
-  const kpis = computed<KpiItem[]>(() => [
-    {
-      label: translate('总交易数'),
-      value: compactCount(stats.value.count),
-      fullValue: count(stats.value.count),
-      detail: translate('多单 {long} / 空单 {short}', {
-        long: compactCount(activeTrades.value.filter((t) => t.direction === 'buy').length),
-        short: compactCount(activeTrades.value.filter((t) => t.direction === 'sell').length),
-      }),
-      color: 'blue',
-    },
+  const kpis = computed<KpiItem[]>(() => {
+    let longCount = 0
+    let shortCount = 0
+    for (const trade of activeTrades.value) {
+      if (trade.direction === 'buy') longCount++
+      else shortCount++
+    }
+    return [
+      {
+        label: translate('总交易数'),
+        value: compactCount(stats.value.count),
+        fullValue: count(stats.value.count),
+        detail: translate('多单 {long} / 空单 {short}', {
+          long: compactCount(longCount),
+          short: compactCount(shortCount),
+        }),
+        color: 'blue',
+      },
     {
       label: translate('胜率'),
       value: compactPct(stats.value.winRate),
@@ -332,7 +339,8 @@ export function useTradeAnalytics(
       detail: translate('每笔净盈亏均值'),
       color: stats.value.expectancy >= 0 ? 'green' : 'red',
     },
-  ])
+    ]
+  })
   const orderedTrades = computed(() => [...filtered.value].sort((a, b) => b.time.localeCompare(a.time)))
   const tableTrades = computed(() => {
     const keyword = search.value.toLowerCase()

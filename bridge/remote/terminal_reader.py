@@ -13,17 +13,16 @@ from threading import Lock
 from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from bridge.branding import BRIDGE_FILE_STEM
+from bridge.branding import BRIDGE_FILE_STEM, MT4_READER_VERSION
 from bridge.mt5_history import account_payload, current_account, read_history, snapshot_payload, timestamp
 from bridge.remote.windows_terminals import prevent_terminal_launch, running_terminals, terminal_started_at
 
 
 SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 IPC_TIMEOUT = 4000
-HEALTH_PROBE_INTERVAL = 12
-ACCOUNT_CACHE_AGE = 4
+HEALTH_PROBE_INTERVAL = 25
 HEALTH_IPC_TIMEOUT = 800
-HEALTH_SCAN_BUDGET = 0.75
+HEALTH_SCAN_BUDGET = 1.5
 MT4_ACCOUNT_MAX_AGE = 8
 MT4_HISTORY_TIMEOUT = 10
 MT4_MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
@@ -145,6 +144,7 @@ class TerminalHealth:
     identity: dict | None
     account: dict | None = None
     watermark: dict | None = None
+    reader_version: str | None = None
 
 
 def safe_account_payload(account):
@@ -364,8 +364,11 @@ class ReadOnlyTerminals:
         for path in paths:
             heartbeat = mt4_ipc_directory(path) / "account.json"
             watermark = None
+            reader_version = ""
             try:
                 value = read_mt4_file(heartbeat, 16_384, earliest=started)
+                if isinstance(value, dict) and isinstance(value.get("readerVersion"), str):
+                    reader_version = value["readerVersion"].strip()[:32]
                 account = mt4_account(value, executable, path)
                 watermark = mt4_watermark(value)
             except TerminalError as error:
@@ -374,16 +377,16 @@ class ReadOnlyTerminals:
                 account = error
             except (OSError, ValueError, OverflowError, RecursionError):
                 continue
-            active.append((account, path, watermark))
+            active.append((account, path, watermark, reader_version))
         self.check_process(executable, pid)
         if not active:
             raise TerminalError("mt4_indicator_required", "Attach the read-only indicator to the signed-in MT4 terminal.")
         if len(active) != 1 or expected_data_path is not None and active[0][1] != expected_data_path:
             raise TerminalError("terminal_mismatch", "The running MT4 data folder could not be determined uniquely.")
-        account, path, watermark = active[0]
+        account, path, watermark, reader_version = active[0]
         if isinstance(account, TerminalError):
             raise account
-        return account, path, started, watermark
+        return account, path, started, watermark, reader_version
 
     def mt4_pid(self, executable):
         if not (pid := self.processes().get(executable)):
@@ -395,13 +398,13 @@ class ReadOnlyTerminals:
             pid = self.mt4_pid(executable)
             fixed = isinstance(source, Source)
             expected_path = Path(source.data_path) if fixed else None
-            account, data_path, started, _ = self.mt4_active(executable, pid, expected_path)
+            account, data_path, started, _, _ = self.mt4_active(executable, pid, expected_path)
             if fixed and not source.matches(account):
                 raise TerminalError("account_mismatch", "The current MT4 account differs from this terminal's binding.")
             identity = mt4_identity(account)
 
             def check_current_account():
-                current, _, current_started, _ = self.mt4_active(executable, pid, data_path)
+                current, _, current_started, _, _ = self.mt4_active(executable, pid, data_path)
                 if current_started != started:
                     raise TerminalError("offline", "The selected MT4 process restarted during the read.")
                 if mt4_identity(current) != identity:
@@ -467,10 +470,10 @@ class ReadOnlyTerminals:
         executable = registered_executable(executable)
         if terminal_platform(executable) == "mt4":
             pid = expected_pid if expected_pid is not None else self.mt4_pid(executable)
-            account, data_path, _, watermark = self.mt4_active(executable, pid)
+            account, data_path, _, watermark, reader_version = self.mt4_active(executable, pid)
             identity = {"login": account["login"], "server": account["server"],
                         "terminal": str(executable), "data_path": str(data_path)}
-            return identity, account, watermark
+            return identity, account, watermark, reader_version
         with self.connection(executable, expected_pid, monitoring=monitoring) as pid:
             try:
                 account, data_path = self.active(executable)
@@ -479,18 +482,19 @@ class ReadOnlyTerminals:
             finally:
                 self.check_process(executable, pid)
             identity = {**current_account(account), "terminal": str(executable), "data_path": str(data_path)}
-            return identity, payload, watermark
+            return identity, payload, watermark, None
 
     def identify(self, executable, *, expected_pid=None, monitoring=False):
-        identity, _, _ = self._inspect_live(executable, expected_pid=expected_pid, monitoring=monitoring)
+        identity, _, _, _ = self._inspect_live(executable, expected_pid=expected_pid, monitoring=monitoring)
         return identity
 
     def probe_health(self, executable, pid):
         identity = None
         account = None
         watermark = None
+        reader_version = None
         try:
-            identity, account, watermark = self._inspect_live(executable, expected_pid=pid, monitoring=True)
+            identity, account, watermark, reader_version = self._inspect_live(executable, expected_pid=pid, monitoring=True)
             status = "ready"
         except TerminalError as error:
             if error.code == "checking":
@@ -500,7 +504,7 @@ class ReadOnlyTerminals:
             status = "terminal_unavailable"
         return TerminalHealth(
             pid, time.monotonic() + HEALTH_PROBE_INTERVAL, int(time.time()),
-            status, identity, account, watermark,
+            status, identity, account, watermark, reader_version,
         )
 
     def _source_health_status(self, source, sample):
@@ -513,108 +517,8 @@ class ReadOnlyTerminals:
                 status = "account_mismatch"
         return status
 
-    def account(self, source):
-        """Read lightweight live account metrics without history or open positions."""
-        try:
-            executable = registered_executable(source.terminal)
-            running = self.processes()
-            pid = running.get(executable)
-            if not pid:
-                return "offline", None
-            now_mono = time.monotonic()
-            with self.health_lock:
-                sample = self.health.get(executable)
-                if (sample is not None and sample.pid == pid and sample.status == "ready"
-                        and sample.account is not None
-                        and sample.valid_until - now_mono >= HEALTH_PROBE_INTERVAL - ACCOUNT_CACHE_AGE):
-                    status = self._source_health_status(source, sample)
-                    if status != "ready":
-                        return status, None
-                    return "ready", {
-                        "captured": sample.checked_at,
-                        "account": sample.account,
-                        **({"watermark": sample.watermark} if sample.watermark else {}),
-                    }
-            identity, payload, watermark = self._inspect_live(executable, expected_pid=pid, monitoring=False)
-            captured = int(time.time())
-            sample = TerminalHealth(
-                pid, time.monotonic() + HEALTH_PROBE_INTERVAL, captured, "ready", identity, payload, watermark,
-            )
-            with self.health_lock:
-                self.health[executable] = sample
-            status = self._source_health_status(source, sample)
-            if status != "ready":
-                return status, None
-            if payload is None:
-                return "terminal_unavailable", None
-            return "ready", {
-                "captured": captured,
-                "account": payload,
-                **({"watermark": watermark} if watermark else {}),
-            }
-        except TerminalError as error:
-            with self.health_lock:
-                self.health.pop(Path(source.terminal), None)
-            return error.code, None
-        except (OSError, ValueError, OverflowError, RecursionError):
-            return "terminal_unavailable", None
-
-    def accounts(self, sources):
-        """Batch-read lightweight live account metrics for multiple sources in one call."""
-        sources = tuple(sources)
-        with self.health_lock:
-            try:
-                running = self.processes()
-            except OSError:
-                running = None
-            if running is not None:
-                self.health = {path: sample for path, sample in self.health.items() if running.get(path) == sample.pid}
-                now = time.monotonic()
-                pending = {}
-                for source in sources:
-                    path = Path(source.terminal)
-                    sample = self.health.get(path)
-                    stale = sample is None or sample.valid_until <= now or (
-                        sample.status == "ready" and sample.account is None
-                    )
-                    if path in running and stale:
-                        pending[path] = sample.valid_until if sample else 0
-                for path in sorted(pending, key=pending.get):
-                    if time.monotonic() >= now + HEALTH_SCAN_BUDGET:
-                        break
-                    if sample := self.probe_health(path, running[path]):
-                        self.health[path] = sample
-            now = time.monotonic()
-            items = []
-            for source in sources:
-                executable = Path(source.terminal)
-                if running is None:
-                    status, captured, account, watermark = "terminal_unavailable", int(time.time()), None, None
-                elif executable in running:
-                    sample = self.health.get(executable)
-                    if sample and sample.valid_until > now:
-                        status = self._source_health_status(source, sample)
-                        captured = sample.checked_at
-                        account = sample.account if status == "ready" else None
-                        watermark = sample.watermark if status == "ready" else None
-                    else:
-                        status, captured, account, watermark = "checking", sample.checked_at if sample else 0, None, None
-                else:
-                    status, captured, account, watermark = "offline", int(time.time()), None, None
-                entry = {
-                    "id": source.id,
-                    "platform": source.platform,
-                    "status": status,
-                    "captured": captured,
-                    "account": account,
-                }
-                if watermark:
-                    entry["watermark"] = watermark
-                items.append(entry)
-        return items
-
     def roster(self, sources):
-        """Inspect terminal/account identity without requesting any trading history."""
+        """Inspect terminal/account health and lightweight live balance in one pass without reading history."""
         sources = tuple(sources)
         with self.health_lock:
             try:
@@ -642,29 +546,50 @@ class ReadOnlyTerminals:
             for source in sources:
                 executable = Path(source.terminal)
                 identity = None
+                account = None
+                watermark = None
+                reader_version = None
                 checked_at = int(time.time())
                 if running is None:
                     status = "terminal_unavailable"
                 elif executable in running:
                     sample = self.health.get(executable)
                     if sample and sample.valid_until > now:
-                        status, identity, checked_at = sample.status, sample.identity, sample.checked_at
+                        status = self._source_health_status(source, sample)
+                        identity = sample.identity
+                        checked_at = sample.checked_at
+                        if status == "ready":
+                            account = sample.account
+                            watermark = sample.watermark
+                        reader_version = sample.reader_version
                     else:
                         status, checked_at = "checking", sample.checked_at if sample else 0
                 else:
                     status = "offline"
                 if isinstance(source, Source):
                     login, server = source.login, source.server
-                    if identity and Path(identity["data_path"]) != Path(source.data_path):
-                        status = "terminal_mismatch"
-                    elif identity and not source.matches(identity):
-                        status = "account_mismatch"
                 elif identity:
                     login, server = identity["login"], identity["server"]
                 else:
                     login = server = ""
-                result.append({"id": source.id, "label": source.label, "platform": source.platform,
-                               "login": login, "server": server, "status": status, "checkedAt": checked_at})
+                entry = {
+                    "id": source.id,
+                    "label": source.label,
+                    "platform": source.platform,
+                    "login": login,
+                    "server": server,
+                    "status": status,
+                    "checkedAt": checked_at,
+                }
+                if account is not None:
+                    entry["account"] = account
+                if watermark:
+                    entry["watermark"] = watermark
+                if source.platform == "mt4" and reader_version is not None:
+                    entry["readerVersion"] = reader_version
+                    if reader_version != MT4_READER_VERSION:
+                        entry["readerOutdated"] = True
+                result.append(entry)
         return result
 
     def snapshot(self, source):

@@ -73,10 +73,10 @@ git push origin "v$releaseVersion"
 
 | Platform | Release file |
 | --- | --- |
-| Windows x64 | `MetaTraderAnalyzerBridge-Windows-x64-A.B.C.exe` |
-| macOS with Wine | `MetaTraderAnalyzerBridge-macOS-Wine-A.B.C.zip` |
-| Linux with Wine | `MetaTraderAnalyzerBridge-Linux-Wine-A.B.C.tar.gz` |
-| Windows x64 with Python | `MetaTraderAnalyzerBridge-Python-A.B.C.py` |
+| Windows x64 | `MetaTraderAnalyzerBridge.exe` |
+| macOS with Wine | `MetaTraderAnalyzerBridge-macOS-Wine.zip` |
+| Linux with Wine | `MetaTraderAnalyzerBridge-Linux-Wine.tar.gz` |
+| Windows x64 with Python | `MetaTraderAnalyzerBridge.py` |
 
 ## Project layout
 

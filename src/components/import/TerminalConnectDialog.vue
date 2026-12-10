@@ -76,7 +76,7 @@ watch(terminalOpen, async (open) => {
     if (!isRecord(manifest)) return
     const { version } = manifest
     if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) return
-    const files = bridgePackageNames(version)
+    const files = bridgePackageNames()
     if (!Object.entries(files).every(([platform, file]) => manifest[platform] === file)) return
     downloads.value = downloadOptions.map(({ platform, label }) => ({ label, file: files[platform] }))
   } catch {}

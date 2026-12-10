@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import {
   isMetaTraderPlatform,
   type AccountGroup,
@@ -5,7 +6,7 @@ import {
   type MetaTraderPlatform,
   type SavedWorkspace,
 } from '../../types/trading.ts'
-import { isRecord, parseSavedWorkspace } from '../workspaceValidation.ts'
+import { isRecord, isRule, parseSavedWorkspace } from '../workspaceValidation.ts'
 import { translate } from '../../i18n.ts'
 import { bridgeAddress, readBridgeSource, type BridgeSource } from './bridgeClient.ts'
 
@@ -130,6 +131,13 @@ export function readGroup(value: unknown): AccountGroup | null {
       return null
     }
   }
+  let rules: AccountGroup['rules']
+  if (value.rules !== undefined) {
+    if (!Array.isArray(value.rules) || !value.rules.every(isRule)) return null
+    if (value.rules.length) {
+      rules = value.rules.map((rule) => ({ name: rule.name, prefixes: [...rule.prefixes] }))
+    }
+  }
   const now = Date.now()
   const createdAt = typeof value.createdAt === 'number' && Number.isSafeInteger(value.createdAt) && value.createdAt > 0
     ? value.createdAt : now
@@ -139,6 +147,7 @@ export function readGroup(value: unknown): AccountGroup | null {
     id: value.id,
     name: value.name.trim(),
     accountIds,
+    ...(rules ? { rules } : {}),
     ...(address ? { bridgeAddress: address } : {}),
     ...(typeof value.autoSyncMembers === 'boolean' ? { autoSyncMembers: value.autoSyncMembers } : {}),
     createdAt,
@@ -208,6 +217,22 @@ export interface StorageSaveOptions {
   groups?: AccountGroup[]
   removedGroupIds?: readonly string[]
   dismissedBridgeGroups?: readonly string[]
+}
+
+/** 递归剥离 Vue Proxy，避免 IndexedDB structured clone 报错且免去全量 JSON.stringify/parse 开销。 */
+function stripProxies<T>(value: T): T {
+  const raw = toRaw(value)
+  if (raw === null || typeof raw !== 'object') return raw
+  if (Array.isArray(raw)) {
+    const copy = new Array(raw.length)
+    for (let i = 0; i < raw.length; i++) copy[i] = stripProxies(raw[i])
+    return copy as T
+  }
+  const copy: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(raw)) {
+    if (item !== undefined) copy[key] = stripProxies(item)
+  }
+  return copy as T
 }
 
 export function createLocalAccountStorage(factory = globalThis.indexedDB) {
@@ -310,20 +335,25 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
   ) {
     const { metaOnly = false, groups = [], removedGroupIds = [], dismissedBridgeGroups } = options
     const metaRecords: StoredAccountMeta[] = accounts.map((account) => {
-      const { trades: _trades, report: _report, ...metaWorkspace } = account.workspace
-      return JSON.parse(JSON.stringify({
-        id: account.id,
-        ...(account.identity ? { identity: account.identity } : {}),
-        ...(account.bridgeSource ? { bridgeSource: account.bridgeSource } : {}),
+      const rawAccount = toRaw(account)
+      const { trades: _trades, report: _report, ...metaWorkspace } = toRaw(rawAccount.workspace)
+      return stripProxies({
+        id: rawAccount.id,
+        ...(rawAccount.identity ? { identity: rawAccount.identity } : {}),
+        ...(rawAccount.bridgeSource ? { bridgeSource: rawAccount.bridgeSource } : {}),
         workspace: metaWorkspace,
-      })) as StoredAccountMeta
+      }) as StoredAccountMeta
     })
-    const historyRecords: AccountHistoryRecord[] = metaOnly ? [] : accounts.map((account) => JSON.parse(JSON.stringify({
-      id: account.id,
-      trades: account.workspace.trades,
-      report: account.workspace.report,
-    })) as AccountHistoryRecord)
-    const groupRecords: AccountGroup[] = groups.map((group) => JSON.parse(JSON.stringify(group)) as AccountGroup)
+    const historyRecords: AccountHistoryRecord[] = metaOnly ? [] : accounts.map((account) => {
+      const rawAccount = toRaw(account)
+      const rawWorkspace = toRaw(rawAccount.workspace)
+      return {
+        id: rawAccount.id,
+        trades: stripProxies(rawWorkspace.trades),
+        report: stripProxies(rawWorkspace.report),
+      }
+    })
+    const groupRecords: AccountGroup[] = groups.map((group) => stripProxies(group))
 
     const database = await open()
     const transaction = database.transaction(['accounts', 'accountHistory', 'groups', 'settings'], 'readwrite')

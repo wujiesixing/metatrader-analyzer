@@ -1,9 +1,10 @@
 // Copyright (c) 2026 wujiesixing. Distributed under the MIT License.
 #property strict
-#property version "1.10"
+#property version "1.20"
 #property indicator_chart_window
 #property indicator_buffers 0
 
+const string ReaderVersion = "1.20";
 const string Exchange = "MetaTraderAnalyzerBridge\\";
 const int TimerIntervalMs = 50;
 const uint HeartbeatIntervalMs = 1500;
@@ -69,6 +70,7 @@ string JsonNumber(const double value)
 string AccountEnvelope(const bool connected, const string login, const string server)
 {
    string envelope = "{\"format\":\"metatrader-analyzer-mt4\",\"version\":1"
+                     ",\"readerVersion\":" + JsonString(ReaderVersion) +
                      ",\"terminal\":" + JsonString(TerminalInfoString(TERMINAL_PATH)) +
                      ",\"dataPath\":" + JsonString(TerminalInfoString(TERMINAL_DATA_PATH)) +
                      ",\"connected\":" + (connected ? "true" : "false") + ",\"account\":";

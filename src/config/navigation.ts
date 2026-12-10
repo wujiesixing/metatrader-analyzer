@@ -32,7 +32,7 @@ export const nav: NavSection[] = [
   },
   {
     label: '管理',
-    items: [{ id: 'settings', name: '设置与备份', icon: Settings2 }],
+    items: [{ id: 'settings', name: '设置', icon: Settings2 }],
   },
 ]
 export const titles: Record<PageId, [string, string]> = {
@@ -42,5 +42,5 @@ export const titles: Record<PageId, [string, string]> = {
   strategies: ['策略管理', '按开仓备注前缀归类你的 EA 策略。'],
   analysis: ['绩效分析', '按时间、品种和策略查看交易表现。'],
   correlation: ['策略相关性', '比较策略或品种的盈亏和开仓时段。'],
-  settings: ['设置与备份', '管理账户参数和浏览器本地数据。'],
+  settings: ['设置', '管理账户分组、参数和浏览器本地数据。'],
 }

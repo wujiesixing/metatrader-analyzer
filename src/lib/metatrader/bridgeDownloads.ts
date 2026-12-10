@@ -1,12 +1,10 @@
-import { version } from '../../../package.json'
-
 const packagePrefix = 'MetaTraderAnalyzerBridge'
 
-export function bridgePackageNames(release = version) {
+export function bridgePackageNames() {
   return {
-    windows: `${packagePrefix}-Windows-x64-${release}.exe`,
-    mac: `${packagePrefix}-macOS-Wine-${release}.zip`,
-    linux: `${packagePrefix}-Linux-Wine-${release}.tar.gz`,
-    python: `${packagePrefix}-Python-${release}.py`,
+    windows: `${packagePrefix}.exe`,
+    mac: `${packagePrefix}-macOS-Wine.zip`,
+    linux: `${packagePrefix}-Linux-Wine.tar.gz`,
+    python: `${packagePrefix}.py`,
   }
 }

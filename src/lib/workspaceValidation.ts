@@ -120,7 +120,7 @@ function isReport(value: unknown): value is AccountReport {
         )))
   )
 }
-function isRule(value: unknown): value is StrategyRule {
+export function isRule(value: unknown): value is StrategyRule {
   return (
     isRecord(value) &&
     typeof value.name === 'string' && value.name.trim() !== '' &&

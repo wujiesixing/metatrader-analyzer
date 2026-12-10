@@ -1,4 +1,4 @@
-import { computed, reactive, ref } from 'vue'
+import { computed, markRaw, reactive, ref } from 'vue'
 import type { AccountGroup, SavedWorkspace, StorageAdapter } from '../types/trading.ts'
 import {
   canJoinGroup,
@@ -44,6 +44,19 @@ export function browserLocalStorage(): StorageAdapter | undefined {
     return globalThis.localStorage
   } catch {
     return undefined
+  }
+}
+
+/** 用 markRaw 包裹大体积只读历史数组与报告对象，避免 Vue 为上万笔交易递归建 Proxy。 */
+function optimizeAccount(account: LocalAccount): LocalAccount {
+  const { trades, report } = account.workspace
+  return {
+    ...account,
+    workspace: {
+      ...account.workspace,
+      trades: markRaw(trades),
+      report: report ? markRaw(report) : null,
+    },
   }
 }
 
@@ -101,7 +114,7 @@ export function useAccountLibrary(
     selectedId?: string,
     dismissed?: readonly string[],
   ) {
-    for (const account of entries) accounts.set(account.id, account)
+    for (const account of entries) accounts.set(account.id, optimizeAccount(account))
     for (const group of groupEntries) groups.set(group.id, group)
     if (dismissed) {
       dismissedBridgeGroups.clear()
@@ -183,7 +196,7 @@ export function useAccountLibrary(
     if (database) await database.save(next, selection, [], options)
     else saveFallback(saved, savedGroups, selection ?? activeId.value, nextDismissed)
 
-    for (const account of next) accounts.set(account.id, account)
+    for (const account of next) accounts.set(account.id, optimizeAccount(account))
     for (const group of options.groups ?? []) groups.set(group.id, group)
     for (const id of options.removedGroupIds ?? []) groups.delete(id)
     if (options.dismissedBridgeGroups !== undefined) {
@@ -262,7 +275,7 @@ export function useAccountLibrary(
     }
 
     if (ids.includes(defaultAccountId)) accounts.set(defaultAccountId, emptyAccount())
-    for (const account of replacements) accounts.set(account.id, account)
+    for (const account of replacements) accounts.set(account.id, optimizeAccount(account))
     for (const id of ids) {
       if (id !== defaultAccountId) accounts.delete(id)
     }
@@ -292,7 +305,10 @@ export function useAccountLibrary(
       get: () => active.value.workspace[key],
       set: (value) => {
         if (activeGroup.value || active.value.workspace[key] === value) return
-        active.value.workspace[key] = value
+        const storedValue = (key === 'trades' || key === 'report') && value && typeof value === 'object'
+          ? markRaw(value as object) as SavedWorkspace[K]
+          : value
+        active.value.workspace[key] = storedValue
         if (database) void database.save([active.value], undefined, [], { metaOnly }).catch(reportStorageError)
         else {
           try { saveFallback() } catch { reportStorageError() }

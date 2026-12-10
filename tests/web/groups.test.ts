@@ -48,20 +48,19 @@ test('获取 1 个终端不自动建组；获取 >= 2 个终端自动建组，�
   ]
   globalThis.fetch = async (input) => {
     const path = new URL(String(input)).pathname
-    if (path === '/v1/sources') return Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources: terminals })
-    if (path === '/v1/accounts') {
+    if (path === '/v1/sources') {
       return Response.json({
-        bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1,
-        accounts: terminals.map((item, idx) => ({
-          id: item.id, platform: item.platform, status: 'ready', captured: 300,
+        bridgeId: bridgeIdA,
+        bridgeVersion: '1.4.0',
+        protocol: 'metatrader-analyzer-bridge',
+        version: 1,
+        sources: terminals.map((item, idx) => ({
+          ...item,
           account: { login: item.login, server: item.server, company: 'Broker', currency: 'USD', balance: 1000 + idx * 500, equity: 1000 + idx * 500, profit: 0 },
         })),
       })
     }
-    return Response.json({
-      bridgeId: bridgeIdA, sourceId: 't1', platform: 'mt5', captured: 300,
-      account: { login: '101', server: 'Broker-A', company: 'Broker', currency: 'USD', balance: 1000, equity: 1000, profit: 0 },
-    })
+    return Response.json({ code: 'route_not_found' }, { status: 404 })
   }
 
   const w = scope.run(() => createTradeWorkspace({ storage: browserStorage(), confirm: () => true }))!
@@ -253,36 +252,30 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
 
     if (url.pathname === '/v1/sources') {
       return url.origin === bridgeA
-        ? Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [termA], pending: [termBad] })
-        : Response.json({ bridgeId: bridgeIdB, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [termB] })
-    }
-    if (url.pathname === '/v1/accounts') {
-      const target = url.origin === bridgeA ? termA : termB
-      return Response.json({
-        bridgeId: url.origin === bridgeA ? bridgeIdA : bridgeIdB,
-        protocol: 'metatrader-analyzer-bridge',
-        version: 1,
-        accounts: [{
-          id: target.id, platform: target.platform, status: 'ready', captured: 400,
-          account: { login: target.login, server: target.server, company: 'B', currency: 'USD', balance: 1500, equity: 1505, profit: 5 },
-          watermark: { historyCount: 10 },
-        }],
-      })
-    }
-    if (url.pathname.endsWith('/account')) {
-      const target = url.origin === bridgeA ? termA : termB
-      return Response.json({
-        bridgeId: url.origin === bridgeA ? bridgeIdA : bridgeIdB,
-        sourceId: target.id, platform: target.platform, captured: 400,
-        account: { login: target.login, server: target.server, company: 'B', currency: 'USD', balance: 1500, equity: 1505, profit: 5 },
-        watermark: { historyCount: 10 },
-      })
+        ? Response.json({
+            bridgeId: bridgeIdA, bridgeVersion: '1.3.0', protocol: 'metatrader-analyzer-bridge', version: 1,
+            sources: [{
+              ...termA,
+              account: { login: termA.login, server: termA.server, company: 'B', currency: 'USD', balance: 1500, equity: 1505, profit: 5 },
+              watermark: { historyCount: 10 },
+            }],
+            pending: [termBad],
+          })
+        : Response.json({
+            bridgeId: bridgeIdB, bridgeVersion: '1.4.0', protocol: 'metatrader-analyzer-bridge', version: 1,
+            sources: [{
+              ...termB,
+              account: { login: termB.login, server: termB.server, company: 'B', currency: 'USD', balance: 1500, equity: 1505, profit: 5 },
+              watermark: { historyCount: 10 },
+            }],
+          })
     }
     if (url.pathname.endsWith('/snapshot')) {
       const tag = url.origin === bridgeA ? '"etag-a"' : '"etag-b"'
+      const ver = url.origin === bridgeA ? '1.3.0' : '1.4.0'
       if (ifNoneMatch === tag) {
         etagSentCount++
-        return new Response(null, { status: 304, headers: { ETag: tag, 'X-Bridge-Captured': '405' } })
+        return new Response(null, { status: 304, headers: { ETag: tag, 'X-Bridge-Captured': '405', 'X-Bridge-Version': ver } })
       }
       const target = url.origin === bridgeA ? termA : termB
       const dealRows = [1, 2, 3, 4, 5].flatMap((day) => [
@@ -291,9 +284,10 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
       ])
       return new Response(JSON.stringify({
         bridgeId: url.origin === bridgeA ? bridgeIdA : bridgeIdB,
+        bridgeVersion: ver,
         sourceId: target.id, platform: target.platform, captured: 400,
         snapshot: mt5Snapshot(target.login, target.server, 1500, dealRows),
-      }), { status: 200, headers: { 'Content-Type': 'application/json', ETag: tag } })
+      }), { status: 200, headers: { 'Content-Type': 'application/json', ETag: tag, 'X-Bridge-Version': ver } })
     }
     return Response.json({ code: 'route_not_found' }, { status: 404 })
   }
@@ -329,4 +323,93 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
   assert.equal(alerts.length, 2)
   assert.ok(alerts.some((item) => item.kind === 'terminal' && item.host === 'vps1.example:8443' && item.terminalLabel === 'MT4-VPS1'))
   assert.ok(alerts.some((item) => item.kind === 'connection' && item.host === 'vps2.example:8443' && item.code === 'bridge_unavailable'))
+
+  // VPS1 版本为 1.3.0（低于 1.4.0），默认开启更新提醒；关闭设置开关后隐藏并持久化。
+  assert.equal(w.bridgeUpdateNoticeEnabled.value, true)
+  assert.equal(w.outdatedBridgeNotices.value.length, 1)
+  assert.equal(w.outdatedBridgeNotices.value[0].host, 'vps1.example:8443')
+  assert.equal(w.outdatedBridgeNotices.value[0].currentVersion, '1.3.0')
+  w.bridgeUpdateNoticeEnabled.value = false
+  await nextTick()
+  assert.equal(w.outdatedBridgeNotices.value.length, 0)
+})
+
+test('账户组支持独立配置策略规则：组规则优先、成员规则兜底，不污染成员且支持 v4 备份恢复', async (t) => {
+  const scope = effectScope()
+  const storage = browserStorage()
+  t.after(() => scope.stop())
+  const w = scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
+
+  const makeHtml = (account: string, comments: string[]) => `<html><body><table>
+    <tr><td>Trade History Report</td></tr>
+    <tr><td>Account:</td><td>${account}</td></tr>
+    <tr><th>Open Time</th><th>Close Time</th><th>Order</th><th>Symbol</th><th>Type</th><th>Volume</th><th>Profit</th><th>Comment</th></tr>
+    ${comments.map((comment, idx) =>
+      `<tr><td>2026.01.0${idx + 1} 09:00:00</td><td>2026.01.0${idx + 1} 10:00:00</td><td>${idx + 1}</td><td>EURUSD</td><td>buy</td><td>0.1</td><td>10</td><td>${comment}</td></tr>`,
+    ).join('')}
+  </table></body></html>`
+
+  await w.loadFile(new File([makeHtml('301 (USD, Broker-1)', ['GOLD_A', 'MEMBER_ONLY'])], 'a.html', { type: 'text/html' }))
+  const accA = w.activeAccountId.value
+  w.ruleName.value = '成员黄金'
+  w.rulePrefixes.value = ['GOLD_']
+  w.addRule()
+  w.ruleName.value = '成员专属'
+  w.rulePrefixes.value = ['MEMBER_']
+  w.addRule()
+
+  await w.loadFile(new File([makeHtml('302 (USD, Broker-2)', ['GOLD_B'])], 'b.html', { type: 'text/html' }))
+  const accB = w.activeAccountId.value
+
+  const grp = await w.createGroup({ name: '黄金大组', accountIds: [accA, accB], selectAfter: true })
+  assert.ok(grp)
+
+  // 未配分组规则前：accA 用自身规则（成员黄金 / 成员专属），accB 用原备注（GOLD_B）。
+  assert.deepEqual(w.resolved.value.map((trade) => trade.strategy).sort(), ['GOLD_B', '成员专属', '成员黄金'])
+
+  // 在分组视图直接配置分组策略规则：覆盖 GOLD_，未覆盖的 MEMBER_ 仍回退成员自身规则。
+  w.ruleName.value = '组级黄金聚合'
+  w.rulePrefixes.value = ['GOLD_']
+  w.addRule()
+  assert.equal(w.rules.value.length, 1)
+  assert.deepEqual(w.resolved.value.map((trade) => trade.strategy).sort(), ['成员专属', '组级黄金聚合', '组级黄金聚合'])
+  assert.equal(w.archivedGroups.value.length, 1)
+
+  // 切回成员单账户：成员自身规则毫发无损，完全隔离！
+  await w.switchAccount(accA)
+  assert.deepEqual(w.rules.value.map((r) => r.name), ['成员黄金', '成员专属'])
+  assert.deepEqual(w.resolved.value.map((trade) => trade.strategy).sort(), ['成员专属', '成员黄金'])
+
+  // 重新打开工作空间：分组规则已持久化。
+  const reopened = scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
+  await reopened.switchAccount(grp.id)
+  assert.deepEqual(reopened.rules.value, [{ name: '组级黄金聚合', prefixes: ['GOLD_'] }])
+  assert.deepEqual(reopened.resolved.value.map((trade) => trade.strategy).sort(), ['成员专属', '组级黄金聚合', '组级黄金聚合'])
+
+  // v4 备份恢复：分组策略规则完整保留。
+  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const originalCreateURL = URL.createObjectURL
+  let exportedBlob: Blob | undefined
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { createElement: () => ({ href: '', download: '', click() {} }) },
+  })
+  URL.createObjectURL = (blob) => { exportedBlob = blob as Blob; return originalCreateURL(blob) }
+  try {
+    reopened.downloadBackup('current')
+  } finally {
+    URL.createObjectURL = originalCreateURL
+    if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
+    else Reflect.deleteProperty(globalThis, 'document')
+  }
+  assert.ok(exportedBlob)
+  const fresh = scope.run(() => createTradeWorkspace({ storage: browserStorage(), confirm: () => true }))!
+  assert.equal(await fresh.restoreBackup(exportedBlob), true)
+  assert.equal(fresh.activeAccountId.value, grp.id)
+  assert.deepEqual(fresh.rules.value, [{ name: '组级黄金聚合', prefixes: ['GOLD_'] }])
+  assert.deepEqual(fresh.resolved.value.map((trade) => trade.strategy).sort(), ['成员专属', '组级黄金聚合', '组级黄金聚合'])
+
+  await fresh.removeGroupRules(grp.id)
+  assert.deepEqual(fresh.rules.value, [])
+  assert.deepEqual(fresh.resolved.value.map((trade) => trade.strategy).sort(), ['GOLD_B', '成员专属', '成员黄金'])
 })

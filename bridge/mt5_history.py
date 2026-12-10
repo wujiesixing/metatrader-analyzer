@@ -1,6 +1,7 @@
 """Read and serialize MT5 history for the bridge."""
 
 from datetime import datetime, timedelta, timezone
+from time import gmtime, strftime
 
 
 TRADE_DIRECTIONS = ("buy", "sell")
@@ -30,7 +31,7 @@ def ticket(value):
 
 
 def timestamp(value):
-    return datetime.fromtimestamp(value, timezone.utc).strftime("%Y.%m.%d %H:%M:%S")
+    return strftime("%Y.%m.%d %H:%M:%S", gmtime(value))
 
 
 def report_table(columns, rows):
@@ -53,39 +54,59 @@ def account_payload(account):
 
 
 def snapshot_payload(account, orders, deals, positions, captured_at):
+    order_types = ORDER_TYPES
+    order_states = ORDER_STATES
+    deal_types = DEAL_TYPES
+    deal_entries = DEAL_ENTRIES
+    trade_dirs = TRADE_DIRECTIONS
+    n_order_types = len(order_types)
+    n_order_states = len(order_states)
+    n_deal_types = len(deal_types)
+    n_deal_entries = len(deal_entries)
+    n_trade_dirs = len(trade_dirs)
+    fmt = timestamp
     return {
         "format": "metatrader-analyzer-snapshot",
         "version": 1,
         "platform": "mt5",
-        "capturedAt": timestamp(captured_at),
+        "capturedAt": fmt(captured_at),
         "account": account_payload(account),
         "tables": {
             "orders": report_table(
                 "Ticket|Position ID|Time|Time MSC|Symbol|Type|Volume|Price|State|Magic|Comment",
                 [[
-                    ticket(row.ticket), ticket(row.position_id), timestamp(row.time_setup),
-                    row.time_setup_msc, row.symbol, enum_value(ORDER_TYPES, row.type),
-                    row.volume_initial, row.price_open, enum_value(ORDER_STATES, row.state),
-                    ticket(row.magic), row.comment,
+                    str(row.ticket) if row.ticket else "",
+                    str(row.position_id) if row.position_id else "",
+                    fmt(row.time_setup),
+                    row.time_setup_msc, row.symbol,
+                    order_types[row.type] if 0 <= row.type < n_order_types else str(row.type),
+                    row.volume_initial, row.price_open,
+                    order_states[row.state] if 0 <= row.state < n_order_states else str(row.state),
+                    str(row.magic) if row.magic else "", row.comment,
                 ] for row in orders],
             ),
             "deals": report_table(
                 "Ticket|Order|Position ID|Time|Time MSC|Symbol|Type|Entry|Volume|Price|Profit|Commission|Swap|Fee|Magic|Comment",
                 [[
-                    ticket(row.ticket), ticket(row.order), ticket(row.position_id),
-                    timestamp(row.time), row.time_msc, row.symbol,
-                    enum_value(DEAL_TYPES, row.type), enum_value(DEAL_ENTRIES, row.entry),
+                    str(row.ticket) if row.ticket else "",
+                    str(row.order) if row.order else "",
+                    str(row.position_id) if row.position_id else "",
+                    fmt(row.time), row.time_msc, row.symbol,
+                    deal_types[row.type] if 0 <= row.type < n_deal_types else str(row.type),
+                    deal_entries[row.entry] if 0 <= row.entry < n_deal_entries else str(row.entry),
                     row.volume, row.price, row.profit, row.commission, row.swap, row.fee,
-                    ticket(row.magic), row.comment,
+                    str(row.magic) if row.magic else "", row.comment,
                 ] for row in deals],
             ),
             "positions": report_table(
                 "Ticket|Position ID|Time|Time MSC|Symbol|Type|Volume|Price|Market Price|Profit|Swap|Magic|Comment",
                 [[
-                    ticket(row.ticket), ticket(row.identifier), timestamp(row.time),
-                    row.time_msc, row.symbol, enum_value(TRADE_DIRECTIONS, row.type),
+                    str(row.ticket) if row.ticket else "",
+                    str(row.identifier) if row.identifier else "",
+                    fmt(row.time), row.time_msc, row.symbol,
+                    trade_dirs[row.type] if 0 <= row.type < n_trade_dirs else str(row.type),
                     row.volume, row.price_open, row.price_current, row.profit, row.swap,
-                    ticket(row.magic), row.comment,
+                    str(row.magic) if row.magic else "", row.comment,
                 ] for row in positions],
             ),
         },

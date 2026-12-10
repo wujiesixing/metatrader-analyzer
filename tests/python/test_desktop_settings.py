@@ -259,6 +259,7 @@ class DesktopLifecycleTests(unittest.TestCase):
                 window.table = Mock()
                 window.table.selection.return_value = (str(mt5),)
                 window.terminal_detail = Mock()
+                window.mt4_update_notice = Mock()
                 window.install_reader_button = Mock()
                 window.install_mt4_reader_for_terminal = Mock()
 
@@ -410,3 +411,34 @@ class DesktopLifecycleTests(unittest.TestCase):
         window.show_launch_message = Mock()
         window.launch_selected_terminals()
         window.launcher.launch.assert_called_once_with((str(terminal),), start_missing=True)
+
+    def test_mt4_reader_version_matches_source_and_desktop_warns_when_outdated(self):
+        from bridge.branding import MT4_READER_VERSION
+
+        source = (Path(__file__).resolve().parents[2] / "bridge" / "mt4" / "MetaTraderAnalyzerReader.mq4").read_text(encoding="utf-8")
+        self.assertIn(f'const string ReaderVersion = "{MT4_READER_VERSION}";', source)
+
+        mt4 = Path.cwd() / "MT4 Alpha" / "terminal.exe"
+        window = SimpleNamespace(
+            checked_mt4_terminals=lambda: {mt4},
+            terminal_health={mt4: (object(), {"status": "ready", "readerOutdated": True, "readerVersion": "1.00"})},
+            selected_terminals={mt4},
+            sources={},
+            table=Mock(selection=lambda: ()),
+            terminal_detail=Mock(),
+            mt4_update_notice=Mock(),
+            install_reader_button=Mock(),
+            t=lambda text, **fields: text.format(**fields),
+        )
+        window.outdated_mt4_terminals = lambda: self.desktop.outdated_mt4_terminals(window)
+        with patch("bridge.local.desktop.is_mt4_reader_file_current", return_value=True):
+            self.desktop.update_details(window)
+        window.mt4_update_notice.grid.assert_called_once()
+        self.assertIn("MT4 Alpha", window.mt4_update_notice.configure.call_args.kwargs["text"])
+        self.assertIn(MT4_READER_VERSION, window.mt4_update_notice.configure.call_args.kwargs["text"])
+
+        window.terminal_health[mt4] = (object(), {"status": "ready", "readerVersion": MT4_READER_VERSION})
+        window.mt4_update_notice.reset_mock()
+        with patch("bridge.local.desktop.is_mt4_reader_file_current", return_value=True):
+            self.desktop.update_details(window)
+        window.mt4_update_notice.grid_remove.assert_called_once()

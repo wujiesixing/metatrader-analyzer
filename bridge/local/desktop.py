@@ -30,7 +30,7 @@ from PIL import Image, ImageDraw, ImageTk
 if not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from bridge.branding import BRIDGE_FILE_STEM, BRIDGE_NAME, REPOSITORY_URL, WEBSITE_URL
+from bridge.branding import BRIDGE_FILE_STEM, BRIDGE_NAME, MT4_READER_VERSION, REPOSITORY_URL, WEBSITE_URL
 from bridge.bridge_release import DOWNLOAD_BASE, VERSION, check_for_update
 from bridge.desktop_instance import run_desktop
 from bridge.local.bridge_update import apply_update, clean_finished_update, discard_update, download_update, mark_update_ready
@@ -43,7 +43,7 @@ from bridge.local.email_alerts import (
 from bridge.local.startup import configure_startup
 from bridge.local.terminal_launcher import TerminalLauncher
 from bridge.local.windows_firewall import FIREWALL_ERROR, supports_windows_firewall
-from bridge.mt4.reader_setup import install_mt4_reader, mt4_reader_payload
+from bridge.mt4.reader_setup import install_mt4_reader, is_mt4_reader_file_current, mt4_reader_payload
 from bridge.remote.automatic_certificate import AutomaticCertificate, CHALLENGE_PORT, TERMS, challenge_listen_port
 from bridge.remote.pairing_code import has_pairing_code, new_pairing_code, read_preferences, recover_code, save_preferences
 from bridge.remote.remote_reader import (LOCAL_HOST, LOCAL_PORT, MAX_SOURCES, LocalReader, ReloadableCertificate,
@@ -60,7 +60,7 @@ ASSETS = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 LOGO = ASSETS / "mark.png" if getattr(sys, "frozen", False) else ASSETS.parents[1] / "public" / "brand" / "mark.png"
 DEVELOPMENT_PAGE = "http://127.0.0.1:5173/"
 CERTIFICATE_LABELS = ("None", "Automatic (Let's Encrypt)", "Existing PEM files")
-ACCOUNT_CHECK_INTERVAL = 10
+ACCOUNT_CHECK_INTERVAL = 15
 TERMINAL_STATUS = {
     "ready": "Connected", "offline": "Offline", "disconnected": "Disconnected",
     "not_signed_in": "Not signed in", "terminal_unavailable": "Read unavailable",
@@ -646,12 +646,15 @@ class ReaderWindow(tk.Tk):
         self.table.bind("<<TreeviewSelect>>", self.update_details)
         self.terminal_detail = ttk.Label(panel, style="Hint.TLabel", wraplength=315, justify="left")
         self.terminal_detail.grid(row=3, column=0, sticky="ew")
+        self.mt4_update_notice = ttk.Label(panel, style="Hint.TLabel", foreground="#ac4a16", wraplength=315, justify="left")
+        self.mt4_update_notice.grid(row=4, column=0, sticky="ew", pady=(4, 0))
+        self.mt4_update_notice.grid_remove()
         self.install_reader_button = ttk.Button(panel, text=self.t("MT4 reader setup"), width=-1,
                                                 command=self.install_selected_mt4_reader)
-        self.install_reader_button.grid(row=4, column=0, sticky="w", pady=(6, 0))
+        self.install_reader_button.grid(row=5, column=0, sticky="w", pady=(6, 0))
         self.mt4_reader_menu = tk.Menu(self.install_reader_button, tearoff=False)
         self.launch_note = ttk.Label(panel, style="Hint.TLabel", wraplength=315, justify="left")
-        self.launch_note.grid(row=5, column=0, sticky="ew", pady=(6, 0))
+        self.launch_note.grid(row=6, column=0, sticky="ew", pady=(6, 0))
         self.show_launch_message()
 
     def change_language(self, event):
@@ -733,6 +736,29 @@ class ReaderWindow(tk.Tk):
             self.t("Allow local TCP {port} and forward public TCP 80 to it.", port=verification),
         ))
 
+    def outdated_mt4_terminals(self):
+        mt4_paths = sorted(self.checked_mt4_terminals(), key=terminal_sort_key)
+        if not mt4_paths:
+            return []
+        try:
+            payload = mt4_reader_payload()
+        except OSError:
+            payload = None
+        outdated = []
+        for path in mt4_paths:
+            health = self.terminal_health.get(path)
+            row = health[1] if health else None
+            running_outdated = bool(row and row.get("readerOutdated"))
+            file_outdated = False
+            if payload is not None:
+                try:
+                    file_outdated = not is_mt4_reader_file_current(path, payload)
+                except OSError:
+                    file_outdated = False
+            if running_outdated or file_outdated:
+                outdated.append((path, running_outdated))
+        return outdated
+
     def update_details(self, _event=None):
         selected = self.table.selection()
         detail = ""
@@ -750,6 +776,19 @@ class ReaderWindow(tk.Tk):
             self.terminal_detail.grid()
         else:
             self.terminal_detail.grid_remove()
+        outdated = self.outdated_mt4_terminals()
+        if outdated:
+            names = ", ".join(path.parent.name or str(path.parent) for path, _ in outdated)
+            has_running = any(running for _, running in outdated)
+            notice_key = (
+                "Outdated MT4 reader ({version}) detected for {terminals}. Update via MT4 reader setup and reattach MetaTraderAnalyzerReader to the chart."
+                if has_running else
+                "MT4 reader update ({version}) available for {terminals}. Select MT4 reader setup to install the latest version."
+            )
+            self.mt4_update_notice.configure(text=self.t(notice_key, version=MT4_READER_VERSION, terminals=names))
+            self.mt4_update_notice.grid()
+        else:
+            self.mt4_update_notice.grid_remove()
         if self.checked_mt4_terminals():
             self.install_reader_button.grid()
         else:
@@ -949,6 +988,7 @@ class ReaderWindow(tk.Tk):
         except (OSError, ValueError) as error:
             self.set_status("Could not install the MT4 reader.", str(error))
             return
+        self.update_details()
         messagebox.showinfo(TITLE, self.t(
             "In MT4, refresh Navigator > Indicators and attach MetaTraderAnalyzerReader to one chart. "
             "Select All History in Account History to read the full available history."

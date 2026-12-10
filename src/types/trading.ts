@@ -176,6 +176,7 @@ export interface AccountGroup {
   id: string
   name: string
   accountIds: string[]
+  rules?: StrategyRule[]
   bridgeAddress?: string
   autoSyncMembers?: boolean
   createdAt: number

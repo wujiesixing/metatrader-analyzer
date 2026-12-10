@@ -29,8 +29,11 @@ const {
   removeAccount,
   removeAllAccounts,
   archivedAccounts,
+  archivedGroups,
   removeAccountRules,
+  removeGroupRules,
   ruleLabel,
+  bridgeUpdateNoticeEnabled,
   busy,
   report,
 } = useTradeWorkspace()
@@ -54,16 +57,37 @@ const accountName = computed({
   set: (name) => { account.value = name },
 })
 
-// --- 账户组新建 / 编辑状态 ---
+// --- 数据与分组统一面板：新建 / 编辑分组模式（直接在同一张数据表上勾选，无重复列表、无内部滚动条） ---
+const groupEditorMode = ref<'idle' | 'create' | 'edit'>('idle')
 const editingGroupId = ref('')
 const groupFormName = ref('')
 const groupFormMemberIds = ref<string[]>([])
-const isEditingGroup = computed(() => Boolean(editingGroupId.value))
+const isSelectingGroup = computed(() => groupEditorMode.value !== 'idle')
+const hasArchivedRules = computed(() => archivedGroups.value.length > 0 || archivedAccounts.value.length > 0)
 
-const eligibleLinked = computed(() => groupEligibleAccounts.value.filter((item) => item.linked))
-const eligibleReports = computed(() => groupEligibleAccounts.value.filter((item) => !item.linked))
+function startCreateGroup() {
+  groupEditorMode.value = 'create'
+  editingGroupId.value = ''
+  groupFormName.value = ''
+  groupFormMemberIds.value = []
+}
 
-function toggleGroupMember(id: string) {
+function startEditGroup(group: (typeof savedGroups.value)[number]) {
+  groupEditorMode.value = 'edit'
+  editingGroupId.value = group.id
+  groupFormName.value = group.name
+  groupFormMemberIds.value = [...group.accountIds]
+}
+
+function cancelGroupEditor() {
+  groupEditorMode.value = 'idle'
+  editingGroupId.value = ''
+  groupFormName.value = ''
+  groupFormMemberIds.value = []
+}
+
+function toggleGroupMember(id: string, joinable: boolean) {
+  if (!joinable) return
   if (groupFormMemberIds.value.includes(id)) {
     groupFormMemberIds.value = groupFormMemberIds.value.filter((item) => item !== id)
   } else {
@@ -71,16 +95,15 @@ function toggleGroupMember(id: string) {
   }
 }
 
-function startEditGroup(group: (typeof savedGroups.value)[number]) {
-  editingGroupId.value = group.id
-  groupFormName.value = group.name
-  groupFormMemberIds.value = [...group.accountIds]
-}
-
-function cancelEditGroup() {
-  editingGroupId.value = ''
-  groupFormName.value = ''
-  groupFormMemberIds.value = []
+async function submitGroupForm() {
+  const name = groupFormName.value.trim()
+  if (!name || !groupFormMemberIds.value.length || busy.value) return
+  if (groupEditorMode.value === 'edit' && editingGroupId.value) {
+    await updateGroup(editingGroupId.value, { name, accountIds: groupFormMemberIds.value })
+  } else {
+    await createGroup({ name, accountIds: groupFormMemberIds.value })
+  }
+  cancelGroupEditor()
 }
 
 function endpointHost(address: string) {
@@ -89,17 +112,6 @@ function endpointHost(address: string) {
   } catch {
     return address
   }
-}
-
-async function submitGroupForm() {
-  const name = groupFormName.value.trim()
-  if (!name || !groupFormMemberIds.value.length || busy.value) return
-  if (editingGroupId.value) {
-    await updateGroup(editingGroupId.value, { name, accountIds: groupFormMemberIds.value })
-  } else {
-    await createGroup({ name, accountIds: groupFormMemberIds.value })
-  }
-  cancelEditGroup()
 }
 </script>
 
@@ -158,11 +170,35 @@ async function submitGroupForm() {
     </div>
   </section>
 
-  <section class="panel form-panel" aria-labelledby="account-groups-heading">
-    <h2 id="account-groups-heading">{{ translate('账户组管理') }}</h2>
-    <p>
-      {{ translate('把多个连接账户或导入的历史报告归为一组以查看汇总收益、结余和跨账户相关性。同一个账户可加入多个分组；删除分组不会删除成员数据。') }}
-    </p>
+  <section class="panel form-panel" aria-labelledby="saved-data-heading">
+    <div class="saved-data-heading">
+      <div>
+        <h2 id="saved-data-heading">{{ translate('数据与分组') }}</h2>
+        <p class="panel-lead">
+          {{ translate('同一个账户可加入多个分组，也支持把导入的普通历史报告编入分组；删除分组不会删除成员数据。') }}
+        </p>
+      </div>
+      <div class="saved-data-header-actions">
+        <button
+          v-if="groupEligibleAccounts.length && !isSelectingGroup"
+          type="button"
+          class="button primary"
+          :disabled="busy"
+          @click="startCreateGroup"
+        >
+          <Plus :size="15" />{{ translate('新建分组') }}
+        </button>
+        <button
+          v-if="clearableCount > 1"
+          type="button"
+          class="button danger"
+          :disabled="busy"
+          @click="removeAllAccounts"
+        >
+          {{ translate('清除全部数据') }}
+        </button>
+      </div>
+    </div>
 
     <div v-if="savedGroups.length" class="table-wrap saved-data-table group-list-table">
       <table>
@@ -227,8 +263,11 @@ async function submitGroupForm() {
       </table>
     </div>
 
-    <form v-if="groupEligibleAccounts.length" class="group-editor-form" @submit.prevent="submitGroupForm">
-      <h3>{{ isEditingGroup ? translate('编辑分组') : translate('新建分组') }}</h3>
+    <form v-if="isSelectingGroup" class="group-inline-bar" @submit.prevent="submitGroupForm">
+      <div class="group-inline-bar-head">
+        <strong>{{ groupEditorMode === 'edit' ? translate('编辑分组') : translate('新建分组') }}</strong>
+        <span class="subtle">{{ translate('请在下方数据列表中勾选成员（已选 {count} 项）', { count: groupFormMemberIds.length }) }}</span>
+      </div>
       <div class="inline-form">
         <label>
           {{ translate('分组名称') }}
@@ -246,103 +285,66 @@ async function submitGroupForm() {
           class="button primary"
           :disabled="busy || !groupFormName.trim() || !groupFormMemberIds.length"
         >
-          <Check v-if="isEditingGroup" :size="16" />
-          <Plus v-else :size="16" />
-          {{ isEditingGroup ? translate('保存分组修改') : translate('创建分组') }}
+          <Check :size="15" />
+          {{ groupEditorMode === 'edit' ? translate('保存分组修改') : translate('创建分组') }}
         </button>
         <button
-          v-if="isEditingGroup"
           type="button"
           class="button"
           :disabled="busy"
-          @click="cancelEditGroup"
+          @click="cancelGroupEditor"
         >
-          {{ translate('取消编辑') }}
+          {{ translate('取消') }}
         </button>
       </div>
-
-      <div class="group-member-picker">
-        <template v-if="eligibleLinked.length">
-          <div class="group-picker-section">{{ translate('连接账户') }}</div>
-          <label
-            v-for="item in eligibleLinked"
-            :key="item.id"
-            class="group-picker-item"
-            :class="{ checked: groupFormMemberIds.includes(item.id) }"
-          >
-            <input
-              type="checkbox"
-              :checked="groupFormMemberIds.includes(item.id)"
-              :disabled="busy"
-              @change="toggleGroupMember(item.id)"
-            />
-            <span class="group-picker-info">
-              <b>{{ item.name }}</b>
-              <small v-if="item.detail">{{ item.detail }}</small>
-            </span>
-            <span class="tag">{{ item.currency }}</span>
-          </label>
-        </template>
-        <template v-if="eligibleReports.length">
-          <div class="group-picker-section">{{ translate('导入的报告') }}</div>
-          <label
-            v-for="item in eligibleReports"
-            :key="item.id"
-            class="group-picker-item"
-            :class="{ checked: groupFormMemberIds.includes(item.id) }"
-          >
-            <input
-              type="checkbox"
-              :checked="groupFormMemberIds.includes(item.id)"
-              :disabled="busy"
-              @change="toggleGroupMember(item.id)"
-            />
-            <span class="group-picker-info">
-              <b>{{ item.name }}</b>
-              <small v-if="item.detail">{{ item.detail }}</small>
-            </span>
-            <span class="tag">{{ item.currency }}</span>
-          </label>
-        </template>
-      </div>
     </form>
-    <p v-else class="saved-data-empty">{{ translate('连接终端或导入历史报告后可创建分组。') }}</p>
-  </section>
 
-  <section class="panel form-panel" aria-labelledby="saved-data-heading">
-    <div class="saved-data-heading">
-      <h2 id="saved-data-heading">{{ translate('已保存的数据') }}</h2>
-      <button
-        v-if="clearableCount > 1"
-        type="button"
-        class="button danger"
-        :disabled="busy"
-        @click="removeAllAccounts"
-      >
-        {{ translate('清除全部数据') }}
-      </button>
-    </div>
     <div v-if="savedAccounts.length" class="table-wrap saved-data-table">
       <table>
         <thead>
           <tr>
+            <th v-if="isSelectingGroup" scope="col" class="select-col">{{ translate('选入') }}</th>
             <th scope="col">{{ translate('数据名称') }}</th>
+            <th scope="col">{{ translate('币种') }}</th>
             <th scope="col" class="saved-data-count">{{ translate('交易笔数') }}</th>
             <th scope="col" :aria-label="translate('数据操作')"></th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="item in savedAccounts" :key="item.id">
+          <tr
+            v-for="item in savedAccounts"
+            :key="item.id"
+            :class="{
+              'selectable-row': isSelectingGroup && item.joinable,
+              'selected-member-row': isSelectingGroup && groupFormMemberIds.includes(item.id),
+              'non-joinable-row': isSelectingGroup && !item.joinable,
+            }"
+            @click="isSelectingGroup && item.joinable ? toggleGroupMember(item.id, item.joinable) : undefined"
+          >
+            <td v-if="isSelectingGroup" class="select-col" @click.stop>
+              <input
+                type="checkbox"
+                :checked="groupFormMemberIds.includes(item.id)"
+                :disabled="busy || !item.joinable"
+                :aria-label="translate('勾选 {name}', { name: item.name })"
+                @change="toggleGroupMember(item.id, item.joinable)"
+              />
+            </td>
             <td class="saved-data-name">
               <div class="archived-account-cell">
                 <b>{{ item.name }}</b>
                 <span class="tag">{{ translate(item.linked ? '连接账户' : '导入的报告') }}</span>
+                <span v-if="item.backtest" class="tag">{{ item.backtest }}</span>
                 <span v-if="item.current" class="tag">{{ translate('当前') }}</span>
+                <span v-for="gName in item.groupNames" :key="gName" class="tag group-badge">
+                  {{ gName }}
+                </span>
               </div>
               <div v-if="item.detail" class="subtle saved-data-detail">{{ item.detail }}</div>
             </td>
+            <td>{{ item.currency }}</td>
             <td class="saved-data-count" :title="item.count.toLocaleString()">{{ compactCount(item.count) }}</td>
-            <td class="saved-data-action">
+            <td class="saved-data-action" @click.stop>
               <button
                 type="button"
                 class="button danger"
@@ -359,6 +361,15 @@ async function submitGroupForm() {
     </div>
     <p v-else class="saved-data-empty">{{ translate('暂无已保存的数据。') }}</p>
   </section>
+
+  <section class="panel form-panel">
+    <h2>{{ translate('提醒设置') }}</h2>
+    <label class="settings-toggle-row">
+      <input type="checkbox" v-model="bridgeUpdateNoticeEnabled" />
+      <span>{{ translate('桥接程序版本不是最新时，在网页顶部提醒更新') }}</span>
+    </label>
+  </section>
+
   <section class="panel form-panel">
     <h2>{{ translate('备份与恢复') }}</h2>
     <p>
@@ -381,20 +392,48 @@ async function submitGroupForm() {
       <input ref="backupFile" hidden type="file" accept=".json" :disabled="busy" @change="restoreFromInput" />
     </div>
   </section>
-  <section v-if="archivedAccounts.length" class="panel form-panel">
-    <h2>{{ translate('已保存的账号规则') }}</h2>
-    <p>{{ translate('按平台、券商服务器和账号保存规则，更新账户历史时继续使用。') }}</p>
+
+  <section v-if="hasArchivedRules" class="panel form-panel">
+    <h2>{{ translate('已保存的策略规则') }}</h2>
+    <p>{{ translate('按分组或平台、券商服务器与账号保存规则，更新账户历史时继续使用。') }}</p>
     <div class="table-wrap archived-rules-table">
       <table>
         <thead>
           <tr>
-            <th>{{ translate('账号') }}</th>
+            <th>{{ translate('分组 / 账号') }}</th>
             <th>{{ translate('规则数') }}</th>
             <th>{{ translate('规则明细') }}</th>
             <th></th>
           </tr>
         </thead>
         <tbody>
+          <tr v-for="g in archivedGroups" :key="g.id">
+            <td>
+              <div class="archived-account-cell">
+                <b>{{ g.label }}</b>
+                <span class="tag">{{ translate('账户组') }}</span>
+                <span v-if="g.current" class="tag">{{ translate('当前') }}</span>
+              </div>
+            </td>
+            <td>{{ g.rules.length }}</td>
+            <td class="archived-rules-detail">
+              <div class="rule-remarks-wrap">
+                <span v-for="r in g.rules" :key="r.name" class="tag">{{ r.name }} · {{ ruleLabel(r) }}</span>
+              </div>
+            </td>
+            <td class="archived-rules-actions">
+              <button
+                type="button"
+                class="button danger"
+                :title="translate('删除该分组规则')"
+                :aria-label="translate('删除该分组规则')"
+                :disabled="busy"
+                @click="removeGroupRules(g.id)"
+              >
+                <Trash2 :size="14" />
+              </button>
+            </td>
+          </tr>
           <tr v-for="a in archivedAccounts" :key="a.id">
             <td>
               <div class="archived-account-cell">
@@ -425,6 +464,7 @@ async function submitGroupForm() {
       </table>
     </div>
   </section>
+
   <details class="panel form-panel methodology">
     <summary>{{ translate('统计口径') }}</summary>
     <p>
@@ -440,14 +480,22 @@ async function submitGroupForm() {
 .saved-data-heading {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 10px 16px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 .saved-data-heading h2,
 .saved-data-empty {
   margin-bottom: 0;
+}
+.panel-lead {
+  margin-top: 4px;
+}
+.saved-data-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .saved-data-table {
   border: 1px solid var(--border);
@@ -474,6 +522,7 @@ async function submitGroupForm() {
 .saved-data-count,
 .saved-data-action {
   text-align: right;
+  white-space: nowrap;
 }
 .saved-data-action .button {
   padding: 6px 9px;
@@ -482,64 +531,39 @@ async function submitGroupForm() {
   color: var(--muted);
 }
 .group-list-table {
-  margin-top: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
-.group-editor-form {
-  margin-top: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border);
-}
-.group-editor-form h3 {
-  margin: 0 0 10px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.group-member-picker {
-  display: grid;
-  gap: 6px;
-  margin-top: 12px;
-  max-height: 280px;
-  overflow-y: auto;
-  padding: 8px;
-  border: 1px solid var(--border);
+.group-inline-bar {
+  margin-bottom: 14px;
+  padding: 12px 14px;
   border-radius: 8px;
-  background: var(--control-bg);
+  border: 1px solid rgba(129, 228, 201, 0.32);
+  background: rgba(129, 228, 201, 0.06);
 }
-.group-picker-section {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
-  padding: 4px 6px 2px;
-}
-.group-picker-item {
+.group-inline-bar-head {
   display: flex;
-  flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding: 7px 9px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  cursor: pointer;
-  color: inherit;
+  gap: 6px 12px;
+  margin-bottom: 10px;
 }
-.group-picker-item:hover {
-  background: rgba(255, 255, 255, 0.04);
-}
-.group-picker-item.checked {
-  background: rgba(129, 228, 201, 0.09);
-  border-color: rgba(129, 228, 201, 0.3);
-}
-.group-picker-info {
-  display: grid;
-  flex: 1 1 auto;
-  min-width: 0;
-  gap: 2px;
-}
-.group-picker-info b,
-.group-picker-info small {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.select-col {
+  width: 48px;
+  text-align: center;
   white-space: nowrap;
+}
+.selectable-row {
+  cursor: pointer;
+}
+.selected-member-row {
+  background: rgba(129, 228, 201, 0.08);
+}
+.non-joinable-row {
+  opacity: 0.55;
+}
+.group-badge {
+  background: rgba(118, 152, 255, 0.14);
+  border-color: rgba(118, 152, 255, 0.3);
+  color: #9cb6ff;
 }
 </style>

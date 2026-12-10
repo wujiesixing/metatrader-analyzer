@@ -635,18 +635,26 @@ ul.terminal-warnings {
   color: var(--red);
 }
 .filters {
-  display: grid;
-  grid-template-columns: 1.15fr 1.15fr 1fr 1.2fr 0.9fr 0.85fr 28px;
-  align-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
   gap: 12px;
   padding: 17px;
   margin-bottom: 20px;
   overflow: visible;
 }
-/* 与交易筛选相同的列比例，使日期框等宽；28px 重置列紧挨结束日期 */
+.filters:not(.corr-filters) > .date-filter,
+.filters:not(.corr-filters) > .app-select {
+  flex: 1 1 135px;
+  min-width: 120px;
+}
 .filters.funds-filters {
   width: 100%;
-  grid-template-columns: 1.15fr 1.15fr 28px 1fr 1.2fr 0.9fr 0.85fr;
+}
+.filters.funds-filters > .date-filter,
+.filters.funds-filters > .app-select {
+  flex: 0 1 190px;
+  min-width: 140px;
 }
 .filters.corr-filters {
   display: flex;
@@ -1892,12 +1900,6 @@ tr:hover td {
   .content {
     padding: 26px 24px;
   }
-  .filters {
-    grid-template-columns: repeat(4, 1fr);
-  }
-  .filters.funds-filters {
-    grid-template-columns: 1fr 1fr 28px 1fr;
-  }
   .chart-grid {
     grid-template-columns: 1fr 1fr;
   }
@@ -2061,16 +2063,19 @@ tr:hover td {
     padding-left: 17px;
   }
   .filters {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
     padding: 14px;
   }
-  .filters.funds-filters {
-    grid-template-columns: 1fr 1fr;
+  .filters:not(.corr-filters) > .date-filter,
+  .filters:not(.corr-filters) > .app-select,
+  .filters.funds-filters > .date-filter,
+  .filters.funds-filters > .app-select {
+    flex: 1 1 calc(50% - 6px);
+    min-width: 130px;
   }
-  .filters.funds-filters .reset {
-    grid-column: 2;
-    justify-self: end;
+  .filters > .filter-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
   .corr-filter-pair {
     flex-basis: 100%;
@@ -2456,4 +2461,59 @@ tr:hover td {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 10px;
+}
+.filter-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  align-self: flex-end;
+}
+.filter-refresh-button {
+  height: 36px;
+  white-space: nowrap;
+}
+.snapshot-title-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.toolbar-right-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.group-member-links-row {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.bridge-update-notices {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 8px 12px;
+  width: 100%;
+  border-radius: 8px;
+  background: rgba(240, 180, 41, 0.12);
+  border: 1px solid rgba(240, 180, 41, 0.34);
+  color: #f6ca5c;
+  font-size: 12px;
+  display: grid;
+  gap: 4px;
+}
+.bridge-update-notices li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.settings-toggle-row {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  color: #e5eef4;
+  font-size: 13px;
+  cursor: pointer;
 }

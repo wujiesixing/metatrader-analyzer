@@ -26,12 +26,17 @@ const stripTrades = computed(() =>
 )
 
 const rangeText = computed(() => {
-  const list = [...stripTrades.value].sort((a, b) =>
-    a.time.localeCompare(b.time),
-  )
+  const list = stripTrades.value
+  let min = ''
+  let max = ''
+  for (let i = 0; i < list.length; i++) {
+    const day = list[i].time.slice(0, 10)
+    if (!min || day < min) min = day
+    if (!max || day > max) max = day
+  }
   return translate('{from} 至 {to}', {
-    from: list[0]?.time.slice(0, 10) ?? '—',
-    to: list.at(-1)?.time.slice(0, 10) ?? '—',
+    from: min || '—',
+    to: max || '—',
   })
 })
 

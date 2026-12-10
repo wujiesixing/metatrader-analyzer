@@ -18,6 +18,10 @@ const {
   groupAggregation,
   activeLiveAccount,
   activeLiveTimestamp,
+  canRefreshTerminal,
+  refreshingTerminal,
+  hasNewActivity,
+  refreshTerminal,
   switchAccount,
   refreshAccountHistory,
   refreshingHistoryIds,
@@ -26,6 +30,9 @@ const {
 
 const membersExpanded = ref(true)
 const timeLocale = computed(() => (language.value === 'zh' ? 'zh-CN' : 'en'))
+const refreshLabel = computed(() =>
+  isGroupView.value ? translate('刷新组内历史') : translate('刷新交易历史'),
+)
 
 const showSnapshot = computed(() => Boolean(report.value || activeLiveAccount.value))
 
@@ -81,7 +88,21 @@ async function syncMember(id: string) {
   <section v-if="showSnapshot" class="panel report-overview">
     <div class="panel-title">
       <h2>{{ translate(isGroupView ? '账户组汇总快照' : '报告账户快照') }}</h2>
-      <span class="subtle">{{ subtitleText }}</span>
+      <div class="snapshot-title-actions">
+        <span class="subtle">{{ subtitleText }}</span>
+        <button
+          v-if="canRefreshTerminal"
+          type="button"
+          class="button compact-button refresh-history-button"
+          :class="{ 'has-new-activity': hasNewActivity }"
+          :disabled="busy || refreshingTerminal"
+          :title="hasNewActivity ? translate('检测到账户结余或成交变动，点击同步最新交易历史') : undefined"
+          @click="refreshTerminal()"
+        >
+          <RefreshCw :size="14" :class="{ spin: refreshingTerminal }" />{{ refreshLabel }}
+          <span v-if="hasNewActivity" class="activity-dot" :aria-label="translate('有新交易')" />
+        </button>
+      </div>
     </div>
     <p v-if="groupAggregation?.mixedCurrency" class="mixed-currency-notice" role="status">
       <AlertTriangle :size="15" aria-hidden="true" />

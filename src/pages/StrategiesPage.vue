@@ -11,6 +11,7 @@ import {
   List,
   Pencil,
   Check,
+  RefreshCw,
 } from 'lucide-vue-next'
 import CommentPrefixPicker from '../components/CommentPrefixPicker.vue'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
@@ -23,6 +24,11 @@ const {
   isGroupView,
   groupAggregation,
   switchAccount,
+  canRefreshTerminal,
+  busy,
+  refreshingTerminal,
+  hasNewActivity,
+  refreshTerminal,
   money,
   signed,
   fmt,
@@ -48,30 +54,26 @@ const excludeComments = computed(() =>
 )
 
 const isEditing = computed(() => !!editingRuleName.value)
+const refreshLabel = computed(() =>
+  isGroupView.value ? translate('刷新组内历史') : translate('刷新交易历史'),
+)
 </script>
 
 <template>
-  <section v-if="isGroupView" class="panel form-panel">
-    <h2>{{ translate('账户组策略汇总') }}</h2>
+  <section class="panel form-panel">
+    <h2>
+      {{
+        isGroupView
+          ? (isEditing ? translate('编辑分组策略规则') : translate('添加分组策略规则'))
+          : (isEditing ? translate('编辑策略规则') : translate('添加策略规则'))
+      }}
+    </h2>
     <p>
-      {{ translate('组内每个成员账户分别应用各自的策略规则，再合并统计同名策略的表现。要编辑规则，请切换到具体成员账户：') }}
-    </p>
-    <div v-if="groupAggregation?.memberSummaries.length" class="group-member-chips">
-      <button
-        v-for="member in groupAggregation.memberSummaries"
-        :key="member.id"
-        type="button"
-        class="button compact-button"
-        @click="switchAccount(member.id)"
-      >
-        {{ member.name }}<ChevronRight :size="14" />
-      </button>
-    </div>
-  </section>
-  <section v-else class="panel form-panel">
-    <h2>{{ isEditing ? translate('编辑策略规则') : translate('添加策略规则') }}</h2>
-    <p>
-      {{ translate('选取开仓备注来归类策略。规则按保存顺序匹配。') }}
+      {{
+        isGroupView
+          ? translate('分组规则优先于成员账户自身规则，且仅在当前分组视图生效。规则按保存顺序匹配。')
+          : translate('选取开仓备注来归类策略。规则按保存顺序匹配。')
+      }}
     </p>
     <form class="inline-form" @submit.prevent="addRule">
       <label
@@ -154,35 +156,63 @@ const isEditing = computed(() => !!editingRuleName.value)
         </tbody>
       </table>
     </div>
+    <div v-if="isGroupView && groupAggregation?.memberSummaries.length" class="group-member-links-row">
+      <span class="subtle">{{ translate('切换编辑成员账户规则：') }}</span>
+      <div class="group-member-chips">
+        <button
+          v-for="member in groupAggregation.memberSummaries"
+          :key="member.id"
+          type="button"
+          class="button compact-button"
+          @click="switchAccount(member.id)"
+        >
+          {{ member.name }}<ChevronRight :size="14" />
+        </button>
+      </div>
+    </div>
   </section>
 
   <div class="results-toolbar">
     <span class="results-count" :title="translate('{count} 个策略', { count: strategyStats.length })"
       >{{ translate('{count} 个策略', { count: compactCount(strategyStats.length) }) }}</span
     >
-    <div class="view-toggle" role="group" :aria-label="translate('视图切换')">
+    <div class="toolbar-right-actions">
       <button
+        v-if="canRefreshTerminal"
         type="button"
-        class="view-toggle-btn"
-        :class="{ active: viewMode === 'cards' }"
-        :aria-pressed="viewMode === 'cards'"
-        :title="translate('卡片视图')"
-        :aria-label="translate('卡片视图')"
-        @click="viewMode = 'cards'"
+        class="button compact-button refresh-history-button"
+        :class="{ 'has-new-activity': hasNewActivity }"
+        :disabled="busy || refreshingTerminal"
+        :title="hasNewActivity ? translate('检测到账户结余或成交变动，点击同步最新交易历史') : undefined"
+        @click="refreshTerminal()"
       >
-        <LayoutGrid :size="16" />
+        <RefreshCw :size="14" :class="{ spin: refreshingTerminal }" />{{ refreshLabel }}
+        <span v-if="hasNewActivity" class="activity-dot" :aria-label="translate('有新交易')" />
       </button>
-      <button
-        type="button"
-        class="view-toggle-btn"
-        :class="{ active: viewMode === 'list' }"
-        :aria-pressed="viewMode === 'list'"
-        :title="translate('列表视图')"
-        :aria-label="translate('列表视图')"
-        @click="viewMode = 'list'"
-      >
-        <List :size="16" />
-      </button>
+      <div class="view-toggle" role="group" :aria-label="translate('视图切换')">
+        <button
+          type="button"
+          class="view-toggle-btn"
+          :class="{ active: viewMode === 'cards' }"
+          :aria-pressed="viewMode === 'cards'"
+          :title="translate('卡片视图')"
+          :aria-label="translate('卡片视图')"
+          @click="viewMode = 'cards'"
+        >
+          <LayoutGrid :size="16" />
+        </button>
+        <button
+          type="button"
+          class="view-toggle-btn"
+          :class="{ active: viewMode === 'list' }"
+          :aria-pressed="viewMode === 'list'"
+          :title="translate('列表视图')"
+          :aria-label="translate('列表视图')"
+          @click="viewMode = 'list'"
+        >
+          <List :size="16" />
+        </button>
+      </div>
     </div>
   </div>
 

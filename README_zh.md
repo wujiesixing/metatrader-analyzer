@@ -110,7 +110,7 @@ MT4 读取器是只读指标。它在本机定期发送心跳，让桥接判断�
 
 1. 打开网页的「连接 MT4/MT5」，分别填写桥接的「域名 / IP」和「端口」。本机访问时，默认值是 `127.0.0.1` 和 `8765`。浏览器询问时，允许此网站访问本机网络。 [Chrome 本地网络访问说明](https://developer.chrome.com/blog/local-network-access)
 2. 把桥接程序中的配对码复制到网页，点「获取终端账户」。网页按终端顺序保存账户列表，并在获取到 **2 个及以上终端**时自动把它们归为一个默认账户组。获取后仅拉取轻量实时账户指标，页面即时可用。
-3. 在侧栏的「分析数据」中切换账户组、已连接账户和导入的报告（导入的报告始终排在连接账户下方）。可在「设置与备份 → 账户组管理」中新建、编辑或删除分组，允许同一账户同时加入多个组，也支持将导入的普通历史报告编入分组，删除分组不会删除成员数据。要添加另一台桥接的账户，填写对应的地址和配对码后重新获取。
+3. 在侧栏的「分析数据」中切换账户组、已连接账户和导入的报告（导入的报告始终排在连接账户下方）。可在「设置 → 数据与分组」中新建、编辑或删除分组，允许同一账户同时加入多个组，也支持将导入的普通历史报告编入分组，删除分组不会删除成员数据；分组也可在「策略管理」独立配置策略规则（优先于成员规则，仅在组视图生效）。要添加另一台桥接的账户，填写对应的地址和配对码后重新获取。
 
 桥接已识别的账户在终端离线时仍可能显示。如果列表缺少某个账户，请启动对应终端并登录，再获取终端账户。MT4 还需先在图表上挂载读取器。
 
@@ -136,7 +136,7 @@ MT4 读取器是只读指标。它在本机定期发送心跳，让桥接判断�
 
 ```powershell
 python -m pip install MetaTrader5==5.0.6231 uvicorn==0.55.0
-python .\MetaTraderAnalyzerBridge-Python-VERSION.py --terminal "C:\Program Files (x86)\MetaTrader 4\terminal.exe" --terminal "C:\Program Files\MetaTrader 5\terminal64.exe"
+python .\MetaTraderAnalyzerBridge.py --terminal "C:\Program Files (x86)\MetaTrader 4\terminal.exe" --terminal "C:\Program Files\MetaTrader 5\terminal64.exe"
 ```
 
 ## 刷新已连接的账户

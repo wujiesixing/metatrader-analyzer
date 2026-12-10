@@ -110,7 +110,7 @@ If Windows Task Scheduler and MetaTrader Analyzer Bridge both start the same ter
 
 1. Open **Connect MT4/MT5**. Enter the bridge's **Domain / IP** and **Port** in the corresponding fields. For the same computer, the form starts at `127.0.0.1` and `8765`. If the browser asks for permission to access the local network, allow it for this site. [Chrome local network access](https://developer.chrome.com/blog/local-network-access)
 2. Copy the bridge's **Pairing code** into the website and select **Get terminal accounts**. The browser saves the account list in terminal order and automatically creates a default group whenever **2 or more terminals** are returned. Only lightweight live account metrics are fetched immediately so switching stays fast.
-3. Use **Analysis data** in the sidebar to switch between account groups, linked accounts, and imported reports (imported reports always stay below linked accounts). Manage custom groups under **Settings & backup → Account groups** — an account can belong to multiple groups, imported history reports can be included, and deleting a group keeps all member data intact. To add accounts from another bridge, repeat these steps with its address.
+3. Use **Analysis data** in the sidebar to switch between account groups, linked accounts, and imported reports (imported reports always stay below linked accounts). Manage custom groups under **Settings → Data & groups** — an account can belong to multiple groups, imported history reports can be included, and deleting a group keeps all member data intact. Groups can also define their own strategy rules under **Strategies** (taking precedence over member rules inside the group view only). To add accounts from another bridge, repeat these steps with its address.
 
 Accounts already identified by the bridge can appear while their terminals are offline. To discover a missing account, start its terminal, sign in, and get the accounts again. For MT4, first make sure the reader is attached to a chart.
 
@@ -136,7 +136,7 @@ Download **Python script** from **Connect MT4/MT5** and open PowerShell in the d
 
 ```powershell
 python -m pip install MetaTrader5==5.0.6231 uvicorn==0.55.0
-python .\MetaTraderAnalyzerBridge-Python-VERSION.py --terminal "C:\Program Files (x86)\MetaTrader 4\terminal.exe" --terminal "C:\Program Files\MetaTrader 5\terminal64.exe"
+python .\MetaTraderAnalyzerBridge.py --terminal "C:\Program Files (x86)\MetaTrader 4\terminal.exe" --terminal "C:\Program Files\MetaTrader 5\terminal64.exe"
 ```
 
 ## Refresh a linked account
