@@ -1,6 +1,7 @@
 """Verify that the release EX4 initializes in an isolated, accountless MT4."""
 
 import argparse
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -114,8 +115,13 @@ def verify_startup(terminal, config):
             loaded = any(line.endswith(": loaded successfully") for line in messages)
             initialized = any(line.endswith(": initialized") for line in messages)
             if loaded and initialized and locked:
-                if (exchange / "account.json").exists() or (exchange / "snapshot.json").exists():
-                    raise RuntimeError("The isolated MT4 unexpectedly connected to an account.")
+                if (exchange / "snapshot.json").exists():
+                    raise RuntimeError("The isolated MT4 unexpectedly exported a snapshot.")
+                heartbeat = exchange / "account.json"
+                if heartbeat.exists():
+                    data = json.loads(heartbeat.read_text(encoding="utf-8-sig"))
+                    if data.get("connected") is not False or data.get("account") is not None:
+                        raise RuntimeError("The isolated MT4 unexpectedly connected to an account.")
                 return
             sleep(0.25)
         messages = "\n".join(list(reader_log_messages(root))[-4:])

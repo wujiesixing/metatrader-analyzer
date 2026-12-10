@@ -1,5 +1,6 @@
 import { computed, markRaw, reactive, ref } from 'vue'
 import type { AccountGroup, SavedWorkspace, StorageAdapter } from '../types/trading.ts'
+import type { RawBridgeSnapshot } from '../lib/reports/snapshotMerge.ts'
 import {
   canJoinGroup,
   createLocalAccountStorage,
@@ -68,6 +69,7 @@ export function useAccountLibrary(
   const accounts = reactive(new Map([[defaultAccountId, emptyAccount()]]))
   const groups = reactive(new Map<string, AccountGroup>())
   const dismissedBridgeGroups = reactive(new Set<string>())
+  const rawSnapshots = new Map<string, RawBridgeSnapshot>()
   const activeId = ref(defaultAccountId)
   const activeGroup = computed(() => isGroupId(activeId.value) ? groups.get(activeId.value) ?? null : null)
   const active = computed(() => accounts.get(activeId.value) ?? accounts.get(defaultAccountId)!)
@@ -169,6 +171,7 @@ export function useAccountLibrary(
     try {
       const stored = await database.load()
       restoreState(stored.accounts, stored.groups, stored.activeId ?? defaultAccountId, stored.dismissedBridgeGroups)
+      for (const [id, raw] of stored.rawSnapshots) rawSnapshots.set(id, raw)
     } catch {
       database = null
       loadFallback()
@@ -192,11 +195,31 @@ export function useAccountLibrary(
       ? new Set(options.dismissedBridgeGroups)
       : new Set(dismissedBridgeGroups)
 
+    const mergedRawSnapshots = new Map<string, RawBridgeSnapshot | null>()
+    if (!options.metaOnly) {
+      for (const account of next) {
+        if (options.rawSnapshots?.has(account.id)) {
+          mergedRawSnapshots.set(account.id, options.rawSnapshots.get(account.id)!)
+        } else if (rawSnapshots.has(account.id)) {
+          mergedRawSnapshots.set(account.id, rawSnapshots.get(account.id)!)
+        }
+      }
+    }
+    const saveOptions: StorageSaveOptions = mergedRawSnapshots.size
+      ? { ...options, rawSnapshots: mergedRawSnapshots }
+      : options
+
     const selection = selectedId === undefined ? undefined : availableId(saved, savedGroups, selectedId)
-    if (database) await database.save(next, selection, [], options)
+    if (database) await database.save(next, selection, [], saveOptions)
     else saveFallback(saved, savedGroups, selection ?? activeId.value, nextDismissed)
 
     for (const account of next) accounts.set(account.id, optimizeAccount(account))
+    if (options.rawSnapshots) {
+      for (const [id, raw] of options.rawSnapshots) {
+        if (raw === null) rawSnapshots.delete(id)
+        else rawSnapshots.set(id, raw)
+      }
+    }
     for (const group of options.groups ?? []) groups.set(group.id, group)
     for (const id of options.removedGroupIds ?? []) groups.delete(id)
     if (options.dismissedBridgeGroups !== undefined) {
@@ -275,9 +298,15 @@ export function useAccountLibrary(
     }
 
     if (ids.includes(defaultAccountId)) accounts.set(defaultAccountId, emptyAccount())
-    for (const account of replacements) accounts.set(account.id, optimizeAccount(account))
+    for (const account of replacements) {
+      accounts.set(account.id, optimizeAccount(account))
+      if (account.workspace.report === null && !account.workspace.trades.length) {
+        rawSnapshots.delete(account.id)
+      }
+    }
     for (const id of ids) {
       if (id !== defaultAccountId) accounts.delete(id)
+      rawSnapshots.delete(id)
     }
     for (const group of updatedGroups) groups.set(group.id, group)
     for (const id of removedGroupIds) groups.delete(id)
@@ -322,6 +351,7 @@ export function useAccountLibrary(
     accounts,
     groups,
     dismissedBridgeGroups,
+    rawSnapshots,
     activeId,
     activeGroup,
     active,

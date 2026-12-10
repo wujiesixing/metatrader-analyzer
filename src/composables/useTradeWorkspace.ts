@@ -12,26 +12,25 @@ import type { InjectionKey } from 'vue'
 import type {
   AccountGroup,
   ImportResult,
-  CorrelationFilters,
-  TradeFilters,
   WorkspaceState,
   WorkspaceOptions,
   PageId,
   StrategyRule,
-  CorrelationKey,
-  CorrelationView,
-  CorrelationOptions,
-  OpeningOverlapOptions,
   Trade,
   MetaTraderPlatform,
   LiveAccountSnapshot,
 } from '../types/trading.ts'
-import { defaultCorrelationOptions } from '../lib/analytics/statistics.ts'
-import { defaultOpeningOverlapOptions } from '../lib/analytics/openingOverlap.ts'
 import {
   aggregateAccountGroup,
   hasMemberNewActivity,
 } from '../lib/analytics/groupAggregation.ts'
+import {
+  extractRawSnapshot,
+  mergeDeltaSnapshot,
+  nextDeltaSince,
+  verifyDeltaReconciliation,
+  type RawBridgeSnapshot,
+} from '../lib/reports/snapshotMerge.ts'
 import { isCurrency } from '../lib/workspaceValidation.ts'
 import type { AccountIdentity, LocalAccount, SavedBridgeSource } from '../lib/metatrader/localAccounts.ts'
 import { readAccountBackup } from '../lib/metatrader/accountBackup.ts'
@@ -65,6 +64,7 @@ import {
 } from './useAccountLibrary.ts'
 import { useTradeAnalytics } from './useTradeAnalytics.ts'
 import { useChartOptions } from './useChartOptions.ts'
+import { useViewPreferences } from './useViewPreferences.ts'
 import { translate } from '../i18n.ts'
 
 export type TradeWorkspace = ReturnType<typeof createTradeWorkspace>
@@ -102,14 +102,12 @@ export const defaultAccountRefreshSeconds = 60
 export const minAccountRefreshSeconds = 30
 export const defaultHistoryRefreshMinutes = 10
 export const minHistoryRefreshMinutes = 1
-const defaultCorrelationGrouping: CorrelationKey = 'strategySymbol'
 
 function parsePositiveInt(raw: string | null | undefined, fallback: number, min: number) {
   if (!raw) return fallback
   const parsed = Number(raw)
   return Number.isSafeInteger(parsed) && parsed >= min ? parsed : fallback
 }
-const defaultCorrelationView: CorrelationView = 'pnl'
 const rosterRecoverableErrors = new Set([
   'bridge_unavailable', 'bridge_timeout', 'offline', 'disconnected', 'not_signed_in', 'terminal_unavailable',
   'mt4_indicator_required', 'mt5_ipc_unavailable', 'account_mismatch', 'terminal_mismatch', 'remote_source_not_found',
@@ -142,17 +140,7 @@ export function createTradeWorkspace({
     terminalError = ref(''),
     notice = ref(''),
     pageReloadRequired = ref(false),
-    search = ref(''),
-    currentPage = ref(1),
-    drawdown = ref(false),
-    splitStrategies = ref(false),
-    splitAccounts = ref(false),
-    performanceMode = ref<'growth' | 'balance'>('growth'),
-    corrBy = ref<CorrelationKey>(defaultCorrelationGrouping),
-    corrView = ref<CorrelationView>(defaultCorrelationView),
-    corrFilters = ref<CorrelationFilters>({ from: '', to: '', symbols: [], strategies: [] }),
-    corrSettings = ref<CorrelationOptions>({ ...defaultCorrelationOptions }),
-    openingSettings = ref<OpeningOverlapOptions>({ ...defaultOpeningOverlapOptions })
+    currentPage = ref(1)
 
   const library = useAccountLibrary(storage, notify)
   const bridgeConnections = useBridgeConnections(storage)
@@ -208,6 +196,23 @@ export function createTradeWorkspace({
   const dismissedUpdates = reactive(new Map<string, string>())
 
   const isGroupView = computed(() => library.activeGroup.value !== null)
+  const viewPrefs = useViewPreferences(library.activeId, page, isGroupView, storage)
+  const {
+    analysisFilters,
+    tradesFilters,
+    filters,
+    search,
+    fundsFilters,
+    drawdown,
+    splitStrategies,
+    splitAccounts,
+    performanceMode,
+    corrBy,
+    corrView,
+    corrFilters,
+    corrSettings,
+    openingSettings,
+  } = viewPrefs
   const activeGroup = computed(() => library.activeGroup.value)
   const activeGroupMembers = computed<LocalAccount[]>(() => {
     const group = activeGroup.value
@@ -584,15 +589,6 @@ export function createTradeWorkspace({
   const ruleName = ref(''),
     rulePrefixes = ref<string[]>([]),
     editingRuleName = ref('')
-  const filters = ref<TradeFilters>({
-    from: '',
-    to: '',
-    symbols: [],
-    strategies: [],
-    direction: '',
-    weekday: '',
-    accounts: [],
-  })
 
   const state: WorkspaceState = {
     sourceMode,
@@ -626,16 +622,6 @@ export function createTradeWorkspace({
   const charts = useChartOptions({ ...state, ...analytics })
 
   watch([filters, search], () => { currentPage.value = 1 }, { deep: true })
-  watch(splitStrategies, (enabled) => { if (enabled) splitAccounts.value = false })
-  watch(splitAccounts, (enabled) => { if (enabled) splitStrategies.value = false })
-  watch(isGroupView, (inGroup) => {
-    if (!inGroup) {
-      if (splitAccounts.value) splitAccounts.value = false
-      if (corrBy.value === 'account' || corrBy.value === 'accountStrategy') {
-        corrBy.value = defaultCorrelationGrouping
-      }
-    }
-  })
 
   // --- 可配置自动轮询调度（账户数据默认 60s 最小 30s；交易历史数据默认 10m 最小 1m） ---
   async function runAutoRefreshCycle() {
@@ -749,31 +735,20 @@ export function createTradeWorkspace({
     noticeTimer = setTimeout(() => (notice.value = ''), 5000)
   }
   function resetFilters() {
-    filters.value = {
-      from: '',
-      to: '',
-      symbols: [],
-      strategies: [],
-      direction: '',
-      weekday: '',
-      accounts: [],
-    }
+    viewPrefs.resetCurrentTradeFilters()
+  }
+  function resetFundsFilters() {
+    viewPrefs.resetFundsFilters()
   }
   function resetCorrelationFilters() {
-    corrFilters.value = { from: '', to: '', symbols: [], strategies: [] }
+    viewPrefs.resetCorrelationFilters()
   }
   function resetCorrelationSettings() {
-    resetCorrelationFilters()
-    corrBy.value = defaultCorrelationGrouping
-    corrView.value = defaultCorrelationView
-    corrSettings.value = { ...defaultCorrelationOptions }
-    openingSettings.value = { ...defaultOpeningOverlapOptions }
+    viewPrefs.resetCorrelationSettings()
   }
   function resetAccountView() {
+    // 保留每个组、账户、报告各页已保存的筛选条件，仅退出规则编辑态并归位分页。
     cancelEditRule()
-    resetFilters()
-    resetCorrelationFilters()
-    search.value = ''
     currentPage.value = 1
   }
   function applyRosterLiveAccounts(profile: BridgeProfile, sources: readonly BridgeTerminal[]) {
@@ -869,60 +844,104 @@ export function createTradeWorkspace({
   ) {
     const importer = await loadReportImporter()
     if (!importer) return
-    const response = await bridgeConnections.snapshot(profile, terminalId, previousSource?.snapshotEtag)
+    const expectedId = terminalAccountId(expected)
+    const existingAccount = library.accounts.get(expectedId)
+    const previous = previousSource ?? existingAccount?.bridgeSource
+    const sameTerminal = Boolean(
+      previous && previous.bridgeId === profile.bridgeId && previous.sourceId === terminalId,
+    )
+    const cachedRaw = sameTerminal ? library.rawSnapshots.get(expectedId) : undefined
+    const deltaSince = cachedRaw ? nextDeltaSince(cachedRaw) : undefined
+
+    const buildImported = (
+      binding: { address: string; bridgeId: string; sourceId: string; platform: MetaTraderPlatform; captured: number },
+      fullSnapshot: Record<string, unknown>,
+      etag: string | undefined,
+      rawBase: RawBridgeSnapshot | null,
+    ) => {
+      const live = liveAccounts.get(expectedId)
+      const nextBinding: SavedBridgeSource = {
+        ...previous,
+        ...binding,
+        ...(etag ? { snapshotEtag: etag } : {}),
+        ...(live?.watermark?.historyCount !== undefined ? { historyCount: live.watermark.historyCount } : {}),
+      }
+      const parsed = importer.importTerminalSnapshot(fullSnapshot)
+      const imported = accountFromImport(parsed, binding.platform.toUpperCase(), importer, nextBinding)
+      if (imported.id !== expectedId || binding.platform !== expected.platform) {
+        throw new BridgeError(translate(profile.address.startsWith('http:')
+          ? '终端当前账户已变化。请重新获取终端账户。'
+          : '终端的账户与登记账户不同。'), 'account_mismatch')
+      }
+      if (previous?.captured !== undefined && previous.bridgeId === binding.bridgeId && previous.sourceId === binding.sourceId &&
+          binding.captured < previous.captured) {
+        throw new Error(translate('桥接快照比当前保存的数据更早。'))
+      }
+      const nextRaw = rawBase
+        ? { ...rawBase, ...(imported.workspace.report?.periodStart !== undefined ? { periodStart: imported.workspace.report.periodStart } : {}) }
+        : extractRawSnapshot(fullSnapshot, imported.workspace.report?.periodStart)
+      // 同步历史后顺手刷新对应实时余额缓存，保证快照卡片与实时状态一致。
+      if (imported.workspace.report && imported.workspace.report.balance !== undefined) {
+        const r = imported.workspace.report
+        liveAccounts.set(imported.id, {
+          login: expected.login,
+          server: expected.server,
+          company: r.company ?? '',
+          currency: r.currency ?? imported.workspace.currency,
+          balance: r.balance!,
+          equity: r.equity ?? r.balance!,
+          floating: r.floating ?? 0,
+          captured: binding.captured,
+          ...(live?.watermark ? { watermark: live.watermark } : {}),
+        })
+      }
+      return { imported, nextRaw }
+    }
+
+    // 优先走增量同步；如合并失败或对账校验不通过，静默自动回退全量同步确保 100% 精确。
+    let response = await bridgeConnections.snapshot(profile, terminalId, {
+      ifNoneMatch: previous?.snapshotEtag,
+      since: deltaSince,
+    })
     if (response.notModified) {
-      const existing = library.accounts.get(terminalAccountId(expected))
-      if (!existing?.bridgeSource) return
-      const updatedCaptured = response.captured ?? existing.bridgeSource.captured
-      const live = liveAccounts.get(existing.id)
+      if (!existingAccount?.bridgeSource) return
+      const updatedCaptured = response.captured ?? existingAccount.bridgeSource.captured
+      const live = liveAccounts.get(existingAccount.id)
       const nextSource: SavedBridgeSource = {
-        ...existing.bridgeSource,
+        ...existingAccount.bridgeSource,
         ...(updatedCaptured !== undefined ? { captured: updatedCaptured } : {}),
         ...(response.etag ? { snapshotEtag: response.etag } : {}),
         ...(live?.watermark?.historyCount !== undefined ? { historyCount: live.watermark.historyCount } : {}),
       }
-      return { notModified: true as const, account: { ...existing, bridgeSource: nextSource } }
+      return { notModified: true as const, account: { ...existingAccount, bridgeSource: nextSource } }
     }
-    const { binding, snapshot, etag } = response
-    const previous = previousSource ?? library.accounts.get(terminalAccountId(expected))?.bridgeSource
-    const live = liveAccounts.get(terminalAccountId(expected))
-    const nextBinding: SavedBridgeSource = {
-      ...previous,
-      ...binding,
-      ...(etag ? { snapshotEtag: etag } : {}),
-      ...(live?.watermark?.historyCount !== undefined ? { historyCount: live.watermark.historyCount } : {}),
+
+    if (deltaSince !== undefined && cachedRaw) {
+      const mergedResult = mergeDeltaSnapshot(cachedRaw, response.snapshot)
+      if (mergedResult) {
+        try {
+          const { imported, nextRaw } = buildImported(
+            response.binding,
+            mergedResult.merged,
+            response.etag,
+            mergedResult.nextRaw,
+          )
+          if (imported.workspace.report && verifyDeltaReconciliation(cachedRaw, imported.workspace.report)) {
+            return { notModified: false as const, account: imported, rawSnapshot: nextRaw }
+          }
+        } catch (err) {
+          // 账户身份不符或时间倒退属于硬性错误，直接抛出不回退。
+          if (err instanceof BridgeError && err.code === 'account_mismatch') throw err
+          if (err instanceof Error && err.message === translate('桥接快照比当前保存的数据更早。')) throw err
+        }
+      }
+      // 对账未通过或增量合并异常：自动无感回退为完整全量拉取以重建干净基线。
+      response = await bridgeConnections.snapshot(profile, terminalId)
+      if (response.notModified) return
     }
-    const imported = accountFromImport(
-      importer.importTerminalSnapshot(snapshot),
-      binding.platform.toUpperCase(),
-      importer,
-      nextBinding,
-    )
-    if (imported.id !== terminalAccountId(expected) || binding.platform !== expected.platform) {
-      throw new BridgeError(translate(profile.address.startsWith('http:')
-        ? '终端当前账户已变化。请重新获取终端账户。'
-        : '终端的账户与登记账户不同。'), 'account_mismatch')
-    }
-    if (previous?.captured !== undefined && previous.bridgeId === binding.bridgeId && previous.sourceId === binding.sourceId &&
-        binding.captured < previous.captured) {
-      throw new Error(translate('桥接快照比当前保存的数据更早。'))
-    }
-    // 同步历史后顺手刷新对应实时余额缓存，保证快照卡片与实时状态一致。
-    if (imported.workspace.report && imported.workspace.report.balance !== undefined) {
-      const r = imported.workspace.report
-      liveAccounts.set(imported.id, {
-        login: expected.login,
-        server: expected.server,
-        company: r.company ?? '',
-        currency: r.currency ?? imported.workspace.currency,
-        balance: r.balance!,
-        equity: r.equity ?? r.balance!,
-        floating: r.floating ?? 0,
-        captured: binding.captured,
-        ...(live?.watermark ? { watermark: live.watermark } : {}),
-      })
-    }
-    return { notModified: false as const, account: imported }
+
+    const { imported, nextRaw } = buildImported(response.binding, response.snapshot, response.etag, null)
+    return { notModified: false as const, account: imported, rawSnapshot: nextRaw }
   }
 
   function legacyReportBeforeLink(linkedId: string, incomingIds?: ReadonlySet<string>): LocalAccount | undefined {
@@ -1153,7 +1172,12 @@ export function createTradeWorkspace({
     try {
       const result = await bridgeAccount(binding, binding.sourceId, identity, binding)
       if (!result) return false
-      await library.put([result.account], undefined, result.notModified ? { metaOnly: true } : {})
+      const saveOptions = result.notModified
+        ? { metaOnly: true }
+        : result.rawSnapshot
+          ? { rawSnapshots: new Map([[result.account.id, result.rawSnapshot]]) }
+          : {}
+      await library.put([result.account], undefined, saveOptions)
       if (refreshError.value?.accountId === accountId) refreshError.value = undefined
       if (library.activeId.value === accountId) statusIssue.value = undefined
       if (!silent) {
@@ -1353,6 +1377,7 @@ export function createTradeWorkspace({
     try {
       const wasActive = library.activeId.value === id
       await library.deleteGroup(id, true)
+      viewPrefs.pruneEntity(id)
       if (wasActive) {
         resetAccountView()
       }
@@ -1529,7 +1554,10 @@ export function createTradeWorkspace({
         }
       }
       await library.remove(deleted, cleared)
-      for (const id of deleted) liveAccounts.delete(id)
+      for (const id of deleted) {
+        liveAccounts.delete(id)
+        viewPrefs.pruneEntity(id)
+      }
       if (ids.includes(currentId) || library.activeId.value !== currentId) resetAccountView()
       if (refreshError.value && ids.includes(refreshError.value.accountId)) refreshError.value = undefined
       notify(translate('已清除 {count} 份数据。', { count: ids.length }))
@@ -1595,8 +1623,7 @@ export function createTradeWorkspace({
     terminalOpen.value = true
   }
   function viewStrategy(name: string) {
-    resetFilters()
-    filters.value.strategies = [name]
+    viewPrefs.setAnalysisStrategyFilter(name)
     page.value = 'analysis'
   }
 
@@ -1604,6 +1631,10 @@ export function createTradeWorkspace({
     ...state,
     ...analytics,
     ...charts,
+    analysisFilters,
+    tradesFilters,
+    fundsFilters,
+    resetFundsFilters,
     printReport,
     notify,
     pageReloadRequired,

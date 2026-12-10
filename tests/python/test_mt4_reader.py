@@ -50,20 +50,20 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
         draft.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
         draft.replace(self.directory / filename)
 
-    async def request(self, path=BRIDGE_ROUTE):
+    async def request(self, path=BRIDGE_ROUTE, query=b""):
         sent = []
 
         async def send(message):
             sent.append(message)
 
         await self.app({"type": "http", "scheme": self.scheme, "method": "GET", "path": path,
-                        "query_string": b"", "headers": [(b"host", self.host.encode()),
+                        "query_string": query, "headers": [(b"host", self.host.encode()),
                         (b"origin", self.origin.encode()), (b"authorization", f"Bearer {self.token}".encode())]}, None, send)
         return sent[0]["status"], json.loads(sent[1]["body"])
 
-    async def pending_snapshot(self, source=None):
+    async def pending_snapshot(self, source=None, query=b""):
         source = source or self.source
-        pending = asyncio.create_task(self.request(f"{BRIDGE_ROUTE}/{source.id}/snapshot"))
+        pending = asyncio.create_task(self.request(f"{BRIDGE_ROUTE}/{source.id}/snapshot", query=query))
         try:
             async with asyncio.timeout(2):
                 request_file = self.directory / "request.txt"
@@ -215,6 +215,35 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
         row = roster["sources"][0]
         self.assertEqual(row["readerVersion"], MT4_READER_VERSION)
         self.assertNotIn("readerOutdated", row)
+
+    async def test_mt4_delta_snapshot_passes_since_cursor_and_returns_history_total(self):
+        from bridge.branding import MT4_READER_VERSION
+
+        since_ts = 1_765_000_000
+        # Old attached indicator falls back to a plain 32-byte nonce so it never times out.
+        self.publish("account.json", dict(self.envelope, readerVersion="1.20"))
+        pending, raw_request = await self.pending_snapshot(query=f"since={since_ts}".encode("ascii"))
+        self.assertEqual(len(raw_request), 32)
+        self.publish("snapshot.json", dict(self.envelope, nonce=raw_request, orders=[self.trade]))
+        status, reply = await pending
+        self.assertEqual(status, 200)
+        self.assertEqual(reply["snapshot"]["mode"], "full")
+
+        # Current indicator receives nonce:since and returns delta payload.
+        self.publish("account.json", dict(self.envelope, readerVersion=MT4_READER_VERSION))
+        pending, raw_request = await self.pending_snapshot(query=f"since={since_ts}".encode("ascii"))
+        nonce, _, since_str = raw_request.partition(":")
+        self.assertEqual(len(nonce), 32)
+        self.assertEqual(since_str, str(since_ts))
+        self.publish("snapshot.json", dict(
+            self.envelope, nonce=nonce, mode="delta", since=since_ts, historyTotal=25, orders=[self.trade],
+        ))
+        status, reply = await pending
+        self.assertEqual(status, 200)
+        self.assertEqual(reply["snapshot"]["mode"], "delta")
+        self.assertEqual(reply["snapshot"]["since"], since_ts)
+        self.assertEqual(reply["snapshot"]["historyTotal"], 25)
+        self.assertEqual(reply["snapshot"]["orders"], [self.trade])
 
     async def test_account_change_and_process_restart_discard_a_valid_nonce_reply(self):
         pending, nonce = await self.pending_snapshot()

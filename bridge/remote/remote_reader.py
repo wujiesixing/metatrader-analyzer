@@ -100,6 +100,22 @@ class AuthRateLimiter:
         self.entries.pop(client_ip, None)
 
 
+SINCE_QUERY = re.compile(rb"since=([1-9][0-9]{0,9})")
+MAX_SINCE_TIMESTAMP = 4_102_444_800  # 2100-01-01T00:00:00Z
+
+
+def parse_since_query(query_string):
+    if not query_string:
+        return None
+    match = SINCE_QUERY.fullmatch(query_string)
+    if match is None:
+        raise ValueError("Invalid snapshot query.")
+    value = int(match.group(1))
+    if not 1 <= value <= MAX_SINCE_TIMESTAMP:
+        raise ValueError("Invalid snapshot query.")
+    return value
+
+
 def encode_json(data):
     return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
 
@@ -230,7 +246,7 @@ class RemoteReader:
     def roster(self, sources):
         return self.terminals.roster(sources)
 
-    async def snapshot_response(self, source_id, if_none_match=None):
+    async def snapshot_response(self, source_id, if_none_match=None, *, since=None):
         missing_source = (404, encode_json({"code": "remote_source_not_found", "bridgeVersion": BRIDGE_VERSION}), [])
         source = self.sources.get(source_id)
         if source is None:
@@ -238,7 +254,7 @@ class RemoteReader:
         async with self.read_slots:
             if self.sources.get(source_id) is not source:
                 return missing_source
-            state, snapshot = await asyncio.to_thread(self.terminals.snapshot, source)
+            state, snapshot = await asyncio.to_thread(self.terminals.snapshot, source, since=since)
             extra_headers = []
             if snapshot is None:
                 status, data = 409, {"code": state, "bridgeVersion": BRIDGE_VERSION}
@@ -255,7 +271,7 @@ class RemoteReader:
                     # Encode the large history payload once and reuse those bytes for both ETag and response body.
                     stable_json = encode_json(stable_items)
                     etag = '"' + hashlib.sha256(
-                        f"{self.bridge_id}:{source_id}:{source.platform}:".encode("ascii") + stable_json,
+                        f"{self.bridge_id}:{source_id}:{source.platform}:{since or 0}:".encode("ascii") + stable_json,
                     ).hexdigest()[:32] + '"'
                     snap_json = stable_json[:-1] + b',"capturedAt":' + encode_json(captured_at) + b"}"
                     prefix = encode_json({
@@ -310,12 +326,23 @@ class RemoteReader:
             response_headers.append((b"access-control-allow-origin", allowed_origin))
             response_headers.append((b"access-control-expose-headers", b"X-Bridge-Version, ETag, X-Bridge-Captured"))
         status, data = 200, None
+        query_string = scope["query_string"]
+        since = None
+        query_valid = True
+        if snapshot_match is not None and query_string:
+            try:
+                since = parse_since_query(query_string)
+            except ValueError:
+                query_valid = False
+        elif query_string:
+            query_valid = False
+
         if (
             scope["scheme"] != self.scheme or not allowed_origin
             or headers.get(b"host", b"").lower() != self.authority.encode("ascii")
         ):
             status, data = 403, {"code": "remote_origin_forbidden", "bridgeVersion": BRIDGE_VERSION}
-        elif not valid_path or scope["query_string"]:
+        elif not valid_path or not query_valid:
             status, data = 404, {"code": "route_not_found", "bridgeVersion": BRIDGE_VERSION}
         elif method == "OPTIONS":
             requested_headers = set(headers.get(b"access-control-request-headers", b"").lower().replace(b" ", b"").split(b","))
@@ -374,7 +401,7 @@ class RemoteReader:
                             ]
                 else:
                     status, payload, extra_headers = await self.snapshot_response(
-                        snapshot_match.group(1), headers.get(b"if-none-match"),
+                        snapshot_match.group(1), headers.get(b"if-none-match"), since=since,
                     )
                     response_headers.extend(extra_headers)
                     await self.respond(send, status, response_headers, payload, use_gzip=accepts_gzip(headers))

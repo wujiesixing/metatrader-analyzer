@@ -381,13 +381,17 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     return results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
   }
 
-  async function snapshot(profile: BridgeProfile, sourceId: string, ifNoneMatch?: string) {
+  async function snapshot(
+    profile: BridgeProfile,
+    sourceId: string,
+    options: { ifNoneMatch?: string; since?: number } = {},
+  ) {
     const session = sessionFor(profile.address)
     if (!session || session.bridgeId !== profile.bridgeId) {
       throw new BridgeError(translate('请重新连接桥接。'))
     }
     try {
-      const result = await readBridgeSnapshot(profile, sourceId, session.token, ifNoneMatch)
+      const result = await readBridgeSnapshot(profile, sourceId, session.token, options)
       recordBridgeVersion(profile, result.bridgeVersion)
       return result
     } catch (error) {

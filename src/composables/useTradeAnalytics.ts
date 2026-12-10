@@ -149,9 +149,11 @@ export function useTradeAnalytics(
   })
 
   // 其它条件变化后，清掉当前不可达的已选项，保持多选/单选一致。
+  // 无交易数据（如尚未刷新历史的连接账户）时不裁剪，保留已保存的筛选条件。
   watch(
     filterFacets,
     (facets) => {
+      if (!resolved.value.length) return
       const f = filters.value
       const next = pruneInstrumentStrategyFilters(f, facets)
       const direction = f.direction && !facets.directions.includes(f.direction) ? '' : f.direction

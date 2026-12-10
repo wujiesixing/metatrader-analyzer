@@ -472,6 +472,8 @@ ul.terminal-warnings {
   border: 1px solid #33405a;
   padding: 4px 7px;
   border-radius: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .kpi-grid {
   display: grid;
@@ -1158,9 +1160,9 @@ tr:hover td {
   margin: 0;
   font-size: 10px;
   max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .rule-row-actions {
   white-space: nowrap;
@@ -1794,9 +1796,9 @@ tr:hover td {
 .archived-rules-detail .tag {
   margin: 0;
   max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .archived-rules-actions {
   text-align: right;

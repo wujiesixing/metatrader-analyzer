@@ -47,7 +47,11 @@ export function useCorrelationMatrix(
     return facets.values()
   })
   watch(() => hasFilters.value ? corrFilterFacets.value : null, (facets) => {
-    if (facets) corrFilters.value = pruneInstrumentStrategyFilters(corrFilters.value, facets)
+    if (!facets) return
+    const hasRecords = corrView.value === 'opening'
+      ? (trades.value.length > 0 || openPositions.value.length > 0)
+      : trades.value.length > 0
+    if (hasRecords) corrFilters.value = pruneInstrumentStrategyFilters(corrFilters.value, facets)
   })
   function filterTrades(records: Trade[]) {
     if (!hasFilters.value) return records

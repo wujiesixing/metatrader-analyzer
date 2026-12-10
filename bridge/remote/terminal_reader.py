@@ -381,12 +381,12 @@ class ReadOnlyTerminals:
             raise TerminalError("offline", "Open the selected MT4 terminal under this Windows session.")
         return pid
 
-    def mt4_snapshot(self, executable, source):
+    def mt4_snapshot(self, executable, source, *, since=None):
         with self.mt4_lock:
             pid = self.mt4_pid(executable)
             fixed = isinstance(source, Source)
             expected_path = Path(source.data_path) if fixed else None
-            account, data_path, started, _, _ = self.mt4_active(executable, pid, expected_path)
+            account, data_path, started, _, reader_version = self.mt4_active(executable, pid, expected_path)
             if fixed and not source.matches(account):
                 raise TerminalError("account_mismatch", "The current MT4 account differs from this terminal's binding.")
             identity = mt4_identity(account)
@@ -402,12 +402,15 @@ class ReadOnlyTerminals:
             request_file = directory / "request.txt"
             response_file = directory / "snapshot.json"
             nonce = uuid4().hex
+            # Only send the `:since` suffix when the attached chart indicator supports delta requests.
+            use_delta = since is not None and reader_version == MT4_READER_VERSION
+            request_token = f"{nonce}:{since}" if use_delta else nonce
             temporary = directory / ("request-" + nonce + ".tmp")
             with mt4_export_lock(directory):
                 try:
                     discard_mt4_file(response_file)
                     with temporary.open("x", encoding="ascii") as request:
-                        request.write(nonce)
+                        request.write(request_token)
                     for attempt in range(4):
                         try:
                             temporary.replace(request_file)
@@ -445,10 +448,17 @@ class ReadOnlyTerminals:
                     if mt4_identity(reply_account) != identity:
                         raise TerminalError("account_mismatch", "The MT4 account changed while reading history.")
                     captured = time.time()
-                    return "ready", {"captured": int(captured), "snapshot": {
+                    mode = "delta" if since is not None and reply.get("mode") == "delta" else "full"
+                    history_total = reply.get("historyTotal")
+                    payload = {
                         "format": "metatrader-analyzer-snapshot", "version": 1, "platform": "mt4",
-                        "capturedAt": timestamp(captured), "account": reply_account, "orders": orders,
-                    }}
+                        "mode": mode, "capturedAt": timestamp(captured), "account": reply_account, "orders": orders,
+                    }
+                    if mode == "delta" and since is not None:
+                        payload["since"] = since
+                    if type(history_total) is int and history_total >= 0:
+                        payload["historyTotal"] = history_total
+                    return "ready", {"captured": int(captured), "snapshot": payload}
                 finally:
                     discard_mt4_file(temporary)
                     discard_mt4_file(request_file)
@@ -609,11 +619,11 @@ class ReadOnlyTerminals:
             result.append(entry)
         return result
 
-    def snapshot(self, source):
+    def snapshot(self, source, *, since=None):
         try:
             executable = registered_executable(source.terminal)
             if source.platform == "mt4":
-                return self.mt4_snapshot(executable, source)
+                return self.mt4_snapshot(executable, source, since=since)
             fixed = isinstance(source, Source)
             expected_path = Path(source.data_path) if fixed else None
 
@@ -631,14 +641,15 @@ class ReadOnlyTerminals:
 
                 self.check_process(executable, pid)
                 now = datetime.now(timezone.utc)
-                rows = read_history(self.api, now, check_account)
+                rows = read_history(self.api, now, check_account, since=since)
                 account = check_account()
                 self.check_process(executable, pid)
                 if rows is None:
                     return "history_unavailable", None
                 captured = now.timestamp()
                 return "ready", {
-                    "captured": int(captured), "snapshot": snapshot_payload(account, *rows, captured),
+                    "captured": int(captured),
+                    "snapshot": snapshot_payload(account, *rows, captured, since=since),
                 }
         except TerminalError as error:
             if error.code != "history_unavailable":

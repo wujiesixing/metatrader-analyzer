@@ -571,12 +571,16 @@ function commitNumberInput(event: KeyboardEvent) {
   border-bottom: 0;
 }
 .saved-data-name {
-  width: 100%;
+  min-width: 200px;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+}
+.saved-data-name b {
+  white-space: nowrap;
 }
 .saved-data-detail {
   margin-top: 3px;
+  overflow-wrap: break-word;
 }
 .saved-data-count,
 .saved-data-action {
@@ -591,6 +595,13 @@ function commitNumberInput(event: KeyboardEvent) {
 }
 .group-list-table {
   margin-bottom: 14px;
+}
+.group-list-table td:first-child {
+  white-space: nowrap;
+}
+.group-list-table .rule-remarks-cell {
+  min-width: 220px;
+  white-space: normal;
 }
 .group-inline-bar {
   margin-bottom: 14px;
@@ -624,5 +635,62 @@ function commitNumberInput(event: KeyboardEvent) {
   background: rgba(118, 152, 255, 0.14);
   border-color: rgba(118, 152, 255, 0.3);
   color: #9cb6ff;
+}
+@media (max-width: 720px) {
+  .saved-data-table table,
+  .saved-data-table tbody {
+    display: block;
+    width: 100%;
+  }
+  .saved-data-table thead {
+    display: none;
+  }
+  .saved-data-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .saved-data-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .saved-data-table tbody td {
+    display: block;
+    border: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  .saved-data-table .select-col {
+    width: auto;
+    flex: 0 0 auto;
+  }
+  .saved-data-table .saved-data-name {
+    flex: 1 1 calc(100% - 36px);
+    min-width: 0;
+  }
+  .saved-data-table .saved-data-count {
+    text-align: left;
+    color: var(--muted);
+  }
+  .saved-data-table .saved-data-action {
+    margin-left: auto;
+  }
+  .group-list-table tbody td:first-child {
+    flex: 1 1 auto;
+  }
+  .group-list-table .rule-remarks-cell {
+    order: 4;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .group-list-table .saved-data-count {
+    order: 2;
+  }
+  .group-list-table .rule-row-actions {
+    order: 3;
+    margin-left: auto;
+  }
 }
 </style>

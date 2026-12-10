@@ -11,11 +11,33 @@ import { isDayInRange } from '../lib/dateRange.ts'
 import { isExternalCashFlow, roundLedgerAmount } from '../lib/reports/balanceLedger.ts'
 import type { LedgerRecord } from '../types/trading.ts'
 
-const { report, money, signed, compactMoney, compactSigned, compactCount, isGroupView } = useTradeWorkspace()
-const search = ref('')
-const from = ref('')
-const to = ref('')
-const selectedAccounts = ref<string[]>([])
+const {
+  report,
+  money,
+  signed,
+  compactMoney,
+  compactSigned,
+  compactCount,
+  isGroupView,
+  fundsFilters,
+  resetFundsFilters,
+} = useTradeWorkspace()
+const from = computed({
+  get: () => fundsFilters.value.from,
+  set: (value: string) => { fundsFilters.value.from = value },
+})
+const to = computed({
+  get: () => fundsFilters.value.to,
+  set: (value: string) => { fundsFilters.value.to = value },
+})
+const selectedAccounts = computed({
+  get: () => fundsFilters.value.accounts,
+  set: (value: string[]) => { fundsFilters.value.accounts = value },
+})
+const search = computed({
+  get: () => fundsFilters.value.search,
+  set: (value: string) => { fundsFilters.value.search = value },
+})
 const currentPage = ref(1)
 const pageSize = 20
 
@@ -79,9 +101,7 @@ watch(pageCount, (n) => {
 })
 
 function resetDateFilter() {
-  from.value = ''
-  to.value = ''
-  selectedAccounts.value = []
+  resetFundsFilters()
 }
 
 function kindLabel(entry: LedgerRecord) {

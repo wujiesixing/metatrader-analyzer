@@ -53,7 +53,7 @@ def account_payload(account):
     }
 
 
-def snapshot_payload(account, orders, deals, positions, captured_at):
+def snapshot_payload(account, orders, deals, positions, captured_at, *, since=None):
     order_types = ORDER_TYPES
     order_states = ORDER_STATES
     deal_types = DEAL_TYPES
@@ -65,10 +65,11 @@ def snapshot_payload(account, orders, deals, positions, captured_at):
     n_deal_entries = len(deal_entries)
     n_trade_dirs = len(trade_dirs)
     fmt = timestamp
-    return {
+    payload = {
         "format": "metatrader-analyzer-snapshot",
         "version": 1,
         "platform": "mt5",
+        "mode": "delta" if since is not None else "full",
         "capturedAt": fmt(captured_at),
         "account": account_payload(account),
         "tables": {
@@ -111,6 +112,9 @@ def snapshot_payload(account, orders, deals, positions, captured_at):
             ),
         },
     }
+    if since is not None:
+        payload["since"] = since
+    return payload
 
 
 def account_identity(account):
@@ -123,8 +127,8 @@ def current_account(account):
     return None
 
 
-def read_history(mt5, now, check=None):
-    start = datetime(1970, 1, 1, tzinfo=timezone.utc)
+def read_history(mt5, now, check=None, *, since=None):
+    start = datetime.fromtimestamp(since, timezone.utc) if since is not None else datetime(1970, 1, 1, tzinfo=timezone.utc)
     # Include the current trading day on terminals using a different server clock.
     until = now + timedelta(days=1)
     orders = mt5.history_orders_get(start, until)

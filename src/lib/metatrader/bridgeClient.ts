@@ -356,11 +356,18 @@ export async function listBridgeTerminals(address: string, token: string) {
   }
 }
 
-export async function readBridgeSnapshot(profile: BridgeProfile, terminalId: string, token: string, ifNoneMatch?: string) {
+export async function readBridgeSnapshot(
+  profile: BridgeProfile,
+  terminalId: string,
+  token: string,
+  options: { ifNoneMatch?: string; since?: number } = {},
+) {
   if (!sourceId.test(terminalId)) throw new BridgeError(translate('终端标识不正确。'))
+  const { ifNoneMatch, since } = options
+  const query = since !== undefined && Number.isSafeInteger(since) && since > 0 ? `?since=${since}` : ''
   const { status, headers, data: value, bridgeVersion } = await bridgeRequest(
     profile.address,
-    route + '/' + terminalId + '/snapshot',
+    route + '/' + terminalId + '/snapshot' + query,
     token,
     { timeoutMs: 60_000, ifNoneMatch },
   )

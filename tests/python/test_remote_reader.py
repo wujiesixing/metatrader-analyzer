@@ -480,6 +480,42 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("account", roster["sources"][0])
         self.assertEqual(roster["sources"][1]["account"]["balance"], 101)
 
+    async def test_snapshot_since_parameter_queries_incremental_range_and_rejects_invalid_queries(self):
+        from datetime import datetime, timezone
+
+        seen_starts = []
+
+        def capture_orders(start, end):
+            seen_starts.append(("orders", start))
+            return ()
+
+        def capture_deals(start, end):
+            seen_starts.append(("deals", start))
+            return ()
+
+        with (patch.object(self.api, "history_orders_get", side_effect=capture_orders),
+              patch.object(self.api, "history_deals_get", side_effect=capture_deals)):
+            status, _, full = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
+            self.assertEqual(status, 200)
+            self.assertEqual(full["snapshot"]["mode"], "full")
+            self.assertNotIn("since", full["snapshot"])
+
+            since_ts = 1_765_000_000
+            status, _, delta = await self.request(
+                f"{BRIDGE_ROUTE}/{self.a.id}/snapshot",
+                query=f"since={since_ts}".encode("ascii"),
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(delta["snapshot"]["mode"], "delta")
+            self.assertEqual(delta["snapshot"]["since"], since_ts)
+            expected_start = datetime.fromtimestamp(since_ts, timezone.utc)
+            self.assertEqual(seen_starts[-2:], [("orders", expected_start), ("deals", expected_start)])
+
+        for bad_query in (b"since=0", b"since=-1", b"since=abc", b"foo=1", b"since=123&extra=1"):
+            with self.subTest(query=bad_query):
+                status, _, _ = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot", query=bad_query)
+                self.assertEqual(status, 404)
+
     async def test_snapshot_supports_etag_304_and_gzip_compression(self):
         status, headers, data = await self.request(
             f"{BRIDGE_ROUTE}/{self.a.id}/snapshot",

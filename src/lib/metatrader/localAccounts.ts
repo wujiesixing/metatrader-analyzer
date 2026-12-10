@@ -6,6 +6,7 @@ import {
   type MetaTraderPlatform,
   type SavedWorkspace,
 } from '../../types/trading.ts'
+import type { RawBridgeSnapshot } from '../reports/snapshotMerge.ts'
 import { isRecord, isRule, parseSavedWorkspace } from '../workspaceValidation.ts'
 import { translate } from '../../i18n.ts'
 import { bridgeAddress, readBridgeSource, type BridgeSource } from './bridgeClient.ts'
@@ -203,6 +204,7 @@ interface AccountHistoryRecord {
   id: string
   trades: SavedWorkspace['trades']
   report: SavedWorkspace['report']
+  rawSnapshot?: RawBridgeSnapshot
 }
 
 interface StoredAccountMeta {
@@ -217,6 +219,7 @@ export interface StorageSaveOptions {
   groups?: AccountGroup[]
   removedGroupIds?: readonly string[]
   dismissedBridgeGroups?: readonly string[]
+  rawSnapshots?: ReadonlyMap<string, RawBridgeSnapshot | null>
 }
 
 /** 递归剥离 Vue Proxy，避免 IndexedDB structured clone 报错且免去全量 JSON.stringify/parse 开销。 */
@@ -298,9 +301,15 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
       requestResult(settings.get('dismissedBridgeGroups')),
     ])
     const historyById = new Map<string, AccountHistoryRecord>()
+    const rawSnapshots = new Map<string, RawBridgeSnapshot>()
     for (const item of histories) {
       if (isRecord(item) && typeof item.id === 'string') {
-        historyById.set(item.id, item as unknown as AccountHistoryRecord)
+        const record = item as unknown as AccountHistoryRecord
+        historyById.set(item.id, record)
+        if (record.rawSnapshot && isRecord(record.rawSnapshot) &&
+            (record.rawSnapshot.platform === 'mt4' || record.rawSnapshot.platform === 'mt5')) {
+          rawSnapshots.set(item.id, record.rawSnapshot)
+        }
       }
     }
     const merged = rows.map((row: unknown) => {
@@ -324,6 +333,7 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
       groups: groupRows.map(readGroup).filter((row): row is AccountGroup => row !== null),
       activeId: typeof activeId === 'string' ? activeId : undefined,
       dismissedBridgeGroups,
+      rawSnapshots,
     }
   }
 
@@ -333,7 +343,7 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
     removedIds: readonly string[] = [],
     options: StorageSaveOptions = {},
   ) {
-    const { metaOnly = false, groups = [], removedGroupIds = [], dismissedBridgeGroups } = options
+    const { metaOnly = false, groups = [], removedGroupIds = [], dismissedBridgeGroups, rawSnapshots } = options
     const metaRecords: StoredAccountMeta[] = accounts.map((account) => {
       const rawAccount = toRaw(account)
       const { trades: _trades, report: _report, ...metaWorkspace } = toRaw(rawAccount.workspace)
@@ -347,10 +357,12 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
     const historyRecords: AccountHistoryRecord[] = metaOnly ? [] : accounts.map((account) => {
       const rawAccount = toRaw(account)
       const rawWorkspace = toRaw(rawAccount.workspace)
+      const rawSnap = rawSnapshots?.get(rawAccount.id)
       return {
         id: rawAccount.id,
         trades: stripProxies(rawWorkspace.trades),
         report: stripProxies(rawWorkspace.report),
+        ...(rawSnap ? { rawSnapshot: stripProxies(rawSnap) } : {}),
       }
     })
     const groupRecords: AccountGroup[] = groups.map((group) => stripProxies(group))

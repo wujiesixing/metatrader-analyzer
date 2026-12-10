@@ -1,10 +1,10 @@
 // Copyright (c) 2026 wujiesixing. Distributed under the MIT License.
 #property strict
-#property version "1.20"
+#property version "1.30"
 #property indicator_chart_window
 #property indicator_buffers 0
 
-const string ReaderVersion = "1.20";
+const string ReaderVersion = "1.30";
 const string Exchange = "MetaTraderAnalyzerBridge\\";
 const int TimerIntervalMs = 50;
 const uint HeartbeatIntervalMs = 1500;
@@ -19,6 +19,8 @@ string lastRequest = "";
 string snapshotLogin = "";
 string snapshotServer = "";
 string snapshotDraft = "";
+datetime requestSince = 0;
+datetime snapshotSince = 0;
 int historyCount = 0;
 int openCount = 0;
 int nextOrder = 0;
@@ -89,20 +91,43 @@ string AccountEnvelope(const bool connected, const string login, const string se
 
 string RequestNonce()
 {
+   requestSince = 0;
    int file = FileOpen(Exchange + "request.txt", FILE_READ | FILE_TXT | FILE_ANSI, 0, CP_UTF8);
    if(file == INVALID_HANDLE)
       return "";
-   string nonce = "";
-   if(FileSize(file) == 32)
-      nonce = FileReadString(file);
+   string raw = "";
+   ulong size = FileSize(file);
+   if(size >= 32 && size <= 48)
+      raw = FileReadString(file);
    FileClose(file);
-   if(StringLen(nonce) != 32)
+   int len = StringLen(raw);
+   if(len < 32)
       return "";
+   string nonce = StringSubstr(raw, 0, 32);
    for(int i = 0; i < 32; ++i)
    {
       ushort character = StringGetCharacter(nonce, i);
       if(!(character >= '0' && character <= '9') && !(character >= 'a' && character <= 'f'))
          return "";
+   }
+   if(len > 32)
+   {
+      if(StringGetCharacter(raw, 32) != ':')
+         return "";
+      string sincePart = StringSubstr(raw, 33);
+      int sinceLen = StringLen(sincePart);
+      if(sinceLen < 1 || sinceLen > 10)
+         return "";
+      for(int j = 0; j < sinceLen; ++j)
+      {
+         ushort digit = StringGetCharacter(sincePart, j);
+         if(digit < '0' || digit > '9')
+            return "";
+      }
+      long parsed = StringToInteger(sincePart);
+      if(parsed <= 0)
+         return "";
+      requestSince = (datetime)parsed;
    }
    return nonce;
 }
@@ -166,6 +191,7 @@ void BeginHistory(const string login, const string server)
 {
    snapshotLogin = login;
    snapshotServer = server;
+   snapshotSince = requestSince;
    historyCount = OrdersHistoryTotal();
    openCount = OrdersTotal();
    nextOrder = 0;
@@ -173,7 +199,14 @@ void BeginHistory(const string login, const string server)
    snapshotFile = FileOpen(snapshotDraft, FILE_WRITE | FILE_TXT | FILE_ANSI, 0, CP_UTF8);
    if(snapshotFile == INVALID_HANDLE)
       return;
-   if(!WriteHistory(AccountEnvelope(true, login, server) + ",\"nonce\":" + JsonString(lastRequest) + ",\"orders\":["))
+   string modeHeader = snapshotSince > 0
+      ? ",\"mode\":\"delta\",\"since\":" + IntegerToString((long)snapshotSince)
+      : ",\"mode\":\"full\"";
+   if(!WriteHistory(AccountEnvelope(true, login, server) +
+                    ",\"nonce\":" + JsonString(lastRequest) +
+                    modeHeader +
+                    ",\"historyTotal\":" + IntegerToString(historyCount) +
+                    ",\"orders\":["))
       DiscardHistory();
 }
 
@@ -238,6 +271,13 @@ void ContinueHistory()
       bool cashEntry = historical && (orderType == 6 || orderType == 7);
       if(!marketOrder && !cashEntry)
          continue;
+      if(historical && snapshotSince > 0)
+      {
+         datetime closeTime = OrderCloseTime();
+         datetime openTime = OrderOpenTime();
+         if(closeTime < snapshotSince && openTime < snapshotSince)
+            continue;
+      }
       chunk += (firstOrder ? "" : ",") + SelectedOrderJson(orderType);
       firstOrder = false;
       ++buffered;

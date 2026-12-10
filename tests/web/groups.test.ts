@@ -51,7 +51,7 @@ test('获取 1 个终端不自动建组；获取 >= 2 个终端自动建组，�
     if (path === '/v1/sources') {
       return Response.json({
         bridgeId: bridgeIdA,
-        bridgeVersion: '1.4.1',
+        bridgeVersion: '1.5.0',
         protocol: 'metatrader-analyzer-bridge',
         version: 1,
         sources: terminals.map((item, idx) => ({
@@ -262,7 +262,7 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
             pending: [termBad],
           })
         : Response.json({
-            bridgeId: bridgeIdB, bridgeVersion: '1.4.1', protocol: 'metatrader-analyzer-bridge', version: 1,
+            bridgeId: bridgeIdB, bridgeVersion: '1.5.0', protocol: 'metatrader-analyzer-bridge', version: 1,
             sources: [{
               ...termB,
               account: { login: termB.login, server: termB.server, company: 'B', currency: 'USD', balance: 1500, equity: 1505, profit: 5 },
@@ -272,7 +272,7 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
     }
     if (url.pathname.endsWith('/snapshot')) {
       const tag = url.origin === bridgeA ? '"etag-a"' : '"etag-b"'
-      const ver = url.origin === bridgeA ? '1.3.0' : '1.4.1'
+      const ver = url.origin === bridgeA ? '1.3.0' : '1.5.0'
       if (ifNoneMatch === tag) {
         etagSentCount++
         return new Response(null, { status: 304, headers: { ETag: tag, 'X-Bridge-Captured': '405', 'X-Bridge-Version': ver } })
@@ -442,4 +442,90 @@ test('账户组支持独立配置策略规则：组规则优先、成员规则�
   await fresh.removeGroupRules(grp.id)
   assert.deepEqual(fresh.rules.value, [])
   assert.deepEqual(fresh.resolved.value.map((trade) => trade.strategy).sort(), ['GOLD_B', '成员专属', '成员黄金'])
+})
+
+test('每个组、账户、报告的每页筛选条件独立保留，切换页面、切换账号或重开页面均不重置', async (t) => {
+  const scope = effectScope()
+  const storage = browserStorage()
+  t.after(() => scope.stop())
+  const w = scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
+
+  const makeHtml = (account: string, symbols: [string, string]) => `<html><body><table>
+    <tr><td>Trade History Report</td></tr>
+    <tr><td>Account:</td><td>${account}</td></tr>
+    <tr><th>Open Time</th><th>Close Time</th><th>Order</th><th>Symbol</th><th>Type</th><th>Volume</th><th>Profit</th><th>Comment</th></tr>
+    <tr><td>2026.01.01 09:00:00</td><td>2026.01.02 09:00:00</td><td>1</td><td>${symbols[0]}</td><td>buy</td><td>0.1</td><td>10</td><td>S1</td></tr>
+    <tr><td>2026.01.03 09:00:00</td><td>2026.01.04 09:00:00</td><td>2</td><td>${symbols[1]}</td><td>sell</td><td>0.1</td><td>20</td><td>S2</td></tr>
+  </table></body></html>`
+
+  await w.loadFile(new File([makeHtml('401 (USD, Broker-A)', ['EURUSD', 'XAUUSD'])], 'a.html', { type: 'text/html' }))
+  const accA = w.activeAccountId.value
+  await w.loadFile(new File([makeHtml('402 (USD, Broker-B)', ['GBPUSD', 'USDJPY'])], 'b.html', { type: 'text/html' }))
+  const accB = w.activeAccountId.value
+  const grp = await w.createGroup({ name: '多页筛选组', accountIds: [accA, accB], selectAfter: true })
+  assert.ok(grp)
+
+  // 在组视图下为四页分别设置不同筛选条件。
+  w.navigateTo('analysis')
+  w.filters.value = { ...w.filters.value, from: '2026-01-01', symbols: ['EURUSD'] }
+  w.splitAccounts.value = true
+
+  w.navigateTo('trades')
+  w.filters.value = { ...w.filters.value, direction: 'sell', symbols: ['XAUUSD'] }
+  w.search.value = 'S2'
+
+  w.navigateTo('funds')
+  w.fundsFilters.value = { from: '2026-01-01', to: '2026-01-31', accounts: [accA], search: 'dep' }
+
+  w.navigateTo('correlation')
+  w.corrFilters.value = { from: '2026-01-01', to: '2026-01-10', symbols: ['EURUSD'], strategies: [] }
+  w.corrBy.value = 'account'
+
+  // 切回各页：每一页独立保留，互不干扰。
+  w.navigateTo('analysis')
+  assert.deepEqual(w.filters.value.symbols, ['EURUSD'])
+  assert.equal(w.filters.value.direction, '')
+  assert.equal(w.splitAccounts.value, true)
+
+  w.navigateTo('trades')
+  assert.deepEqual(w.filters.value.symbols, ['XAUUSD'])
+  assert.equal(w.filters.value.direction, 'sell')
+  assert.equal(w.search.value, 'S2')
+
+  // 切换到单账户 A 并设置其独立筛选条件。
+  await w.switchAccount(accA)
+  w.navigateTo('trades')
+  assert.deepEqual(w.filters.value.symbols, [])
+  assert.equal(w.search.value, '')
+  w.filters.value = { ...w.filters.value, from: '2026-01-02', symbols: ['EURUSD'] }
+  w.search.value = 'A-only'
+  w.fundsFilters.value = { from: '2026-01-05', to: '', accounts: [], search: 'wire' }
+
+  // 切回组视图：组内每页的筛选条件完好无损。
+  await w.switchAccount(grp.id)
+  w.navigateTo('analysis')
+  assert.deepEqual(w.filters.value.symbols, ['EURUSD'])
+  assert.equal(w.splitAccounts.value, true)
+  w.navigateTo('trades')
+  assert.deepEqual(w.filters.value.symbols, ['XAUUSD'])
+  assert.equal(w.search.value, 'S2')
+  assert.deepEqual(w.fundsFilters.value, { from: '2026-01-01', to: '2026-01-31', accounts: [accA], search: 'dep' })
+  assert.equal(w.corrBy.value, 'account')
+  assert.equal(w.corrFilters.value.to, '2026-01-10')
+
+  // 模拟刷新浏览器重新初始化工作空间：每个组与账户的每页筛选均从 storage 完整恢复。
+  await nextTick()
+  const reopened = scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
+  assert.equal(reopened.activeAccountId.value, grp.id)
+  reopened.navigateTo('trades')
+  assert.deepEqual(reopened.filters.value.symbols, ['XAUUSD'])
+  assert.equal(reopened.search.value, 'S2')
+  assert.deepEqual(reopened.fundsFilters.value, { from: '2026-01-01', to: '2026-01-31', accounts: [accA], search: 'dep' })
+  assert.equal(reopened.corrBy.value, 'account')
+
+  await reopened.switchAccount(accA)
+  reopened.navigateTo('trades')
+  assert.deepEqual(reopened.filters.value.symbols, ['EURUSD'])
+  assert.equal(reopened.search.value, 'A-only')
+  assert.equal(reopened.fundsFilters.value.search, 'wire')
 })
