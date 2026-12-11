@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
 import { language, setLanguage } from '../../src/i18n.ts'
-import { exportCashflowsExcel, exportExcel, importFile, parseRows } from '../../src/lib/reports/importer.ts'
+import { exportCashflowsExcel, exportDimensionStatsExcel, exportExcel, importFile, parseRows } from '../../src/lib/reports/importer.ts'
 test('真实xlsx字节读取，跳过说明页并识别中文交易与费用', async () => {
   const wb = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(
@@ -205,4 +205,47 @@ test('出入金记录导出保留数值单元格、账户列与类型标识', (t
   assert.equal(sheet.F3.v, -1374.96)
   assert.equal(sheet.F3.t, 'n')
   assert.equal(sheet.G4.v, '')
+})
+
+test('绩效页账户、策略、品种三维度表格均支持导出 Excel 并保留笔数占比与无限值', (t) => {
+  let exported: Uint8Array | undefined
+  XLSX.set_fs({ writeFileSync: (_: string, bytes: Uint8Array) => { exported = bytes } })
+  t.after(() => XLSX.set_fs(undefined))
+
+  exportDimensionStatsExcel([
+    {
+      name: 'Gold_EA',
+      count: 25,
+      net: 1234.5600000000002,
+      winRate: 72,
+      factor: Infinity,
+      expectancy: 49.38,
+      dd: 0,
+      recovery: Infinity,
+    },
+    {
+      name: '未分配',
+      count: 75,
+      net: -100,
+      winRate: 40,
+      factor: 0.85,
+      expectancy: -1.33,
+      dd: 200,
+      recovery: -0.5,
+    },
+  ], { dimension: 'strategy', totalTrades: 100, filename: 'strategy-stats.xlsx' })
+  assert.ok(exported)
+  const wb = XLSX.read(exported)
+  assert.equal(wb.SheetNames[0], '策略绩效明细')
+  const sheet = wb.Sheets[wb.SheetNames[0]]
+  assert.equal(sheet.A1.v, '策略')
+  assert.equal(sheet.B2.v, 25)
+  assert.equal(sheet.C2.v, 25)
+  assert.equal(sheet.D2.v, 1234.56)
+  assert.equal(sheet.D2.t, 'n')
+  assert.equal(sheet.F2.v, '∞')
+  assert.equal(sheet.I2.v, '∞')
+  assert.equal(sheet.A3.v, '未分配')
+  assert.equal(sheet.C3.v, 75)
+  assert.equal(sheet.F3.v, 0.85)
 })

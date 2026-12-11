@@ -3,6 +3,7 @@ import { language, translate } from "../../i18n.ts"
 
 import { computed, ref } from 'vue'
 import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw } from 'lucide-vue-next'
+import CompactValue from '../CompactValue.vue'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { isExternalCashFlow } from '../../lib/reports/balanceLedger.ts'
 
@@ -10,7 +11,9 @@ const {
   report,
   currency,
   money,
-  signed,
+  narrowMoney,
+  narrowSigned,
+  count,
   compactMoney,
   compactSigned,
   compactCount,
@@ -94,11 +97,13 @@ async function syncMember(id: string) {
     <div class="report-summary snapshot-metrics">
       <div v-for="metric in snapshotMetrics" :key="metric.label">
         <span>{{ translate(metric.label) }}</span>
-        <b
-          :class="metric.signed && metric.value !== undefined ? (metric.value >= 0 ? 'positive' : 'negative') : undefined"
-          :title="metric.value === undefined ? undefined : (metric.signed ? signed(metric.value) : money(metric.value))"
-        >
-          {{ metric.value === undefined ? '—' : (metric.signed ? compactSigned(metric.value) : compactMoney(metric.value)) }}
+        <b :class="metric.signed && metric.value !== undefined ? (metric.value >= 0 ? 'positive' : 'negative') : undefined">
+          <template v-if="metric.value === undefined">—</template>
+          <CompactValue
+            v-else
+            :compact="metric.signed ? compactSigned(metric.value) : compactMoney(metric.value)"
+            :full="metric.signed ? narrowSigned(metric.value) : narrowMoney(metric.value)"
+          />
         </b>
       </div>
     </div>
@@ -151,28 +156,51 @@ async function syncMember(id: string) {
                 <div v-if="member.detail" class="subtle member-subdetail">{{ member.detail }}</div>
               </td>
               <td>{{ member.currency }}</td>
-              <td class="numeric" :title="member.balance !== undefined ? money(member.balance) : undefined">
-                {{ member.balance !== undefined ? compactMoney(member.balance) : '—' }}
+              <td class="numeric">
+                <CompactValue
+                  v-if="member.balance !== undefined"
+                  :compact="compactMoney(member.balance)"
+                  :full="narrowMoney(member.balance)"
+                />
+                <template v-else>—</template>
               </td>
-              <td class="numeric" :title="member.equity !== undefined ? money(member.equity) : undefined">
-                {{ member.equity !== undefined ? compactMoney(member.equity) : '—' }}
+              <td class="numeric">
+                <CompactValue
+                  v-if="member.equity !== undefined"
+                  :compact="compactMoney(member.equity)"
+                  :full="narrowMoney(member.equity)"
+                />
+                <template v-else>—</template>
               </td>
               <td
                 class="numeric"
                 :class="member.floating !== undefined ? (member.floating >= 0 ? 'positive' : 'negative') : undefined"
-                :title="member.floating !== undefined ? signed(member.floating) : undefined"
               >
-                {{ member.floating !== undefined ? compactSigned(member.floating) : '—' }}
+                <CompactValue
+                  v-if="member.floating !== undefined"
+                  :compact="compactSigned(member.floating)"
+                  :full="narrowSigned(member.floating)"
+                />
+                <template v-else>—</template>
               </td>
-              <td class="numeric" :title="member.tradeCount.toLocaleString()">
-                {{ member.hasHistory ? compactCount(member.tradeCount) : '—' }}
+              <td class="numeric">
+                <CompactValue
+                  v-if="member.hasHistory"
+                  :compact="compactCount(member.tradeCount)"
+                  :full="count(member.tradeCount)"
+                />
+                <template v-else>—</template>
               </td>
               <td
                 class="numeric"
                 :class="member.hasHistory ? (member.net >= 0 ? 'positive' : 'negative') : undefined"
-                :title="member.hasHistory ? signed(member.net) : undefined"
               >
-                {{ member.hasHistory ? compactSigned(member.net) : '—' }}
+                <CompactValue
+                  v-if="member.hasHistory"
+                  :compact="compactSigned(member.net)"
+                  :full="narrowSigned(member.net)"
+                />
+                <template v-else>—</template>
               </td>
               <td class="table-actions-cell">
                 <div class="table-actions-group">

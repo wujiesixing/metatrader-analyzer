@@ -4,6 +4,7 @@ import { ShieldCheck, X } from 'lucide-vue-next'
 import { translate } from '../../i18n.ts'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { nav } from '../../config/navigation.ts'
+import { pageToPath } from '../../lib/router.ts'
 import AppSelect from '../AppSelect.vue'
 
 const {
@@ -23,6 +24,7 @@ const sectionLabels = {
   reports: '导入的报告',
 } as const
 const mark = import.meta.env.BASE_URL + 'brand/web-mark.png'
+const homePath = pageToPath('dashboard', import.meta.env.BASE_URL)
 const accounts = computed(() => {
   const showSections = new Set(accountOptions.value.map((item) => item.section)).size > 1 ||
     accountOptions.value.some((item) => item.isGroup)
@@ -39,7 +41,7 @@ const accounts = computed(() => {
 <template>
   <aside id="site-navigation" :class="['sidebar', { open: mobile }]" @keydown.esc="mobile = false">
     <div class="sidebar-brand-row">
-      <a class="brand" href="#" @click.prevent="navigateTo('dashboard')">
+      <a class="brand" :href="homePath" @click.prevent="navigateTo('dashboard')">
         <img :src="mark" class="brand-mark" alt="" width="37" height="37" />
         <span>MetaTrader Analyzer</span>
       </a>

@@ -33,6 +33,8 @@ import {
   type RawBridgeSnapshot,
 } from '../lib/reports/snapshotMerge.ts'
 import { isCurrency } from '../lib/workspaceValidation.ts'
+import type { DimensionStatExportRow } from '../lib/reports/importer.ts'
+import { pageToPath, parsePageFromPath } from '../lib/router.ts'
 import type { AccountIdentity, LocalAccount, SavedBridgeSource } from '../lib/metatrader/localAccounts.ts'
 import { readAccountBackup } from '../lib/metatrader/accountBackup.ts'
 import {
@@ -133,7 +135,12 @@ export function createTradeWorkspace({
   print = () => globalThis.print?.(),
 }: WorkspaceOptions = {}) {
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
-  const page = ref<PageId>('dashboard'),
+  const routeBase = import.meta.env?.BASE_URL ?? '/'
+  const initialPage: PageId =
+    typeof window !== 'undefined' && window.location
+      ? parsePageFromPath(window.location.pathname, routeBase)
+      : 'dashboard'
+  const page = ref<PageId>(initialPage),
     mobile = ref(false),
     uploadOpen = ref(false),
     terminalOpen = ref(false),
@@ -675,7 +682,13 @@ export function createTradeWorkspace({
     const onPreloadError = (event: Event & { payload?: unknown }) => {
       recordPageAssetFailure(event.payload)
     }
+    const onPopState = () => {
+      if (!browserWindow?.location) return
+      page.value = parsePageFromPath(browserWindow.location.pathname, routeBase)
+      mobile.value = false
+    }
     browserWindow?.addEventListener('vite:preloadError', onPreloadError)
+    browserWindow?.addEventListener('popstate', onPopState)
 
     function checkOnFocusOrSwitch() {
       if (!accountAutoRefreshEnabled.value || document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
@@ -736,6 +749,7 @@ export function createTradeWorkspace({
       clearInterval(historyTimer)
       if (visible) document.removeEventListener('visibilitychange', onVisibilityChange)
       browserWindow?.removeEventListener('vite:preloadError', onPreloadError)
+      browserWindow?.removeEventListener('popstate', onPopState)
     })
   }
 
@@ -777,6 +791,18 @@ export function createTradeWorkspace({
     try {
       const importer = await loadReportImporter()
       importer?.exportCashflowsExcel(list)
+    } catch {
+      notify(translate('无法导出 Excel 文件。'))
+    }
+  }
+  async function exportDimensionStats(
+    list: readonly DimensionStatExportRow[],
+    dimension: 'account' | 'strategy' | 'symbol',
+    totalTrades: number,
+  ) {
+    try {
+      const importer = await loadReportImporter()
+      importer?.exportDimensionStatsExcel(list, { dimension, totalTrades })
     } catch {
       notify(translate('无法导出 Excel 文件。'))
     }
@@ -1691,9 +1717,20 @@ export function createTradeWorkspace({
       busy.value = false
     }
   }
+  function syncHistory(id: PageId, replace = false) {
+    if (typeof window === 'undefined' || !window.history || !window.location) return
+    const nextPath = pageToPath(id, routeBase)
+    if (window.location.pathname === nextPath) return
+    const target = nextPath + window.location.search + window.location.hash
+    try {
+      if (replace) window.history.replaceState({ page: id }, '', target)
+      else window.history.pushState({ page: id }, '', target)
+    } catch {}
+  }
   function navigateTo(id: PageId) {
     page.value = id
     mobile.value = false
+    syncHistory(id)
   }
   function openImport() {
     if (busy.value) return
@@ -1709,6 +1746,7 @@ export function createTradeWorkspace({
   function viewStrategy(name: string) {
     viewPrefs.setAnalysisStrategyFilter(name)
     page.value = 'analysis'
+    syncHistory('analysis')
   }
 
   return {
@@ -1796,6 +1834,7 @@ export function createTradeWorkspace({
     viewStrategy,
     exportTrades,
     exportCashflows,
+    exportDimensionStats,
     exportExcel,
     rulePrefixes,
     editingRuleName,

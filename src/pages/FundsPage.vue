@@ -4,6 +4,7 @@ import { translate } from "../i18n.ts"
 import { computed, ref, watch } from 'vue'
 import { Download, Search } from 'lucide-vue-next'
 import AppSelect from '../components/AppSelect.vue'
+import CompactValue from '../components/CompactValue.vue'
 import SortableTh from '../components/SortableTh.vue'
 import DateRangeFields from '../components/analysis/DateRangeFields.vue'
 import FilterPanel from '../components/analysis/FilterPanel.vue'
@@ -18,7 +19,10 @@ type FundsSortKey = 'account' | 'time' | 'kind' | 'orderId' | 'direction' | 'net
 const {
   report,
   money,
+  narrowMoney,
   signed,
+  narrowSigned,
+  count,
   compactMoney,
   compactSigned,
   compactCount,
@@ -170,24 +174,29 @@ function kindLabel(entry: LedgerRecord) {
   <div class="kpi-grid funds-kpis">
     <div class="kpi blue">
       <span class="kpi-label">{{ translate('记录数') }}</span>
-      <strong :title="summary.count.toLocaleString()">{{ compactCount(summary.count) }}</strong>
-      <small :title="translate('入金 {deposits} / 出金 {withdrawals}', {
-        deposits: summary.depositCount, withdrawals: summary.withdrawalCount,
-      })">{{ translate('入金 {deposits} / 出金 {withdrawals}', {
-        deposits: compactCount(summary.depositCount), withdrawals: compactCount(summary.withdrawalCount),
-      }) }}</small>
+      <strong><CompactValue :compact="compactCount(summary.count)" :full="count(summary.count)" /></strong>
+      <small>
+        <CompactValue
+          :compact="translate('入金 {deposits} / 出金 {withdrawals}', {
+            deposits: compactCount(summary.depositCount), withdrawals: compactCount(summary.withdrawalCount),
+          })"
+          :full="translate('入金 {deposits} / 出金 {withdrawals}', {
+            deposits: count(summary.depositCount), withdrawals: count(summary.withdrawalCount),
+          })"
+        />
+      </small>
     </div>
     <div class="kpi green">
       <span class="kpi-label">{{ translate('总入金') }}</span>
-      <strong :title="money(summary.totalIn)">{{ compactMoney(summary.totalIn) }}</strong>
+      <strong><CompactValue :compact="compactMoney(summary.totalIn)" :full="narrowMoney(summary.totalIn)" /></strong>
     </div>
     <div class="kpi red">
       <span class="kpi-label">{{ translate('总出金') }}</span>
-      <strong :title="money(summary.totalOut)">{{ compactMoney(summary.totalOut) }}</strong>
+      <strong><CompactValue :compact="compactMoney(summary.totalOut)" :full="narrowMoney(summary.totalOut)" /></strong>
     </div>
     <div class="kpi" :class="summary.net >= 0 ? 'green' : 'red'">
       <span class="kpi-label">{{ translate('净流入') }}</span>
-      <strong :title="signed(summary.net)">{{ compactSigned(summary.net) }}</strong>
+      <strong><CompactValue :compact="compactSigned(summary.net)" :full="narrowSigned(summary.net)" /></strong>
     </div>
   </div>
 
@@ -195,7 +204,7 @@ function kindLabel(entry: LedgerRecord) {
     <div class="panel-title">
       <h2>
         {{ translate('出入金记录') }}
-        <span class="count" :title="flows.length.toLocaleString()">{{ compactCount(flows.length) }}</span>
+        <span class="count"><CompactValue :compact="compactCount(flows.length)" :full="count(flows.length)" /></span>
       </h2>
       <div class="table-actions">
         <div class="search">
@@ -305,9 +314,12 @@ function kindLabel(entry: LedgerRecord) {
       }}
     </p>
     <div class="pagination">
-      <span :title="translate('{count} 笔记录 · 每页 {pageSize} 笔', { count: flows.length, pageSize })"
-        >{{ translate('{count} 笔记录 · 每页 {pageSize} 笔', { count: compactCount(flows.length), pageSize }) }}</span
-      >
+      <span>
+        <CompactValue
+          :compact="translate('{count} 笔记录 · 每页 {pageSize} 笔', { count: compactCount(flows.length), pageSize })"
+          :full="translate('{count} 笔记录 · 每页 {pageSize} 笔', { count: count(flows.length), pageSize })"
+        />
+      </span>
       <div>
         <button
           class="button"

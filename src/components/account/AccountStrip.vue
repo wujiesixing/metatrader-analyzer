@@ -2,6 +2,7 @@
 import { translate } from "../../i18n.ts"
 
 import { computed } from 'vue'
+import CompactValue from '../CompactValue.vue'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 
 const {
@@ -13,7 +14,8 @@ const {
   account,
   isGroupView,
   groupAggregation,
-  money,
+  narrowMoney,
+  count,
   compactMoney,
   compactCount,
 } = useTradeWorkspace()
@@ -46,7 +48,7 @@ const countHint = computed(() => {
   if (!['analysis', 'trades'].includes(page.value) || shown === total) return null
   return {
     text: translate(' · 已筛选 {shown}/{total}', { shown: compactCount(shown), total: compactCount(total) }),
-    title: translate(' · 已筛选 {shown}/{total}', { shown, total }),
+    full: translate(' · 已筛选 {shown}/{total}', { shown: count(shown), total: count(total) }),
   }
 })
 
@@ -73,8 +75,10 @@ const groupBadge = computed(() => {
       </span>
       <span v-else class="tag">{{ currency }}</span>
       <span v-if="groupBadge" class="subtle">{{ groupBadge }}</span>
-      <span :title="money(initial)">{{ translate('起始资金') }} {{ compactMoney(initial) }}</span>
-      <span v-if="countHint" class="strip-filter-hint" :title="countHint.title">{{ countHint.text }}</span>
+      <span>{{ translate('起始资金') }} <CompactValue :compact="compactMoney(initial)" :full="narrowMoney(initial)" /></span>
+      <span v-if="countHint" class="strip-filter-hint">
+        <CompactValue :compact="countHint.text" :full="countHint.full" />
+      </span>
     </div>
     <span>{{ rangeText }}</span>
   </div>

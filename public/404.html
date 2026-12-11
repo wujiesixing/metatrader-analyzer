@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>MetaTrader Analyzer</title>
+    <script>
+      (function () {
+        var l = window.location;
+        var repoPrefix = '/metatrader-analyzer/';
+        var base = l.pathname.indexOf(repoPrefix) === 0 ? repoPrefix : '/';
+        var sub = l.pathname.slice(base.length).replace(/^\/+/, '');
+        var target = base + (sub ? '?p=' + encodeURIComponent('/' + sub + l.search) : '') + l.hash;
+        l.replace(target);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

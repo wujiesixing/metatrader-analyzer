@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import { ChartNoAxesCombined, TrendingUp } from 'lucide-vue-next'
 import AppSelect from '../AppSelect.vue'
 import Chart from '../Chart.vue'
+import CompactValue from '../CompactValue.vue'
 import KpiGrid from './KpiGrid.vue'
 import MonthlyPnlHeatmap from './MonthlyPnlHeatmap.vue'
 import DateRangeSlider from './DateRangeSlider.vue'
@@ -24,8 +25,8 @@ const {
   performanceMode,
   stats,
   equitySeries,
-  money,
-  signed,
+  narrowMoney,
+  narrowSigned,
   fmt,
   pct,
   compactMoney,
@@ -80,8 +81,14 @@ function setChartView(view: unknown) {
           <h2><TrendingUp :size="17" />{{ translate('账户收益曲线') }}</h2>
         </div>
         <div class="chart-subtitle dual">
-          <span :title="pct(growthPct)">{{ compactPct(growthPct) }}<small>{{ twrGrowthLabel }}</small></span>
-          <span :title="pct(avgMonthlyGrowth)">{{ compactPct(avgMonthlyGrowth) }}<small>{{ translate('复合月均') }}</small></span>
+          <span>
+            <CompactValue :compact="compactPct(growthPct)" :full="pct(growthPct)" />
+            <small>{{ twrGrowthLabel }}</small>
+          </span>
+          <span>
+            <CompactValue :compact="compactPct(avgMonthlyGrowth)" :full="pct(avgMonthlyGrowth)" />
+            <small>{{ translate('复合月均') }}</small>
+          </span>
         </div>
         <Chart :option="returnOption" :height="300" />
       </section>
@@ -89,8 +96,8 @@ function setChartView(view: unknown) {
         <div class="panel-title">
           <h2><ChartNoAxesCombined :size="17" />{{ translate(usesAccountLedger ? '账户余额曲线' : '已平仓余额曲线') }}</h2>
         </div>
-        <div class="chart-subtitle" :title="money(endingBalance)">
-          {{ compactMoney(endingBalance) }}
+        <div class="chart-subtitle">
+          <CompactValue :compact="compactMoney(endingBalance)" :full="narrowMoney(endingBalance)" />
           <small>{{ translate('图表期末余额') }}</small>
         </div>
         <Chart :option="equityCleanOption" :height="300" />
@@ -155,33 +162,37 @@ function setChartView(view: unknown) {
         </div>
         <div v-if="activeDimension === 'none'" class="perf-summary-strip">
           <template v-if="drawdown">
-            <span class="perf-summary-item" :title="money(stats.dd)">
+            <span class="perf-summary-item">
               <span class="perf-summary-label">{{ translate('最大回撤') }}</span>
-              <b class="negative">{{ compactMoney(stats.dd) }}</b>
+              <b class="negative"><CompactValue :compact="compactMoney(stats.dd)" :full="narrowMoney(stats.dd)" /></b>
             </span>
-            <span class="perf-summary-item" :title="fmt(stats.recovery)">
+            <span class="perf-summary-item">
               <span class="perf-summary-label">{{ translate('恢复因子') }}</span>
-              <b>{{ compactNum(stats.recovery) }}</b>
+              <b><CompactValue :compact="compactNum(stats.recovery)" :full="fmt(stats.recovery)" /></b>
             </span>
           </template>
           <template v-else-if="performanceMode === 'growth'">
-            <span class="perf-summary-item" :title="pct(growthPct)">
+            <span class="perf-summary-item">
               <span class="perf-summary-label">{{ twrGrowthLabel }}</span>
-              <b :class="growthPct >= 0 ? 'positive' : 'negative'">{{ compactPct(growthPct) }}</b>
+              <b :class="growthPct >= 0 ? 'positive' : 'negative'">
+                <CompactValue :compact="compactPct(growthPct)" :full="pct(growthPct)" />
+              </b>
             </span>
-            <span class="perf-summary-item" :title="pct(avgMonthlyGrowth)">
+            <span class="perf-summary-item">
               <span class="perf-summary-label">{{ translate('复合月均') }}</span>
-              <b>{{ compactPct(avgMonthlyGrowth) }}</b>
+              <b><CompactValue :compact="compactPct(avgMonthlyGrowth)" :full="pct(avgMonthlyGrowth)" /></b>
             </span>
           </template>
           <template v-else>
-            <span class="perf-summary-item" :title="money(displayedBalance)">
+            <span class="perf-summary-item">
               <span class="perf-summary-label">{{ translate('余额') }}</span>
-              <b>{{ compactMoney(displayedBalance) }}</b>
+              <b><CompactValue :compact="compactMoney(displayedBalance)" :full="narrowMoney(displayedBalance)" /></b>
             </span>
-            <span class="perf-summary-item" :title="signed(stats.net)">
+            <span class="perf-summary-item">
               <span class="perf-summary-label">{{ translate('已平仓净利润') }}</span>
-              <b :class="stats.net >= 0 ? 'positive' : 'negative'">{{ compactSigned(stats.net) }}</b>
+              <b :class="stats.net >= 0 ? 'positive' : 'negative'">
+                <CompactValue :compact="compactSigned(stats.net)" :full="narrowSigned(stats.net)" />
+              </b>
             </span>
           </template>
         </div>

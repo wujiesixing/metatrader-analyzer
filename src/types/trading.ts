@@ -215,6 +215,7 @@ export interface KpiItem {
   value: string
   fullValue?: string
   detail?: string
+  fullDetail?: string
   second?: string
   fullSecond?: string
   color: 'blue' | 'green' | 'red' | 'amber'

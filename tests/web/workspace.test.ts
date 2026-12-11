@@ -4,6 +4,8 @@ import { effectScope, nextTick } from 'vue'
 import type { StorageAdapter, Trade } from '../../src/types/trading.ts'
 import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts'
 import { compareNullableNumber, compareText, useTableSort } from '../../src/composables/useTableSort.ts'
+import { createPwaInstallState, isIosSafariBrowser, isStandaloneDisplay, type BeforeInstallPromptEvent } from '../../src/composables/usePwaInstall.ts'
+import { pageToPath, parsePageFromPath } from '../../src/lib/router.ts'
 import { correlationLayout, correlationViewport } from '../../src/lib/analytics/correlationViewport.ts'
 import { parseRows } from '../../src/lib/reports/importer.ts'
 import { language, setLanguage, translate } from '../../src/i18n.ts'
@@ -617,4 +619,98 @@ test('通用表头排序支持三态切换（正序/倒序/恢复默认）、缺
     [...texts].sort((a, b) => compareText(a, b, 'asc')),
     ['EA_1', 'EA_2', 'EA_10', ''],
   )
+})
+
+test('缩写数与原数保持同币种风格：仅达到缩写门槛才允许点击切换', (t) => {
+  const { workspace: w, scope } = setup()
+  const prev = language.value
+  t.after(() => {
+    setLanguage(prev)
+    scope.stop()
+  })
+  w.currency.value = 'USD'
+  setLanguage('zh')
+  // 未缩写数值（< 10,000）：compact 与 narrow 原数完全一致，不触发切换。
+  assert.equal(w.compactMoney(5500), '$5,500')
+  assert.equal(w.narrowMoney(5500), '$5,500')
+  assert.equal(w.compactCount(1214), '1,214')
+  assert.equal(w.count(1214), '1,214')
+  // 达到缩写门槛（>= 10,000）：显示「万」，原数保留同符号精确数字供点击切换。
+  assert.equal(w.compactMoney(33950.12), '$3.395万')
+  assert.equal(w.narrowMoney(33950.12), '$33,950.12')
+  assert.equal(w.compactSigned(-33950.12), '-$3.395万')
+  assert.equal(w.narrowSigned(-33950.12), '-$33,950.12')
+
+  setLanguage('en')
+  assert.equal(w.compactMoney(33950.12), '$33.95K')
+  assert.equal(w.narrowMoney(33950.12), '$33,950.12')
+  assert.equal(w.compactCount(15234), '15.23K')
+  assert.equal(w.count(15234), '15,234')
+})
+
+test('PWA 安装状态检测：支持 Chromium 唤起原生安装、iOS Safari 引导与已安装自动隐藏', async () => {
+  // 1. Chromium 桌面/安卓环境：收到 beforeinstallprompt 后显示安装按钮，唤起 prompt 并响应结果。
+  const state = createPwaInstallState()
+  assert.equal(state.canInstall.value, false)
+
+  let prevented = false
+  let prompted = 0
+  const fakeEvent = {
+    platforms: ['web'],
+    preventDefault() { prevented = true },
+    async prompt() { prompted++ },
+    userChoice: Promise.resolve({ outcome: 'accepted' as const, platform: 'web' }),
+  } as unknown as BeforeInstallPromptEvent
+
+  state.handleBeforeInstallPrompt(fakeEvent)
+  assert.equal(prevented, true)
+  assert.equal(state.canInstall.value, true)
+
+  const outcome = await state.triggerInstall()
+  assert.equal(prompted, 1)
+  assert.equal(outcome, 'accepted')
+  assert.equal(state.canInstall.value, false)
+
+  state.handleAppInstalled()
+  assert.equal(state.installed.value, true)
+  assert.equal(await state.triggerInstall(), 'unavailable')
+
+  // 2. iOS Safari 环境检测：未安装时展示按钮并弹出添加主屏幕引导；iOS Chrome 与独立模式不误判。
+  assert.equal(isIosSafariBrowser({
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+    maxTouchPoints: 5,
+  }), true)
+  assert.equal(isIosSafariBrowser({
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0.0.0 Mobile/15E148 Safari/604.1',
+    maxTouchPoints: 5,
+  }), false)
+  assert.equal(isStandaloneDisplay({
+    userAgent: 'Mozilla/5.0',
+    maxTouchPoints: 0,
+    matchMedia: (q) => ({ matches: q === '(display-mode: standalone)' }),
+  }), true)
+
+  const iosState = createPwaInstallState()
+  iosState.iosManual.value = true
+  assert.equal(iosState.canInstall.value, true)
+  assert.equal(await iosState.triggerInstall(), 'ios-guide')
+  assert.equal(iosState.iosGuideOpen.value, true)
+  iosState.closeIosGuide()
+  assert.equal(iosState.iosGuideOpen.value, false)
+})
+
+test('History 路由兼容根路径与 GitHub Pages 子路径并安全兜底未知路径', () => {
+  assert.equal(pageToPath('dashboard', '/'), '/')
+  assert.equal(pageToPath('analysis', '/'), '/analysis')
+  assert.equal(pageToPath('settings', '/metatrader-analyzer/'), '/metatrader-analyzer/settings')
+  assert.equal(pageToPath('dashboard', '/metatrader-analyzer/'), '/metatrader-analyzer/')
+
+  assert.equal(parsePageFromPath('/', '/'), 'dashboard')
+  assert.equal(parsePageFromPath('/dashboard', '/'), 'dashboard')
+  assert.equal(parsePageFromPath('/trades', '/'), 'trades')
+  assert.equal(parsePageFromPath('/metatrader-analyzer', '/metatrader-analyzer/'), 'dashboard')
+  assert.equal(parsePageFromPath('/metatrader-analyzer/', '/metatrader-analyzer/'), 'dashboard')
+  assert.equal(parsePageFromPath('/metatrader-analyzer/correlation', '/metatrader-analyzer/'), 'correlation')
+  assert.equal(parsePageFromPath('/metatrader-analyzer/strategies/', '/metatrader-analyzer/'), 'strategies')
+  assert.equal(parsePageFromPath('/metatrader-analyzer/unknown-path', '/metatrader-analyzer/'), 'dashboard')
 })

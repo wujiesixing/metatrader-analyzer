@@ -324,6 +324,63 @@ main {
   background: var(--panel);
   border-color: var(--border);
 }
+.header-actions .pwa-install-btn {
+  color: var(--accent);
+}
+.header-actions .pwa-install-btn:hover {
+  color: #a6f1dc;
+  background: rgba(129, 228, 201, 0.12);
+  border-color: rgba(129, 228, 201, 0.35);
+}
+.pwa-ios-dialog {
+  width: 420px;
+}
+.pwa-ios-steps {
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+.pwa-ios-steps li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: #d8e4f2;
+  font-size: 12.5px;
+}
+.pwa-ios-steps li svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.compact-toggle {
+  display: inline;
+  cursor: pointer;
+  border-radius: 3px;
+  text-decoration: underline dotted rgba(160, 177, 193, 0.38);
+  text-underline-offset: 3px;
+  transition: color 0.15s ease, text-decoration-color 0.15s ease;
+}
+.compact-toggle:hover,
+.compact-toggle:focus-visible {
+  text-decoration-color: var(--accent);
+  outline: none;
+}
+.compact-toggle:focus-visible {
+  box-shadow: 0 0 0 2px rgba(129, 228, 201, 0.45);
+}
+.compact-toggle.expanded {
+  text-decoration-style: solid;
+  text-decoration-color: rgba(129, 228, 201, 0.45);
+}
+.pnl-heat .compact-toggle.expanded {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .content {
   padding: 31px 32px 16px;
   max-width: 1850px;

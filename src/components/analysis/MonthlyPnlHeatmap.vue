@@ -3,13 +3,14 @@ import { translate } from "../../i18n.ts"
 
 import { nextTick, ref } from 'vue'
 import { CalendarRange } from 'lucide-vue-next'
+import CompactValue from '../CompactValue.vue'
 import type { PnlHeatCell, PnlHeatmap } from '../../lib/analytics/statistics.ts'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 
 defineProps<{
   data: PnlHeatmap
 }>()
-const { signed, pct, compactSigned, compactPct } = useTradeWorkspace()
+const { signed, narrowSigned, pct, compactSigned, compactPct } = useTradeWorkspace()
 
 const monthLabels = [
   '一月',
@@ -136,10 +137,18 @@ function hasData(cell: PnlHeatCell) {
             >
               <template v-if="hasData(cell)">
                 <div class="heat-amt">
-                  {{ cell.profit !== null ? compactSigned(cell.profit) : '—' }}
+                  <CompactValue
+                    v-if="cell.profit !== null"
+                    :compact="compactSigned(cell.profit)"
+                    :full="narrowSigned(cell.profit)"
+                  />
+                  <template v-else>—</template>
                 </div>
                 <div v-if="cell.returnRate !== null" class="heat-pct">
-                  {{ pctText(cell.returnRate, true) }}
+                  <CompactValue
+                    :compact="pctText(cell.returnRate, true)"
+                    :full="pctText(cell.returnRate, false)"
+                  />
                 </div>
               </template>
               <span v-else class="heat-empty">-</span>
@@ -162,8 +171,12 @@ function hasData(cell: PnlHeatCell) {
               @mousemove="moveTip"
               @mouseleave="hideTip"
             >
-              <div class="heat-amt">{{ compactSigned(row.profitTotal) }}</div>
-              <div class="heat-pct">{{ pctText(row.returnTotal, true) }}</div>
+              <div class="heat-amt">
+                <CompactValue :compact="compactSigned(row.profitTotal)" :full="narrowSigned(row.profitTotal)" />
+              </div>
+              <div class="heat-pct">
+                <CompactValue :compact="pctText(row.returnTotal, true)" :full="pctText(row.returnTotal, false)" />
+              </div>
             </td>
           </tr>
           <tr v-if="data.years.length" class="matrix-total">
@@ -189,8 +202,12 @@ function hasData(cell: PnlHeatCell) {
               @mousemove="moveTip"
               @mouseleave="hideTip"
             >
-              <div class="heat-amt">{{ compactSigned(data.grandProfit) }}</div>
-              <div class="heat-pct">{{ pctText(data.grandReturn, true) }}</div>
+              <div class="heat-amt">
+                <CompactValue :compact="compactSigned(data.grandProfit)" :full="narrowSigned(data.grandProfit)" />
+              </div>
+              <div class="heat-pct">
+                <CompactValue :compact="pctText(data.grandReturn, true)" :full="pctText(data.grandReturn, false)" />
+              </div>
             </td>
           </tr>
         </tbody>

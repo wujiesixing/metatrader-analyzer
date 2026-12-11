@@ -251,17 +251,20 @@ export function useTradeAnalytics(
     const narrowFractional = formatter(8, 'narrowSymbol')
     const abbreviated = compactFormatter(locale.value, { ...currencyOptions, currencyDisplay: 'narrowSymbol' })
     const suffix = iso ? '' : ' ' + currency.value
-    return (value: number | undefined, short: boolean) => {
+    return (value: number | undefined, mode: 'standard' | 'narrow' | 'compact') => {
       const amount = value !== undefined && Number.isFinite(value) ? value : 0
-      if (short && Math.abs(amount) >= compactThreshold) return abbreviated(amount) + suffix
+      if (mode === 'compact' && Math.abs(amount) >= compactThreshold) return abbreviated(amount) + suffix
       const small = amount !== 0 && Math.abs(amount) < 0.01
-      const format = small ? (short ? narrowFractional : fractional) : (short ? narrow : standard)
+      const narrowMode = mode !== 'standard'
+      const format = small ? (narrowMode ? narrowFractional : fractional) : (narrowMode ? narrow : standard)
       return format.format(amount) + suffix
     }
   })
-  const money = (v: number | undefined) => moneyFormatter.value(v, false)
-  const compactMoney = (v: number | undefined) => moneyFormatter.value(v, true)
+  const money = (v: number | undefined) => moneyFormatter.value(v, 'standard')
+  const narrowMoney = (v: number | undefined) => moneyFormatter.value(v, 'narrow')
+  const compactMoney = (v: number | undefined) => moneyFormatter.value(v, 'compact')
   const signed = (v: number) => (v > 0 ? '+' : '') + money(v)
+  const narrowSigned = (v: number) => (v > 0 ? '+' : '') + narrowMoney(v)
   const compactSigned = (v: number) => (v > 0 ? '+' : '') + compactMoney(v)
   const fmt = (v: number | undefined) =>
     v === undefined ? '—' : Number.isFinite(v) ? formatNum(v) : '∞'
@@ -290,6 +293,10 @@ export function useTradeAnalytics(
           long: compactCount(longCount),
           short: compactCount(shortCount),
         }),
+        fullDetail: translate('多单 {long} / 空单 {short}', {
+          long: count(longCount),
+          short: count(shortCount),
+        }),
         color: 'blue',
       },
     {
@@ -299,13 +306,17 @@ export function useTradeAnalytics(
       detail: translate('{wins} 盈 / {losses} 亏 / {flat} 平', {
         wins: compactCount(stats.value.wins), losses: compactCount(stats.value.losses), flat: compactCount(stats.value.breakEven),
       }),
+      fullDetail: translate('{wins} 盈 / {losses} 亏 / {flat} 平', {
+        wins: count(stats.value.wins), losses: count(stats.value.losses), flat: count(stats.value.breakEven),
+      }),
       color: 'blue',
     },
     {
       label: translate('已平仓净利润'),
       value: compactSigned(stats.value.net),
-      fullValue: signed(stats.value.net),
+      fullValue: narrowSigned(stats.value.net),
       detail: translate('时间加权收益 {value}', { value: compactPct(growthPct.value) }),
+      fullDetail: translate('时间加权收益 {value}', { value: pct(growthPct.value) }),
       color: stats.value.net >= 0 ? 'green' : 'red',
     },
     {
@@ -318,8 +329,9 @@ export function useTradeAnalytics(
     {
       label: translate('最大回撤'),
       value: compactMoney(stats.value.dd),
-      fullValue: money(stats.value.dd),
+      fullValue: narrowMoney(stats.value.dd),
       detail: translate('恢复因子 {value}', { value: compactNum(stats.value.recovery) }),
+      fullDetail: translate('恢复因子 {value}', { value: fmt(stats.value.recovery) }),
       color: 'red',
     },
     {
@@ -332,15 +344,15 @@ export function useTradeAnalytics(
     {
       label: translate('平均盈利 / 亏损'),
       value: compactSigned(stats.value.avgWin),
-      fullValue: signed(stats.value.avgWin),
+      fullValue: narrowSigned(stats.value.avgWin),
       second: '−' + compactMoney(stats.value.avgLoss),
-      fullSecond: '−' + money(stats.value.avgLoss),
+      fullSecond: '−' + narrowMoney(stats.value.avgLoss),
       color: 'blue',
     },
     {
       label: translate('单笔期望'),
       value: compactSigned(stats.value.expectancy),
-      fullValue: signed(stats.value.expectancy),
+      fullValue: narrowSigned(stats.value.expectancy),
       detail: translate('每笔净盈亏均值'),
       color: stats.value.expectancy >= 0 ? 'green' : 'red',
     },
@@ -413,10 +425,13 @@ export function useTradeAnalytics(
     growthPct,
     avgMonthlyGrowth,
     money,
+    narrowMoney,
     signed,
+    narrowSigned,
     compactMoney,
     compactSigned,
     compactNum,
+    count,
     compactCount,
     compactPct,
     fmt,

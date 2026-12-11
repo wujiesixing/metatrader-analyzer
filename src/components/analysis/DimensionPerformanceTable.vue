@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Layers3, Coins, Users, Search, Filter, X } from 'lucide-vue-next'
+import { Download, Layers3, Coins, Users, Search, Filter, X } from 'lucide-vue-next'
 import { translate } from '../../i18n.ts'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { compareNullableNumber, compareText, useTableSort } from '../../composables/useTableSort.ts'
+import CompactValue from '../CompactValue.vue'
 import SortableTh from '../SortableTh.vue'
 
 export type BreakdownDimension = 'account' | 'strategy' | 'symbol'
@@ -23,7 +24,9 @@ const {
   signed,
   fmt,
   pct,
+  count,
   compactCount,
+  exportDimensionStats,
 } = useTradeWorkspace()
 
 const search = ref('')
@@ -168,14 +171,24 @@ function toggleFocusFilter(key: string) {
     <div class="panel-title">
       <h2>
         <component :is="meta.icon" :size="17" />{{ meta.title }}
-        <span class="count" :title="sortedRows.length.toLocaleString()">{{ compactCount(sortedRows.length) }}</span>
+        <span class="count"><CompactValue :compact="compactCount(sortedRows.length)" :full="count(sortedRows.length)" /></span>
       </h2>
-      <div class="search">
-        <Search :size="16" /><input
-          v-model="search"
-          :aria-label="meta.searchPlaceholder"
-          :placeholder="meta.searchPlaceholder"
-        />
+      <div class="table-actions">
+        <div class="search">
+          <Search :size="16" /><input
+            v-model="search"
+            :aria-label="meta.searchPlaceholder"
+            :placeholder="meta.searchPlaceholder"
+          />
+        </div>
+        <button
+          class="button"
+          type="button"
+          :disabled="!sortedRows.length"
+          @click="exportDimensionStats(sortedRows, dimension, totalTrades)"
+        >
+          <Download :size="15" />{{ translate('导出结果') }}
+        </button>
       </div>
     </div>
     <div class="table-wrap">
@@ -278,8 +291,11 @@ function toggleFocusFilter(key: string) {
       {{ meta.emptyText }}
     </p>
     <div v-if="sortedRows.length > pageSize" class="pagination">
-      <span :title="translate(meta.paginationTemplate, { count: sortedRows.length, pageSize })">
-        {{ translate(meta.paginationTemplate, { count: compactCount(sortedRows.length), pageSize }) }}
+      <span>
+        <CompactValue
+          :compact="translate(meta.paginationTemplate, { count: compactCount(sortedRows.length), pageSize })"
+          :full="translate(meta.paginationTemplate, { count: count(sortedRows.length), pageSize })"
+        />
       </span>
       <div>
         <button class="button" :disabled="currentPage === 1" @click="currentPage--">

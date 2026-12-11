@@ -4,6 +4,7 @@ import { translate } from "../i18n.ts"
 import { computed, ref } from 'vue'
 import { Upload, Download, Trash2, Plus, Pencil, Check, Layers3 } from 'lucide-vue-next'
 import AppSelect from '../components/AppSelect.vue'
+import CompactValue from '../components/CompactValue.vue'
 import {
   minAccountRefreshSeconds,
   minHistoryRefreshMinutes,
@@ -16,6 +17,7 @@ const {
   currency,
   account,
   money,
+  count,
   compactCount,
   downloadBackup,
   restoreBackup,
@@ -371,7 +373,9 @@ function commitNumberInput(event: KeyboardEvent) {
               <div v-if="item.detail" class="subtle saved-data-detail">{{ item.detail }}</div>
             </td>
             <td>{{ item.currency }}</td>
-            <td class="saved-data-count" :title="item.count.toLocaleString()">{{ compactCount(item.count) }}</td>
+            <td class="saved-data-count">
+              <CompactValue :compact="compactCount(item.count)" :full="count(item.count)" />
+            </td>
             <td class="table-actions-cell" @click.stop>
               <div class="table-actions-group">
                 <button

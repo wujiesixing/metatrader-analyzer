@@ -1020,3 +1020,60 @@ export function exportCashflowsExcel(
   )
   XLSX.writeFile(wb, name)
 }
+
+export interface DimensionStatExportRow {
+  name: string
+  count: number
+  net: number
+  winRate: number
+  factor: number
+  expectancy: number
+  dd: number
+  recovery?: number
+}
+
+export function exportDimensionStatsExcel(
+  rows: readonly DimensionStatExportRow[],
+  options: {
+    dimension: 'account' | 'strategy' | 'symbol'
+    totalTrades: number
+    filename?: string
+  },
+) {
+  const wb = XLSX.utils.book_new()
+  const { dimension, totalTrades } = options
+  const zhDimLabel = dimension === 'account' ? '账户' : dimension === 'symbol' ? '品种' : '策略'
+  const enDimLabel = dimension === 'account' ? 'Account' : dimension === 'symbol' ? 'Symbol' : 'Strategy'
+  const sheetTitle = translate(
+    dimension === 'account' ? '账户绩效明细' : dimension === 'symbol' ? '品种绩效明细' : '策略绩效明细',
+  )
+  const defaultFilename = translate(
+    dimension === 'account' ? '账户绩效明细.xlsx' : dimension === 'symbol' ? '品种绩效明细.xlsx' : '策略绩效明细.xlsx',
+  )
+  const headers = language.value === 'zh'
+    ? [zhDimLabel, '笔数', '笔数占比 (%)', '净盈亏', '胜率 (%)', '盈利因子', '单笔期望', '最大回撤', '恢复因子']
+    : [enDimLabel, 'Trades', 'Trade Share (%)', 'Net P&L', 'Win Rate (%)', 'Profit Factor', 'Expectancy', 'Max Drawdown', 'Recovery Factor']
+
+  const displayName = (name: string) => (name === '未分配' || name === '未知' ? translate(name) : name)
+  const ratioCell = (value: number | undefined) =>
+    value === undefined ? '' : Number.isFinite(value) ? cleanTradeNumber(value) : '∞'
+  const sharePct = (count: number) => (totalTrades > 0 ? cleanTradeNumber(Math.round((count / totalTrades) * 10000) / 100) : 0)
+
+  const body = rows.map((row) => [
+    displayName(row.name),
+    row.count,
+    sharePct(row.count),
+    cleanTradeNumber(row.net),
+    cleanTradeNumber(row.winRate),
+    ratioCell(row.factor),
+    cleanTradeNumber(row.expectancy),
+    cleanTradeNumber(row.dd),
+    ratioCell(row.recovery),
+  ])
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.aoa_to_sheet([headers, ...body]),
+    sheetTitle,
+  )
+  XLSX.writeFile(wb, options.filename ?? defaultFilename)
+}
