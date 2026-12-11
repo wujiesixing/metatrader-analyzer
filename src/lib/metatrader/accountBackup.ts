@@ -1,10 +1,11 @@
-import type { AccountGroup } from '../../types/trading.ts'
-import { isRecord } from '../workspaceValidation.ts'
+import type { AccountGroup, StrategyRule } from '../../types/trading.ts'
+import { isRecord, isRule } from '../workspaceValidation.ts'
 import { readAccount, readGroup, type LocalAccount } from './localAccounts.ts'
 
 export interface AccountBackup {
   accounts: LocalAccount[]
   groups: AccountGroup[]
+  globalRules: StrategyRule[]
   activeId: string
 }
 
@@ -39,7 +40,15 @@ export function readAccountBackup(value: unknown): AccountBackup | null {
     }
   }
 
+  const globalRules: StrategyRule[] = []
+  if (value.version === 4 && value.globalRules !== undefined) {
+    if (!Array.isArray(value.globalRules) || !value.globalRules.every(isRule)) return null
+    for (const rule of value.globalRules) {
+      globalRules.push({ name: rule.name, prefixes: [...rule.prefixes] })
+    }
+  }
+
   const activeId = value.version === 2 ? accounts[0].id : value.activeId
   if (typeof activeId !== 'string' || (!ids.has(activeId) && !groupIds.has(activeId))) return null
-  return { accounts, groups, activeId }
+  return { accounts, groups, globalRules, activeId }
 }

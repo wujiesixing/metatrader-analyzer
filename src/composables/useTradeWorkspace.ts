@@ -17,6 +17,7 @@ import type {
   PageId,
   StrategyRule,
   Trade,
+  LedgerRecord,
   MetaTraderPlatform,
   LiveAccountSnapshot,
 } from '../types/trading.ts'
@@ -96,6 +97,8 @@ export interface GroupRefreshProgress {
 
 const workspaceKey: InjectionKey<TradeWorkspace> = Symbol('trade-workspace')
 const bridgeUpdateNoticeKey = 'metatrader-analyzer-bridge-update-notice'
+const accountAutoRefreshKey = 'metatrader-analyzer-account-auto-refresh'
+const historyAutoRefreshKey = 'metatrader-analyzer-history-auto-refresh'
 const accountRefreshSecondsKey = 'metatrader-analyzer-account-refresh-seconds'
 const historyRefreshMinutesKey = 'metatrader-analyzer-history-refresh-minutes'
 export const defaultAccountRefreshSeconds = 60
@@ -153,11 +156,19 @@ export function createTradeWorkspace({
   let groupRefreshCancelled = false
 
   const bridgeUpdateNoticeEnabled = ref(true)
+  const accountAutoRefreshEnabled = ref(true)
+  const historyAutoRefreshEnabled = ref(true)
   const accountRefreshSeconds = ref(defaultAccountRefreshSeconds)
   const historyRefreshMinutes = ref(defaultHistoryRefreshMinutes)
   try {
     if (storage?.getItem(bridgeUpdateNoticeKey) === 'false') {
       bridgeUpdateNoticeEnabled.value = false
+    }
+    if (storage?.getItem(accountAutoRefreshKey) === 'false') {
+      accountAutoRefreshEnabled.value = false
+    }
+    if (storage?.getItem(historyAutoRefreshKey) === 'false') {
+      historyAutoRefreshEnabled.value = false
     }
     accountRefreshSeconds.value = parsePositiveInt(
       storage?.getItem(accountRefreshSecondsKey),
@@ -172,6 +183,12 @@ export function createTradeWorkspace({
   } catch {}
   watch(bridgeUpdateNoticeEnabled, (enabled) => {
     try { storage?.setItem(bridgeUpdateNoticeKey, String(enabled)) } catch {}
+  })
+  watch(accountAutoRefreshEnabled, (enabled) => {
+    try { storage?.setItem(accountAutoRefreshKey, String(enabled)) } catch {}
+  })
+  watch(historyAutoRefreshEnabled, (enabled) => {
+    try { storage?.setItem(historyAutoRefreshKey, String(enabled)) } catch {}
   })
   watch(accountRefreshSeconds, (seconds) => {
     const normalized = Number.isSafeInteger(seconds) ? Math.max(minAccountRefreshSeconds, seconds) : defaultAccountRefreshSeconds
@@ -205,7 +222,9 @@ export function createTradeWorkspace({
     fundsFilters,
     drawdown,
     splitStrategies,
+    splitSymbols,
     splitAccounts,
+    performanceSplit,
     performanceMode,
     corrBy,
     corrView,
@@ -221,8 +240,14 @@ export function createTradeWorkspace({
       .map((id) => library.accounts.get(id))
       .filter((item): item is LocalAccount => Boolean(item && canJoinGroup(item)))
   })
+  const globalRules = computed<StrategyRule[]>({
+    get: () => library.globalRules.value,
+    set: (value) => { void library.saveGlobalRules(value) },
+  })
   const groupAggregation = computed(() =>
-    activeGroup.value ? aggregateAccountGroup(activeGroup.value, activeGroupMembers.value, liveAccounts) : null,
+    activeGroup.value
+      ? aggregateAccountGroup(activeGroup.value, activeGroupMembers.value, liveAccounts, library.globalRules.value)
+      : null,
   )
 
   const singleSourceMode = library.field('sourceMode'),
@@ -502,8 +527,8 @@ export function createTradeWorkspace({
       else if (tones.some((tone) => tone === 'warn')) statusTone = 'warn'
       else if (tones.some((tone) => tone === 'ok')) statusTone = 'ok'
       const detail = [
-        translate('{count} 个账户', { count: members.length }),
-        reportCount > 0 && translate('含 {count} 份报告', { count: reportCount }),
+        linkedMembers.length > 0 && translate('{count} 个账户', { count: linkedMembers.length }),
+        reportCount > 0 && translate('{count} 份报告', { count: reportCount }),
         group.bridgeAddress && new URL(group.bridgeAddress).host,
       ].filter(Boolean).join(' · ')
       return {
@@ -590,6 +615,20 @@ export function createTradeWorkspace({
     rulePrefixes = ref<string[]>([]),
     editingRuleName = ref('')
 
+  const allCommentCounts = computed(() => {
+    const map = new Map<string, number>()
+    for (const item of library.accounts.values()) {
+      for (const trade of item.workspace.trades) {
+        const comment = (trade.comment || '').trim()
+        if (!comment) continue
+        map.set(comment, (map.get(comment) ?? 0) + 1)
+      }
+    }
+    return [...map.entries()]
+      .map(([value, count]) => ({ value, count }))
+      .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value))
+  })
+
   const state: WorkspaceState = {
     sourceMode,
     report,
@@ -608,6 +647,7 @@ export function createTradeWorkspace({
     currentPage,
     drawdown,
     splitStrategies,
+    splitSymbols,
     splitAccounts,
     performanceMode,
     corrBy,
@@ -618,7 +658,7 @@ export function createTradeWorkspace({
     ruleName,
     filters,
   }
-  const analytics = useTradeAnalytics(state, isGroupView)
+  const analytics = useTradeAnalytics(state, isGroupView, library.globalRules)
   const charts = useChartOptions({ ...state, ...analytics })
 
   watch([filters, search], () => { currentPage.value = 1 }, { deep: true })
@@ -638,11 +678,11 @@ export function createTradeWorkspace({
     browserWindow?.addEventListener('vite:preloadError', onPreloadError)
 
     function checkOnFocusOrSwitch() {
-      if (document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
+      if (!accountAutoRefreshEnabled.value || document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
       void checkTerminalStatus()
     }
     function onVisibilityChange() {
-      if (document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
+      if (!accountAutoRefreshEnabled.value || document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
       if (Date.now() - lastAutoCycleAt >= Math.min(15_000, accountRefreshSeconds.value * 1000)) {
         void runAutoRefreshCycle()
       }
@@ -657,8 +697,10 @@ export function createTradeWorkspace({
         checkOnFocusOrSwitch,
         { immediate: true },
       )
-      watch(accountRefreshSeconds, (seconds) => {
+      watch([accountAutoRefreshEnabled, accountRefreshSeconds], ([enabled, seconds]) => {
         clearInterval(accountTimer)
+        accountTimer = undefined
+        if (!enabled) return
         const ms = Math.max(minAccountRefreshSeconds, seconds) * 1000
         accountTimer = setInterval(() => {
           if (document.visibilityState === 'visible' && !terminalOpen.value && !uploadOpen.value) {
@@ -666,8 +708,10 @@ export function createTradeWorkspace({
           }
         }, ms)
       }, { immediate: true })
-      watch(historyRefreshMinutes, (minutes) => {
+      watch([historyAutoRefreshEnabled, historyRefreshMinutes], ([enabled, minutes]) => {
         clearInterval(historyTimer)
+        historyTimer = undefined
+        if (!enabled) return
         const ms = Math.max(minHistoryRefreshMinutes, minutes) * 60_000
         historyTimer = setInterval(() => {
           if (
@@ -728,6 +772,14 @@ export function createTradeWorkspace({
     const platform = report.value?.kind === 'backtest' ? report.value.platform : undefined
     const filename = platform ? `${platform.toUpperCase()} ${translate('回测交易')}.xlsx` : undefined
     return exportExcel(list, filename, platform)
+  }
+  async function exportCashflows(list: readonly LedgerRecord[]) {
+    try {
+      const importer = await loadReportImporter()
+      importer?.exportCashflowsExcel(list)
+    } catch {
+      notify(translate('无法导出 Excel 文件。'))
+    }
   }
   function notify(message: string) {
     notice.value = message
@@ -1391,13 +1443,14 @@ export function createTradeWorkspace({
     }
   }
 
-  function addRule() {
+  function addRule(scope: 'current' | 'global' = 'current') {
     const name = ruleName.value.trim()
     const selected = [...new Set(rulePrefixes.value.map((prefix) => prefix.trim()).filter(Boolean))]
     if (!name || !selected.length) return
     const prev = editingRuleName.value
-    rules.value = [
-      ...rules.value.filter((r) => r.name !== name && (!prev || r.name !== prev)),
+    const target = scope === 'global' ? globalRules : rules
+    target.value = [
+      ...target.value.filter((r) => r.name !== name && (!prev || r.name !== prev)),
       { name, prefixes: selected },
     ]
     ruleName.value = ''
@@ -1415,18 +1468,33 @@ export function createTradeWorkspace({
     ruleName.value = ''
     rulePrefixes.value = []
   }
-  function removeRule(name: string) {
-    rules.value = rules.value.filter((r) => r.name !== name)
+  function removeRule(name: string, scope: 'current' | 'global' = 'current') {
+    const target = scope === 'global' ? globalRules : rules
+    target.value = target.value.filter((r) => r.name !== name)
     if (editingRuleName.value === name) cancelEditRule()
+  }
+  async function clearGlobalRules() {
+    if (busy.value || !library.globalRules.value.length || !confirm(translate('删除全部全局通用策略规则？'))) return
+    busy.value = true
+    try {
+      await library.saveGlobalRules([])
+      cancelEditRule()
+      notify(translate('已删除全部全局策略规则。'))
+    } catch {
+      notify(translate('未能保存规则变更。'))
+    } finally {
+      busy.value = false
+    }
   }
   function ruleLabel(r: StrategyRule) {
     if (r.prefixes.length === 1) return translate('备注 {value}', { value: r.prefixes[0] })
     return translate('备注 {count} 条', { count: r.prefixes.length })
   }
-  /** 已被其他规则占用的备注（编辑中的规则除外，便于回显勾选） */
-  function claimedComments(exceptName = '') {
+  /** 已被同作用域内其他规则占用的备注（编辑中的规则除外，便于回显勾选） */
+  function claimedComments(exceptName = '', scope: 'current' | 'global' = 'current') {
     const set = new Set<string>()
-    for (const r of rules.value) {
+    const list = scope === 'global' ? library.globalRules.value : rules.value
+    for (const r of list) {
       if (exceptName && r.name === exceptName) continue
       for (const prefix of r.prefixes) set.add(prefix)
     }
@@ -1462,8 +1530,15 @@ export function createTradeWorkspace({
       activeExportId = accountsToExport[0].id
     }
 
-    const archive = groupsToExport.length
-      ? { version: 4, accounts: accountsToExport, groups: groupsToExport, activeId: activeExportId }
+    const exportedGlobalRules = scope === 'all' ? library.globalRules.value : []
+    const archive = groupsToExport.length || exportedGlobalRules.length
+      ? {
+          version: 4,
+          accounts: accountsToExport,
+          ...(groupsToExport.length ? { groups: groupsToExport } : {}),
+          ...(exportedGlobalRules.length ? { globalRules: exportedGlobalRules } : {}),
+          activeId: activeExportId,
+        }
       : { version: 3, accounts: accountsToExport, activeId: activeExportId }
     const blob = new Blob([JSON.stringify(archive)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
@@ -1520,7 +1595,16 @@ export function createTradeWorkspace({
       if (replacements && !confirm(translate('恢复备份将覆盖 {count} 份已有数据，包括交易、策略规则和设置。是否继续？', { count: replacements }))) {
         return false
       }
-      await library.put([...preserved, ...restored], activeId, restoredGroups.length ? { groups: restoredGroups } : {})
+      const mergedGlobalRules = backup.globalRules.length
+        ? [
+            ...library.globalRules.value.filter((existing) => !backup.globalRules.some((incoming) => incoming.name === existing.name)),
+            ...backup.globalRules,
+          ]
+        : undefined
+      await library.put([...preserved, ...restored], activeId, {
+        ...(restoredGroups.length ? { groups: restoredGroups } : {}),
+        ...(mergedGlobalRules ? { globalRules: mergedGlobalRules } : {}),
+      })
       refreshError.value = undefined
       statusIssue.value = undefined
       resetAccountView()
@@ -1634,6 +1718,7 @@ export function createTradeWorkspace({
     analysisFilters,
     tradesFilters,
     fundsFilters,
+    performanceSplit,
     resetFundsFilters,
     printReport,
     notify,
@@ -1652,6 +1737,8 @@ export function createTradeWorkspace({
     flatBridgeAlerts,
     visibleBridgeAlerts,
     bridgeUpdateNoticeEnabled,
+    accountAutoRefreshEnabled,
+    historyAutoRefreshEnabled,
     accountRefreshSeconds,
     historyRefreshMinutes,
     outdatedBridgeNotices,
@@ -1693,6 +1780,9 @@ export function createTradeWorkspace({
     updateGroup,
     deleteGroup,
     addRule,
+    globalRules,
+    allCommentCounts,
+    clearGlobalRules,
     downloadBackup,
     restoreBackup,
     backupCount,
@@ -1705,6 +1795,7 @@ export function createTradeWorkspace({
     openImport,
     viewStrategy,
     exportTrades,
+    exportCashflows,
     exportExcel,
     rulePrefixes,
     editingRuleName,

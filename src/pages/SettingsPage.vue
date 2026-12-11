@@ -32,12 +32,9 @@ const {
   hasActiveAccount,
   removeAccount,
   removeAllAccounts,
-  archivedAccounts,
-  archivedGroups,
-  removeAccountRules,
-  removeGroupRules,
-  ruleLabel,
   bridgeUpdateNoticeEnabled,
+  accountAutoRefreshEnabled,
+  historyAutoRefreshEnabled,
   accountRefreshSeconds,
   historyRefreshMinutes,
   busy,
@@ -69,7 +66,6 @@ const editingGroupId = ref('')
 const groupFormName = ref('')
 const groupFormMemberIds = ref<string[]>([])
 const isSelectingGroup = computed(() => groupEditorMode.value !== 'idle')
-const hasArchivedRules = computed(() => archivedGroups.value.length > 0 || archivedAccounts.value.length > 0)
 
 function startCreateGroup() {
   groupEditorMode.value = 'create'
@@ -205,7 +201,7 @@ function commitNumberInput(event: KeyboardEvent) {
       <div>
         <h2 id="saved-data-heading">{{ translate('数据与分组') }}</h2>
         <p class="panel-lead">
-          {{ translate('同一个账户可加入多个分组，也支持把导入的普通历史报告编入分组；删除分组不会删除成员数据。') }}
+          {{ translate('同一条数据可加入多个分组，支持将连接账户、导入的历史报告与回测报告自由组合；删除分组不会删除成员数据。') }}
         </p>
       </div>
       <div class="saved-data-header-actions">
@@ -225,7 +221,7 @@ function commitNumberInput(event: KeyboardEvent) {
           :disabled="busy"
           @click="removeAllAccounts"
         >
-          {{ translate('清除全部数据') }}
+          <Trash2 :size="14" />{{ translate('清除全部数据') }}
         </button>
       </div>
     </div>
@@ -266,27 +262,29 @@ function commitNumberInput(event: KeyboardEvent) {
               </div>
             </td>
             <td class="saved-data-count">{{ group.memberCount }}</td>
-            <td class="rule-row-actions">
-              <button
-                type="button"
-                class="icon-button"
-                :title="translate('编辑分组')"
-                :aria-label="translate('编辑分组 {name}', { name: group.name })"
-                :disabled="busy"
-                @click="startEditGroup(group)"
-              >
-                <Pencil :size="15" />
-              </button>
-              <button
-                type="button"
-                class="icon-button"
-                :title="translate('删除分组')"
-                :aria-label="translate('删除分组 {name}', { name: group.name })"
-                :disabled="busy"
-                @click="deleteGroup(group.id)"
-              >
-                <Trash2 :size="15" />
-              </button>
+            <td class="table-actions-cell">
+              <div class="table-actions-group">
+                <button
+                  type="button"
+                  class="table-action-btn"
+                  :title="translate('编辑分组')"
+                  :aria-label="translate('编辑分组 {name}', { name: group.name })"
+                  :disabled="busy"
+                  @click="startEditGroup(group)"
+                >
+                  <Pencil :size="15" />
+                </button>
+                <button
+                  type="button"
+                  class="table-action-btn danger"
+                  :title="translate('删除分组')"
+                  :aria-label="translate('删除分组 {name}', { name: group.name })"
+                  :disabled="busy"
+                  @click="deleteGroup(group.id)"
+                >
+                  <Trash2 :size="15" />
+                </button>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -374,16 +372,19 @@ function commitNumberInput(event: KeyboardEvent) {
             </td>
             <td>{{ item.currency }}</td>
             <td class="saved-data-count" :title="item.count.toLocaleString()">{{ compactCount(item.count) }}</td>
-            <td class="saved-data-action" @click.stop>
-              <button
-                type="button"
-                class="button danger"
-                :aria-label="translate(item.linked ? '清除 {name} 的数据' : '删除 {name}', { name: item.name })"
-                :disabled="busy || (item.linked && !item.hasData)"
-                @click="removeAccount(item.id)"
-              >
-                <Trash2 :size="14" aria-hidden="true" />{{ translate(item.linked ? '清除数据' : '删除') }}
-              </button>
+            <td class="table-actions-cell" @click.stop>
+              <div class="table-actions-group">
+                <button
+                  type="button"
+                  class="table-action-btn danger"
+                  :title="translate(item.linked ? '清除数据' : '删除')"
+                  :aria-label="translate(item.linked ? '清除 {name} 的数据' : '删除 {name}', { name: item.name })"
+                  :disabled="busy || (item.linked && !item.hasData)"
+                  @click="removeAccount(item.id)"
+                >
+                  <Trash2 :size="15" aria-hidden="true" />
+                </button>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -394,39 +395,100 @@ function commitNumberInput(event: KeyboardEvent) {
 
   <section class="panel form-panel">
     <h2>{{ translate('自动更新与提醒') }}</h2>
-    <p>{{ translate('自动更新仅在标签页可见且已连接终端时生效，导入的报告不参与更新。') }}</p>
-    <div class="settings-grid refresh-settings-grid">
-      <label>
-        {{ translate('账户数据更新间隔（秒，最小 30）') }}
-        <input
-          class="control-input"
-          type="number"
-          inputmode="numeric"
-          :min="minAccountRefreshSeconds"
-          step="1"
-          :value="accountRefreshSeconds"
-          @change="changeAccountRefreshSeconds"
-          @keydown.enter.prevent="commitNumberInput"
-        />
-      </label>
-      <label>
-        {{ translate('交易历史数据更新间隔（分钟，最小 1）') }}
-        <input
-          class="control-input"
-          type="number"
-          inputmode="numeric"
-          :min="minHistoryRefreshMinutes"
-          step="1"
-          :value="historyRefreshMinutes"
-          @change="changeHistoryRefreshMinutes"
-          @keydown.enter.prevent="commitNumberInput"
-        />
-      </label>
+    <p>{{ translate('自动更新仅在标签页可见且已连接终端时生效，导入的报告不参与更新。关闭后仍可在顶部手动点击更新。') }}</p>
+    <div class="auto-refresh-list">
+      <div class="setting-row">
+        <div class="setting-row-info">
+          <span class="setting-row-title">{{ translate('自动更新账户数据') }}</span>
+          <span class="setting-row-desc">{{ translate('定时检查在线状态、余额与净值（最小 30 秒）') }}</span>
+        </div>
+        <div class="setting-row-controls">
+          <label class="interval-field" :class="{ disabled: !accountAutoRefreshEnabled }">
+            <span>{{ translate('每') }}</span>
+            <input
+              class="control-input compact-number-input"
+              type="number"
+              inputmode="numeric"
+              :min="minAccountRefreshSeconds"
+              step="1"
+              :disabled="!accountAutoRefreshEnabled"
+              :aria-label="translate('账户数据更新间隔（秒，最小 30）')"
+              :value="accountRefreshSeconds"
+              @change="changeAccountRefreshSeconds"
+              @keydown.enter.prevent="commitNumberInput"
+            />
+            <span class="interval-unit">{{ translate('秒') }}</span>
+          </label>
+          <button
+            type="button"
+            role="switch"
+            class="switch-control"
+            :aria-checked="accountAutoRefreshEnabled"
+            :aria-label="translate('自动更新账户数据')"
+            :title="translate('自动更新账户数据')"
+            @click="accountAutoRefreshEnabled = !accountAutoRefreshEnabled"
+          >
+            <span class="switch-track" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-row-info">
+          <span class="setting-row-title">{{ translate('自动更新交易历史数据') }}</span>
+          <span class="setting-row-desc">{{ translate('定时增量同步已平仓交易记录（最小 1 分钟）') }}</span>
+        </div>
+        <div class="setting-row-controls">
+          <label class="interval-field" :class="{ disabled: !historyAutoRefreshEnabled }">
+            <span>{{ translate('每') }}</span>
+            <input
+              class="control-input compact-number-input"
+              type="number"
+              inputmode="numeric"
+              :min="minHistoryRefreshMinutes"
+              step="1"
+              :disabled="!historyAutoRefreshEnabled"
+              :aria-label="translate('交易历史数据更新间隔（分钟，最小 1）')"
+              :value="historyRefreshMinutes"
+              @change="changeHistoryRefreshMinutes"
+              @keydown.enter.prevent="commitNumberInput"
+            />
+            <span class="interval-unit">{{ translate('分钟') }}</span>
+          </label>
+          <button
+            type="button"
+            role="switch"
+            class="switch-control"
+            :aria-checked="historyAutoRefreshEnabled"
+            :aria-label="translate('自动更新交易历史数据')"
+            :title="translate('自动更新交易历史数据')"
+            @click="historyAutoRefreshEnabled = !historyAutoRefreshEnabled"
+          >
+            <span class="switch-track" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-row-info">
+          <span class="setting-row-title">{{ translate('桥接程序版本更新提醒') }}</span>
+          <span class="setting-row-desc">{{ translate('桥接程序版本不是最新时，在网页顶部提醒更新') }}</span>
+        </div>
+        <div class="setting-row-controls">
+          <button
+            type="button"
+            role="switch"
+            class="switch-control"
+            :aria-checked="bridgeUpdateNoticeEnabled"
+            :aria-label="translate('桥接程序版本不是最新时，在网页顶部提醒更新')"
+            :title="translate('桥接程序版本更新提醒')"
+            @click="bridgeUpdateNoticeEnabled = !bridgeUpdateNoticeEnabled"
+          >
+            <span class="switch-track" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
     </div>
-    <label class="settings-toggle-row">
-      <input type="checkbox" v-model="bridgeUpdateNoticeEnabled" />
-      <span>{{ translate('桥接程序版本不是最新时，在网页顶部提醒更新') }}</span>
-    </label>
   </section>
 
   <section class="panel form-panel">
@@ -449,78 +511,6 @@ function commitNumberInput(event: KeyboardEvent) {
         <Upload :size="16" />{{ translate('恢复备份') }}
       </button>
       <input ref="backupFile" hidden type="file" accept=".json" :disabled="busy" @change="restoreFromInput" />
-    </div>
-  </section>
-
-  <section v-if="hasArchivedRules" class="panel form-panel">
-    <h2>{{ translate('已保存的策略规则') }}</h2>
-    <p>{{ translate('按分组或平台、券商服务器与账号保存规则，更新账户历史时继续使用。') }}</p>
-    <div class="table-wrap archived-rules-table">
-      <table>
-        <thead>
-          <tr>
-            <th>{{ translate('分组 / 账号') }}</th>
-            <th>{{ translate('规则数') }}</th>
-            <th>{{ translate('规则明细') }}</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="g in archivedGroups" :key="g.id">
-            <td>
-              <div class="archived-account-cell">
-                <b>{{ g.label }}</b>
-                <span class="tag">{{ translate('账户组') }}</span>
-                <span v-if="g.current" class="tag">{{ translate('当前') }}</span>
-              </div>
-            </td>
-            <td>{{ g.rules.length }}</td>
-            <td class="archived-rules-detail">
-              <div class="rule-remarks-wrap">
-                <span v-for="r in g.rules" :key="r.name" class="tag">{{ r.name }} · {{ ruleLabel(r) }}</span>
-              </div>
-            </td>
-            <td class="archived-rules-actions">
-              <button
-                type="button"
-                class="button danger"
-                :title="translate('删除该分组规则')"
-                :aria-label="translate('删除该分组规则')"
-                :disabled="busy"
-                @click="removeGroupRules(g.id)"
-              >
-                <Trash2 :size="14" />
-              </button>
-            </td>
-          </tr>
-          <tr v-for="a in archivedAccounts" :key="a.id">
-            <td>
-              <div class="archived-account-cell">
-                <b>{{ a.label }}</b>
-                <span v-if="a.current" class="tag">{{ translate('当前') }}</span>
-              </div>
-            </td>
-            <td>{{ a.rules.length }}</td>
-            <td class="archived-rules-detail">
-              <div class="rule-remarks-wrap">
-                <span v-for="r in a.rules" :key="r.name" class="tag">{{ r.name }} · {{ ruleLabel(r) }}</span>
-              </div>
-            </td>
-            <td class="archived-rules-actions">
-              <button
-                type="button"
-                class="button danger"
-                :title="translate('删除该账号规则')"
-                :aria-label="translate('删除该账号规则')"
-                :disabled="busy"
-                @click="removeAccountRules(a.id)"
-              >
-                <Trash2 :size="14" />
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
     </div>
   </section>
 
@@ -550,45 +540,26 @@ function commitNumberInput(event: KeyboardEvent) {
 }
 .panel-lead {
   margin-top: 4px;
+  margin-bottom: 0;
 }
 .saved-data-header-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
-.saved-data-table {
-  border: 1px solid var(--border);
-  border-radius: 7px;
-}
-.saved-data-table th,
-.saved-data-table td {
-  padding: 9px 12px;
-}
-.saved-data-table th {
-  border-top: 0;
-}
-.saved-data-table tbody tr:last-child td {
-  border-bottom: 0;
-}
 .saved-data-name {
-  min-width: 200px;
-  white-space: normal;
-  overflow-wrap: break-word;
-}
-.saved-data-name b {
   white-space: nowrap;
+}
+.saved-data-name .archived-account-cell {
+  flex-wrap: nowrap;
 }
 .saved-data-detail {
   margin-top: 3px;
-  overflow-wrap: break-word;
-}
-.saved-data-count,
-.saved-data-action {
-  text-align: right;
   white-space: nowrap;
 }
-.saved-data-action .button {
-  padding: 6px 9px;
+.saved-data-count {
+  text-align: right;
+  white-space: nowrap;
 }
 .saved-data-empty {
   color: var(--muted);
@@ -599,9 +570,15 @@ function commitNumberInput(event: KeyboardEvent) {
 .group-list-table td:first-child {
   white-space: nowrap;
 }
+.group-list-table td:first-child .archived-account-cell {
+  flex-wrap: nowrap;
+}
 .group-list-table .rule-remarks-cell {
-  min-width: 220px;
+  min-width: 340px;
   white-space: normal;
+}
+.group-list-table .rule-remarks-wrap {
+  min-width: 320px;
 }
 .group-inline-bar {
   margin-bottom: 14px;
@@ -635,62 +612,5 @@ function commitNumberInput(event: KeyboardEvent) {
   background: rgba(118, 152, 255, 0.14);
   border-color: rgba(118, 152, 255, 0.3);
   color: #9cb6ff;
-}
-@media (max-width: 720px) {
-  .saved-data-table table,
-  .saved-data-table tbody {
-    display: block;
-    width: 100%;
-  }
-  .saved-data-table thead {
-    display: none;
-  }
-  .saved-data-table tbody tr {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 12px;
-    padding: 12px;
-    border-bottom: 1px solid var(--border);
-  }
-  .saved-data-table tbody tr:last-child {
-    border-bottom: 0;
-  }
-  .saved-data-table tbody td {
-    display: block;
-    border: 0;
-    padding: 0;
-    min-width: 0;
-  }
-  .saved-data-table .select-col {
-    width: auto;
-    flex: 0 0 auto;
-  }
-  .saved-data-table .saved-data-name {
-    flex: 1 1 calc(100% - 36px);
-    min-width: 0;
-  }
-  .saved-data-table .saved-data-count {
-    text-align: left;
-    color: var(--muted);
-  }
-  .saved-data-table .saved-data-action {
-    margin-left: auto;
-  }
-  .group-list-table tbody td:first-child {
-    flex: 1 1 auto;
-  }
-  .group-list-table .rule-remarks-cell {
-    order: 4;
-    flex: 1 1 100%;
-    min-width: 0;
-  }
-  .group-list-table .saved-data-count {
-    order: 2;
-  }
-  .group-list-table .rule-row-actions {
-    order: 3;
-    margin-left: auto;
-  }
 }
 </style>

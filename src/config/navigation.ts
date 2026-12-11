@@ -26,13 +26,15 @@ export const nav: NavSection[] = [
     label: '分析',
     items: [
       { id: 'analysis', name: '绩效分析', icon: ChartNoAxesCombined },
-      { id: 'strategies', name: '策略管理', icon: Layers3 },
       { id: 'correlation', name: '策略相关性', icon: GitCompareArrows },
     ],
   },
   {
     label: '管理',
-    items: [{ id: 'settings', name: '设置', icon: Settings2 }],
+    items: [
+      { id: 'strategies', name: '策略管理', icon: Layers3 },
+      { id: 'settings', name: '设置', icon: Settings2 },
+    ],
   },
 ]
 export const titles: Record<PageId, [string, string]> = {

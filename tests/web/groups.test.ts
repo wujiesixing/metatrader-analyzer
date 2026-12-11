@@ -93,7 +93,7 @@ test('获取 1 个终端不自动建组；获取 >= 2 个终端自动建组，�
   assert.equal(w.isGroupView.value, false)
 })
 
-test('支持同一账户加入多个组、普通历史报告进组（排除回测）、跨组自定义后保留成员并支持 v4 备份恢复', async (t) => {
+test('支持同一账户加入多个组、导入历史与回测报告自由进组、跨组自定义后保留成员并支持 v4 备份恢复', async (t) => {
   const scope = effectScope()
   const storage = browserStorage()
   t.after(() => scope.stop())
@@ -122,17 +122,17 @@ test('支持同一账户加入多个组、普通历史报告进组（排除回�
   await w.loadFile(new File([makeHtml('203 (USD, Broker-BT)', 99, true)], 'bt.html', { type: 'text/html' }))
   const bt = w.activeAccountId.value
 
-  // 回测报告被排除在组可选列表之外，普通历史报告可选。
+  // 普通历史报告与回测报告均可编入分组。
   const eligibleIds = w.groupEligibleAccounts.value.map((item) => item.id)
   assert.ok(eligibleIds.includes(r1))
   assert.ok(eligibleIds.includes(r2))
-  assert.ok(!eligibleIds.includes(bt))
+  assert.ok(eligibleIds.includes(bt))
 
   const g1 = await w.createGroup({ name: '组合一', accountIds: [r1, r2, bt], selectAfter: true })
   assert.ok(g1)
-  assert.deepEqual(g1.accountIds, [r1, r2])
+  assert.deepEqual(g1.accountIds, [r1, r2, bt])
   assert.equal(w.isGroupView.value, true)
-  assert.equal(w.stats.value.net, 130)
+  assert.equal(w.stats.value.net, 229)
 
   // 同一个账户可以同时加入多个分组。
   const g2 = await w.createGroup({ name: '组合二', accountIds: [r1] })
@@ -166,7 +166,7 @@ test('支持同一账户加入多个组、普通历史报告进组（排除回�
   assert.equal(await fresh.restoreBackup(exportedBlob), true)
   assert.equal(fresh.savedGroups.value.length, 2)
   assert.equal(fresh.activeAccountId.value, g1.id)
-  assert.equal(fresh.stats.value.net, 130)
+  assert.equal(fresh.stats.value.net, 229)
 })
 
 test('Forward-Fill 联合余额曲线准确剔除跨账户出入金，计算组合 TWR 与多币种标记', () => {
@@ -292,7 +292,8 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
     return Response.json({ code: 'route_not_found' }, { status: 404 })
   }
 
-  const w = scope.run(() => createTradeWorkspace({ storage: browserStorage(), confirm: () => true }))!
+  const storage = browserStorage()
+  const w = scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
   await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: codeA, remember: true })
   await w.loadBridgeAccounts({ host: 'vps2.example', port: '8443', pairingCode: codeB, remember: true })
   const idA = terminalAccountId(termA)
@@ -349,12 +350,18 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
   await nextTick()
   assert.equal(w.outdatedBridgeNotices.value.length, 0)
 
-  // 校验自动更新间隔配置与下限约束（账户数据默认 60s 最小 30s；交易历史默认 10m 最小 1m）。
+  // 校验自动更新开关与间隔配置（默认均开启，账户数据默认 60s 最小 30s；交易历史默认 10m 最小 1m）。
+  assert.equal(w.accountAutoRefreshEnabled.value, true)
+  assert.equal(w.historyAutoRefreshEnabled.value, true)
   assert.equal(w.accountRefreshSeconds.value, 60)
   assert.equal(w.historyRefreshMinutes.value, 10)
+  w.accountAutoRefreshEnabled.value = false
+  w.historyAutoRefreshEnabled.value = false
   w.accountRefreshSeconds.value = 10
   w.historyRefreshMinutes.value = 0
   await nextTick()
+  assert.equal(w.accountAutoRefreshEnabled.value, false)
+  assert.equal(w.historyAutoRefreshEnabled.value, false)
   assert.equal(w.accountRefreshSeconds.value, 30)
   assert.equal(w.historyRefreshMinutes.value, 1)
   w.accountRefreshSeconds.value = 45
@@ -362,6 +369,15 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
   await nextTick()
   assert.equal(w.accountRefreshSeconds.value, 45)
   assert.equal(w.historyRefreshMinutes.value, 5)
+
+  // 重开工作区后自动更新关闭状态与间隔配置保持持久化。
+  const reopenScope = effectScope()
+  t.after(() => reopenScope.stop())
+  const reopened = reopenScope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
+  assert.equal(reopened.accountAutoRefreshEnabled.value, false)
+  assert.equal(reopened.historyAutoRefreshEnabled.value, false)
+  assert.equal(reopened.accountRefreshSeconds.value, 45)
+  assert.equal(reopened.historyRefreshMinutes.value, 5)
 })
 
 test('账户组支持独立配置策略规则：组规则优先、成员规则兜底，不污染成员且支持 v4 备份恢复', async (t) => {
@@ -528,4 +544,93 @@ test('每个组、账户、报告的每页筛选条件独立保留，切换页�
   assert.deepEqual(reopened.filters.value.symbols, ['EURUSD'])
   assert.equal(reopened.search.value, 'A-only')
   assert.equal(reopened.fundsFilters.value.search, 'wire')
+})
+
+test('全局通用策略规则按公共前缀跨账号自动生效，支持分层覆盖与 v4 备份恢复', async (t) => {
+  const scope = effectScope()
+  const storage = browserStorage()
+  t.after(() => scope.stop())
+  const w = scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
+
+  const makeHtml = (account: string, comments: string[]) => `<html><body><table>
+    <tr><td>Trade History Report</td></tr>
+    <tr><td>Account:</td><td>${account}</td></tr>
+    <tr><th>Open Time</th><th>Close Time</th><th>Order</th><th>Symbol</th><th>Type</th><th>Volume</th><th>Profit</th><th>Comment</th></tr>
+    ${comments.map((comment, idx) =>
+      `<tr><td>2026.01.0${idx + 1} 09:00:00</td><td>2026.01.0${idx + 1} 10:00:00</td><td>${idx + 1}</td><td>BTCUSD</td><td>buy</td><td>0.1</td><td>10</td><td>${comment}</td></tr>`,
+    ).join('')}
+  </table></body></html>`
+
+  await w.loadFile(new File([makeHtml('501 (USD, Broker-1)', ['BTCUSD_RB2_07_FIXED', 'DE40_B_FIXED'])], 'a.html', { type: 'text/html' }))
+  const accA = w.activeAccountId.value
+  await w.loadFile(new File([makeHtml('502 (USD, Broker-2)', ['BTCUSD_RB2_11_NEW', 'DE40_E_FIXED'])], 'b.html', { type: 'text/html' }))
+  const accB = w.activeAccountId.value
+
+  // 跨所有账户汇总全部开仓备注计数
+  assert.equal(w.allCommentCounts.value.length, 4)
+
+  // 添加全局公共前缀规则（一次配置，所有账户含未来新版本 BTCUSD_RB2_11_NEW 自动命中）
+  w.ruleName.value = 'BTC突破系列'
+  w.rulePrefixes.value = ['BTCUSD_RB2_']
+  w.addRule('global')
+  w.ruleName.value = '德指系列'
+  w.rulePrefixes.value = ['DE40_']
+  w.addRule('global')
+
+  // 单账户 B（未配专属规则）直接命中全局规则
+  assert.deepEqual(w.resolved.value.map((trade) => trade.strategy), ['BTC突破系列', '德指系列'])
+
+  // 切到单账户 A：同样自动命中全局规则；为其配置账户专属规则覆盖 DE40_
+  await w.switchAccount(accA)
+  assert.deepEqual(w.resolved.value.map((trade) => trade.strategy), ['BTC突破系列', '德指系列'])
+  w.ruleName.value = 'A专属德指'
+  w.rulePrefixes.value = ['DE40_']
+  w.addRule('current')
+  assert.deepEqual(w.resolved.value.map((trade) => trade.strategy), ['BTC突破系列', 'A专属德指'])
+
+  // 账户组视图：分组专属 > 成员专属 > 全局通用
+  const grp = await w.createGroup({ name: '多账号组合', accountIds: [accA, accB], selectAfter: true })
+  assert.ok(grp)
+  assert.deepEqual(
+    w.resolved.value.map((trade) => trade.strategy).sort(),
+    ['A专属德指', 'BTC突破系列', 'BTC突破系列', '德指系列'],
+  )
+  w.ruleName.value = '组级统一BTC'
+  w.rulePrefixes.value = ['BTCUSD_RB2_']
+  w.addRule('current')
+  assert.deepEqual(
+    w.resolved.value.map((trade) => trade.strategy).sort(),
+    ['A专属德指', '德指系列', '组级统一BTC', '组级统一BTC'],
+  )
+
+  // 刷新重开 + v4 全量备份恢复均完整保留 globalRules
+  const reopened = scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
+  assert.equal(reopened.globalRules.value.length, 2)
+
+  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const originalCreateURL = URL.createObjectURL
+  let exportedBlob: Blob | undefined
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { createElement: () => ({ href: '', download: '', click() {} }) },
+  })
+  URL.createObjectURL = (blob) => { exportedBlob = blob as Blob; return originalCreateURL(blob) }
+  try {
+    reopened.downloadBackup('all')
+  } finally {
+    URL.createObjectURL = originalCreateURL
+    if (documentDescriptor) Object.defineProperty(globalThis, 'document', documentDescriptor)
+    else Reflect.deleteProperty(globalThis, 'document')
+  }
+  assert.ok(exportedBlob)
+  const fresh = scope.run(() => createTradeWorkspace({ storage: browserStorage(), confirm: () => true }))!
+  assert.equal(await fresh.restoreBackup(exportedBlob), true)
+  assert.equal(fresh.globalRules.value.length, 2)
+  assert.deepEqual(
+    fresh.resolved.value.map((trade) => trade.strategy).sort(),
+    ['A专属德指', '德指系列', '组级统一BTC', '组级统一BTC'],
+  )
+
+  await fresh.clearGlobalRules()
+  assert.equal(fresh.globalRules.value.length, 0)
 })

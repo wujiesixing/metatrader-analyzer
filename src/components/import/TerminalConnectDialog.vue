@@ -177,7 +177,7 @@ function forget() {
           <button type="submit" class="button primary" :disabled="busy || !accountsReady">
             {{ translate(connecting ? '正在获取终端账户…' : '获取终端账户') }}
           </button>
-          <button v-if="saved" class="button" type="button" :disabled="busy" @click="forget">
+          <button v-if="saved" class="button danger" type="button" :disabled="busy" @click="forget">
             {{ translate('移除连接') }}
           </button>
         </div>

@@ -256,6 +256,8 @@ export interface WorkspaceState {
   drawdown: Ref<boolean>
   /** 绩效图把当前策略各自画成一条线，而不是合并成一条。 */
   splitStrategies: Ref<boolean>
+  /** 绩效图把当前交易品种各自画成一条线，而不是合并成一条。 */
+  splitSymbols: Ref<boolean>
   /** 账户组视图下，绩效图把各成员账户各自画成一条线。 */
   splitAccounts: Ref<boolean>
   performanceMode: Ref<'growth' | 'balance'>

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as XLSX from 'xlsx'
 import { language, setLanguage } from '../../src/i18n.ts'
-import { exportExcel, importFile, parseRows } from '../../src/lib/reports/importer.ts'
+import { exportCashflowsExcel, exportExcel, importFile, parseRows } from '../../src/lib/reports/importer.ts'
 test('真实xlsx字节读取，跳过说明页并识别中文交易与费用', async () => {
   const wb = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(
@@ -134,4 +134,75 @@ test('Excel 导出清除浮点尾数并保留数值单元格和高精度报价',
   }
   assert.equal(sheet.C2.v, trade.id)
   assert.equal(sheet.N3.v, '')
+})
+
+test('出入金记录导出保留数值单元格、账户列与类型标识', (t) => {
+  let exported: Uint8Array | undefined
+  XLSX.set_fs({ writeFileSync: (_: string, bytes: Uint8Array) => { exported = bytes } })
+  t.after(() => XLSX.set_fs(undefined))
+
+  const baseEntry = {
+    symbol: '',
+    volume: 0,
+    profit: 0,
+    commission: 0,
+    swap: 0,
+    magic: '',
+    strategy: '未分配',
+    entry: '',
+    openTime: '',
+    sourceAccountName: 'MT5 #55840605',
+  }
+  exportCashflowsExcel([
+    {
+      ...baseEntry,
+      id: '101',
+      orderId: '201',
+      time: '2026-07-07T13:14:20',
+      direction: 'balance',
+      profit: 1733.0000000000002,
+      net: 1733.0000000000002,
+      balance: 1733,
+      comment: 'Deposit',
+    },
+    {
+      ...baseEntry,
+      id: '102',
+      orderId: '',
+      time: '2026-08-04T04:59:12',
+      direction: 'balance',
+      profit: -1374.96,
+      net: -1374.96,
+      balance: 0,
+      comment: 'Withdraw',
+    },
+    {
+      ...baseEntry,
+      id: '103',
+      orderId: '',
+      time: '2026-08-05T08:00:00',
+      direction: 'credit',
+      profit: 50,
+      net: 50,
+      balance: null,
+      comment: 'Bonus',
+    },
+  ], 'cashflows.xlsx')
+  assert.ok(exported)
+  const workbook = XLSX.read(exported)
+  assert.equal(workbook.SheetNames[0], '出入金记录')
+  const sheet = workbook.Sheets[workbook.SheetNames[0]]
+  assert.equal(sheet.A1.v, '账户')
+  assert.equal(sheet.A2.v, 'MT5 #55840605')
+  assert.equal(sheet.B2.v, '2026-07-07 13:14:20')
+  assert.equal(sheet.C2.v, '入金')
+  assert.equal(sheet.C3.v, '出金')
+  assert.equal(sheet.C4.v, '账务调整')
+  assert.equal(sheet.D2.v, '201')
+  assert.equal(sheet.D3.v, '102')
+  assert.equal(sheet.F2.v, 1733)
+  assert.equal(sheet.F2.t, 'n')
+  assert.equal(sheet.F3.v, -1374.96)
+  assert.equal(sheet.F3.t, 'n')
+  assert.equal(sheet.G4.v, '')
 })

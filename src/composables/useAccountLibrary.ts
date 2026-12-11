@@ -1,5 +1,5 @@
 import { computed, markRaw, reactive, ref } from 'vue'
-import type { AccountGroup, SavedWorkspace, StorageAdapter } from '../types/trading.ts'
+import type { AccountGroup, SavedWorkspace, StorageAdapter, StrategyRule } from '../types/trading.ts'
 import type { RawBridgeSnapshot } from '../lib/reports/snapshotMerge.ts'
 import {
   canJoinGroup,
@@ -11,7 +11,7 @@ import {
   type LocalAccount,
   type StorageSaveOptions,
 } from '../lib/metatrader/localAccounts.ts'
-import { isRecord } from '../lib/workspaceValidation.ts'
+import { isRecord, isRule } from '../lib/workspaceValidation.ts'
 import { translate } from '../i18n.ts'
 
 const storageKey = 'metatrader-analyzer-accounts'
@@ -69,6 +69,7 @@ export function useAccountLibrary(
   const accounts = reactive(new Map([[defaultAccountId, emptyAccount()]]))
   const groups = reactive(new Map<string, AccountGroup>())
   const dismissedBridgeGroups = reactive(new Set<string>())
+  const globalRules = ref<StrategyRule[]>([])
   const rawSnapshots = new Map<string, RawBridgeSnapshot>()
   const activeId = ref(defaultAccountId)
   const activeGroup = computed(() => isGroupId(activeId.value) ? groups.get(activeId.value) ?? null : null)
@@ -115,12 +116,16 @@ export function useAccountLibrary(
     groupEntries: AccountGroup[] = [],
     selectedId?: string,
     dismissed?: readonly string[],
+    restoredGlobalRules?: readonly StrategyRule[],
   ) {
     for (const account of entries) accounts.set(account.id, optimizeAccount(account))
     for (const group of groupEntries) groups.set(group.id, group)
     if (dismissed) {
       dismissedBridgeGroups.clear()
       for (const address of dismissed) dismissedBridgeGroups.add(address)
+    }
+    if (restoredGlobalRules !== undefined) {
+      globalRules.value = restoredGlobalRules.map((rule) => ({ name: rule.name, prefixes: [...rule.prefixes] }))
     }
     if (selectedId !== undefined) activeId.value = availableId(accounts, groups, selectedId)
   }
@@ -136,7 +141,16 @@ export function useAccountLibrary(
       const dismissed = Array.isArray(snapshot.dismissedBridgeGroups)
         ? snapshot.dismissedBridgeGroups.filter((item): item is string => typeof item === 'string')
         : undefined
-      restoreState(entries, groupEntries, typeof snapshot.activeId === 'string' ? snapshot.activeId : defaultAccountId, dismissed)
+      const loadedGlobalRules = Array.isArray(snapshot.globalRules)
+        ? snapshot.globalRules.filter(isRule)
+        : undefined
+      restoreState(
+        entries,
+        groupEntries,
+        typeof snapshot.activeId === 'string' ? snapshot.activeId : defaultAccountId,
+        dismissed,
+        loadedGlobalRules,
+      )
     } catch {}
   }
 
@@ -145,6 +159,7 @@ export function useAccountLibrary(
     savedGroups: ReadonlyMap<string, AccountGroup> = groups,
     selectedId = activeId.value,
     dismissed: ReadonlySet<string> = dismissedBridgeGroups,
+    savedGlobalRules: readonly StrategyRule[] = globalRules.value,
   ) {
     const payload: Record<string, unknown> = {
       accounts: [...saved.values()],
@@ -152,6 +167,7 @@ export function useAccountLibrary(
     }
     if (savedGroups.size) payload.groups = [...savedGroups.values()]
     if (dismissed.size) payload.dismissedBridgeGroups = [...dismissed]
+    if (savedGlobalRules.length) payload.globalRules = savedGlobalRules
     storage?.setItem(storageKey, JSON.stringify(payload))
   }
 
@@ -170,7 +186,13 @@ export function useAccountLibrary(
     }
     try {
       const stored = await database.load()
-      restoreState(stored.accounts, stored.groups, stored.activeId ?? defaultAccountId, stored.dismissedBridgeGroups)
+      restoreState(
+        stored.accounts,
+        stored.groups,
+        stored.activeId ?? defaultAccountId,
+        stored.dismissedBridgeGroups,
+        stored.globalRules,
+      )
       for (const [id, raw] of stored.rawSnapshots) rawSnapshots.set(id, raw)
     } catch {
       database = null
@@ -209,9 +231,10 @@ export function useAccountLibrary(
       ? { ...options, rawSnapshots: mergedRawSnapshots }
       : options
 
+    const nextGlobalRules = options.globalRules !== undefined ? options.globalRules : globalRules.value
     const selection = selectedId === undefined ? undefined : availableId(saved, savedGroups, selectedId)
     if (database) await database.save(next, selection, [], saveOptions)
-    else saveFallback(saved, savedGroups, selection ?? activeId.value, nextDismissed)
+    else saveFallback(saved, savedGroups, selection ?? activeId.value, nextDismissed, nextGlobalRules)
 
     for (const account of next) accounts.set(account.id, optimizeAccount(account))
     if (options.rawSnapshots) {
@@ -226,7 +249,15 @@ export function useAccountLibrary(
       dismissedBridgeGroups.clear()
       for (const address of nextDismissed) dismissedBridgeGroups.add(address)
     }
+    if (options.globalRules !== undefined) {
+      globalRules.value = options.globalRules.map((rule) => ({ name: rule.name, prefixes: [...rule.prefixes] }))
+    }
     if (selection !== undefined) activeId.value = selection
+  }
+
+  async function saveGlobalRules(nextRules: StrategyRule[]) {
+    const cleaned = nextRules.map((rule) => ({ name: rule.name, prefixes: [...rule.prefixes] }))
+    await put([], undefined, { globalRules: cleaned })
   }
 
   async function saveGroup(group: AccountGroup, selectAfter = false, clearDismissedBridge = false) {
@@ -351,6 +382,7 @@ export function useAccountLibrary(
     accounts,
     groups,
     dismissedBridgeGroups,
+    globalRules,
     rawSnapshots,
     activeId,
     activeGroup,
@@ -359,6 +391,7 @@ export function useAccountLibrary(
     canPersist,
     put,
     saveGroup,
+    saveGlobalRules,
     deleteGroup,
     remove,
     select,

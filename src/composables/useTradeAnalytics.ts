@@ -1,7 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import type { Ref } from 'vue'
 import { language, translate } from '../i18n.ts'
-import type { WorkspaceState, KpiItem, Trade } from '../types/trading.ts'
+import type { WorkspaceState, KpiItem, StrategyRule, Trade } from '../types/trading.ts'
 import { metrics, monthlyPnlHeatmap } from '../lib/analytics/statistics.ts'
 import {
   collectInstrumentStrategyFacets,
@@ -30,6 +30,7 @@ function compactFormatter(locale: string, options: Intl.NumberFormatOptions = {}
 export function useTradeAnalytics(
   state: WorkspaceState,
   preclassified: Readonly<Ref<boolean>> = ref(false),
+  globalRules: Readonly<Ref<readonly StrategyRule[]>> = ref([]),
 ) {
   const {
     trades,
@@ -42,11 +43,13 @@ export function useTradeAnalytics(
     currentPage,
     report,
   } = state
-  // 按保存顺序用开仓备注前缀匹配策略（MT5 历史导出无 Magic）。
-  // 账户组模式下每个成员已在聚合前按各自规则归类完成，不再重复覆盖。
+  // 按保存顺序用开仓备注前缀匹配策略（当前账户规则优先，全局通用规则兜底）。
+  // 账户组模式下每个成员已在聚合前按 分组 -> 成员 -> 全局 顺序归类完成。
   function classify<T extends Trade>(trade: T): T {
     if (preclassified.value) return trade
-    const rule = rules.value.find((rule) => rule.prefixes.some((prefix) => trade.comment.startsWith(prefix)))
+    const match = (list: readonly StrategyRule[]) =>
+      list.find((rule) => rule.prefixes.some((prefix) => trade.comment.startsWith(prefix)))
+    const rule = match(rules.value) ?? match(globalRules.value)
     return { ...trade, strategy: rule?.name || trade.strategy }
   }
   const resolved = computed(() => preclassified.value ? trades.value : trades.value.map(classify))
@@ -359,19 +362,38 @@ export function useTradeAnalytics(
       currentPage.value * 20,
     ),
   )
-  const tradesByStrategy = computed(() => {
-    const groups = new Map<string, Trade[]>()
-    for (const trade of resolved.value) {
-      const group = groups.get(trade.strategy)
-      if (group) group.push(trade)
-      else groups.set(trade.strategy, [trade])
+  function buildDimensionStats(
+    keyOf: (trade: Trade) => string,
+    nameOf: (trade: Trade) => string,
+  ) {
+    const groups = new Map<string, { name: string; trades: Trade[] }>()
+    for (const trade of activeTrades.value) {
+      const key = keyOf(trade)
+      const bucket = groups.get(key)
+      if (bucket) bucket.trades.push(trade)
+      else groups.set(key, { name: nameOf(trade), trades: [trade] })
     }
-    return groups
-  })
-  const strategyStats = computed(() => strategies.value.map((name) => ({
-    name,
-    ...metrics(tradesByStrategy.value.get(name)!, initial.value),
-  })))
+    return [...groups.entries()]
+      .sort(([, a], [, b]) => a.name.localeCompare(b.name, 'zh'))
+      .map(([key, { name, trades: list }]) => ({
+        key,
+        name,
+        ...metrics(list, initial.value),
+      }))
+  }
+
+  const strategyStats = computed(() =>
+    buildDimensionStats((t) => t.strategy, (t) => t.strategy),
+  )
+  const symbolStats = computed(() =>
+    buildDimensionStats((t) => t.symbol || '未知', (t) => t.symbol || '未知'),
+  )
+  const accountStats = computed(() =>
+    buildDimensionStats(
+      (t) => t.sourceAccountId || t.sourceAccountName || '未分配',
+      (t) => t.sourceAccountName || t.sourceAccountId || '未分配',
+    ),
+  )
 
   return {
     resolved,
@@ -405,5 +427,7 @@ export function useTradeAnalytics(
     pageCount,
     rows,
     strategyStats,
+    symbolStats,
+    accountStats,
   }
 }

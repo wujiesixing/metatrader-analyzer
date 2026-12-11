@@ -2,14 +2,18 @@
 import { translate } from "../i18n.ts"
 
 import { computed, ref, watch } from 'vue'
-import { Search } from 'lucide-vue-next'
+import { Download, Search } from 'lucide-vue-next'
 import AppSelect from '../components/AppSelect.vue'
+import SortableTh from '../components/SortableTh.vue'
 import DateRangeFields from '../components/analysis/DateRangeFields.vue'
 import FilterPanel from '../components/analysis/FilterPanel.vue'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
+import { compareNullableNumber, compareText, useTableSort } from '../composables/useTableSort.ts'
 import { isDayInRange } from '../lib/dateRange.ts'
 import { isExternalCashFlow, roundLedgerAmount } from '../lib/reports/balanceLedger.ts'
 import type { LedgerRecord } from '../types/trading.ts'
+
+type FundsSortKey = 'account' | 'time' | 'kind' | 'orderId' | 'direction' | 'net' | 'balance' | 'comment'
 
 const {
   report,
@@ -21,6 +25,7 @@ const {
   isGroupView,
   fundsFilters,
   resetFundsFilters,
+  exportCashflows,
 } = useTradeWorkspace()
 const from = computed({
   get: () => fundsFilters.value.from,
@@ -84,16 +89,54 @@ const summary = computed(() => {
   }
 })
 
+const { sortKey, sortDir, toggleSort } = useTableSort<FundsSortKey>()
+
+const sortedFlows = computed(() => {
+  const key = sortKey.value
+  const dir = sortDir.value
+  if (!key || !dir) return flows.value
+  return [...flows.value].sort((a, b) => {
+    let cmp = 0
+    switch (key) {
+      case 'account':
+        cmp = compareText(a.sourceAccountName, b.sourceAccountName, dir)
+        break
+      case 'time':
+        cmp = compareText(a.time, b.time, dir)
+        break
+      case 'kind':
+        cmp = compareText(kindLabel(a), kindLabel(b), dir)
+        break
+      case 'orderId':
+        cmp = compareText(a.orderId || a.id, b.orderId || b.id, dir)
+        break
+      case 'direction':
+        cmp = compareText(a.direction, b.direction, dir)
+        break
+      case 'net':
+        cmp = compareNullableNumber(a.net, b.net, dir)
+        break
+      case 'balance':
+        cmp = compareNullableNumber(a.balance, b.balance, dir)
+        break
+      case 'comment':
+        cmp = compareText(a.comment, b.comment, dir)
+        break
+    }
+    return cmp || compareText(a.time, b.time, 'desc')
+  })
+})
+
 const pageCount = computed(() =>
-  Math.max(1, Math.ceil(flows.value.length / pageSize)),
+  Math.max(1, Math.ceil(sortedFlows.value.length / pageSize)),
 )
 const rows = computed(() => {
   const page = Math.min(currentPage.value, pageCount.value)
   const start = (page - 1) * pageSize
-  return flows.value.slice(start, start + pageSize)
+  return sortedFlows.value.slice(start, start + pageSize)
 })
 
-watch([from, to, search, selectedAccounts], () => {
+watch([from, to, search, selectedAccounts, sortKey, sortDir], () => {
   currentPage.value = 1
 })
 watch(pageCount, (n) => {
@@ -154,25 +197,74 @@ function kindLabel(entry: LedgerRecord) {
         {{ translate('出入金记录') }}
         <span class="count" :title="flows.length.toLocaleString()">{{ compactCount(flows.length) }}</span>
       </h2>
-      <div class="search">
-        <Search :size="16" /><input
-          v-model="search"
-          :placeholder="translate('搜索时间、订单、备注或金额')"
-        />
+      <div class="table-actions">
+        <div class="search">
+          <Search :size="16" /><input
+            v-model="search"
+            :aria-label="translate('搜索时间、订单、备注或金额')"
+            :placeholder="translate('搜索时间、订单、备注或金额')"
+          />
+        </div>
+        <button class="button" type="button" :disabled="!sortedFlows.length" @click="exportCashflows(sortedFlows)">
+          <Download :size="15" />{{ translate('导出结果') }}
+        </button>
       </div>
     </div>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th v-if="isGroupView">{{ translate('账户') }}</th>
-            <th>{{ translate('时间') }}</th>
-            <th>{{ translate('类型') }}</th>
-            <th>{{ translate('订单 / 成交') }}</th>
-            <th>{{ translate('方向') }}</th>
-            <th>{{ translate('金额') }}</th>
-            <th>{{ translate('结余') }}</th>
-            <th>{{ translate('备注') }}</th>
+            <SortableTh
+              v-if="isGroupView"
+              :label="translate('账户')"
+              :active="sortKey === 'account'"
+              :dir="sortDir"
+              @sort="toggleSort('account', 'asc')"
+            />
+            <SortableTh
+              :label="translate('时间')"
+              :active="sortKey === 'time'"
+              :dir="sortDir"
+              @sort="toggleSort('time', 'desc')"
+            />
+            <SortableTh
+              :label="translate('类型')"
+              :active="sortKey === 'kind'"
+              :dir="sortDir"
+              @sort="toggleSort('kind', 'asc')"
+            />
+            <SortableTh
+              :label="translate('订单 / 成交')"
+              :active="sortKey === 'orderId'"
+              :dir="sortDir"
+              @sort="toggleSort('orderId', 'desc')"
+            />
+            <SortableTh
+              :label="translate('方向')"
+              :active="sortKey === 'direction'"
+              :dir="sortDir"
+              @sort="toggleSort('direction', 'asc')"
+            />
+            <SortableTh
+              :label="translate('金额')"
+              :active="sortKey === 'net'"
+              :dir="sortDir"
+              numeric
+              @sort="toggleSort('net', 'desc')"
+            />
+            <SortableTh
+              :label="translate('结余')"
+              :active="sortKey === 'balance'"
+              :dir="sortDir"
+              numeric
+              @sort="toggleSort('balance', 'desc')"
+            />
+            <SortableTh
+              :label="translate('备注')"
+              :active="sortKey === 'comment'"
+              :dir="sortDir"
+              @sort="toggleSort('comment', 'asc')"
+            />
           </tr>
         </thead>
         <tbody>
@@ -190,10 +282,10 @@ function kindLabel(entry: LedgerRecord) {
             </td>
             <td class="subtle">{{ f.orderId || f.id || '—' }}</td>
             <td class="subtle">{{ f.direction || '—' }}</td>
-            <td :class="f.net >= 0 ? 'positive' : 'negative'">
+            <td class="numeric" :class="f.net >= 0 ? 'positive' : 'negative'">
               {{ signed(f.net) }}
             </td>
-            <td>
+            <td class="numeric">
               {{
                 f.balance !== null && f.balance !== undefined
                   ? money(f.balance)
@@ -202,18 +294,16 @@ function kindLabel(entry: LedgerRecord) {
             </td>
             <td class="subtle">{{ f.comment || '—' }}</td>
           </tr>
-          <tr v-if="!rows.length">
-            <td :colspan="isGroupView ? 8 : 7" class="empty">
-              {{
-                report
-                  ? translate('暂无出入金记录。')
-                  : translate('导入交易报告或连接终端后查看资金明细。')
-              }}
-            </td>
-          </tr>
         </tbody>
       </table>
     </div>
+    <p v-if="!rows.length" class="table-empty">
+      {{
+        report
+          ? translate('暂无出入金记录。')
+          : translate('导入交易报告或连接终端后查看资金明细。')
+      }}
+    </p>
     <div class="pagination">
       <span :title="translate('{count} 笔记录 · 每页 {pageSize} 笔', { count: flows.length, pageSize })"
         >{{ translate('{count} 笔记录 · 每页 {pageSize} 笔', { count: compactCount(flows.length), pageSize }) }}</span

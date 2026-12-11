@@ -5,6 +5,7 @@ import {
   type AccountReport,
   type MetaTraderPlatform,
   type SavedWorkspace,
+  type StrategyRule,
 } from '../../types/trading.ts'
 import type { RawBridgeSnapshot } from '../reports/snapshotMerge.ts'
 import { isRecord, isRule, parseSavedWorkspace } from '../workspaceValidation.ts'
@@ -42,7 +43,6 @@ export function isGroupId(id: string) {
 export function canJoinGroup(account: LocalAccount) {
   if (account.bridgeSource) return true
   if (account.id === defaultAccountId && !account.workspace.report && !account.workspace.trades.length) return false
-  if (account.workspace.report?.kind === 'backtest') return false
   return account.workspace.report !== null || account.workspace.trades.length > 0
 }
 
@@ -219,6 +219,7 @@ export interface StorageSaveOptions {
   groups?: AccountGroup[]
   removedGroupIds?: readonly string[]
   dismissedBridgeGroups?: readonly string[]
+  globalRules?: StrategyRule[]
   rawSnapshots?: ReadonlyMap<string, RawBridgeSnapshot | null>
 }
 
@@ -293,12 +294,13 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
     const database = await open()
     const transaction = database.transaction(['accounts', 'accountHistory', 'groups', 'settings'])
     const settings = transaction.objectStore('settings')
-    const [rows, histories, groupRows, activeId, dismissed] = await Promise.all([
+    const [rows, histories, groupRows, activeId, dismissed, storedGlobalRules] = await Promise.all([
       requestResult(transaction.objectStore('accounts').getAll()),
       requestResult(transaction.objectStore('accountHistory').getAll()),
       requestResult(transaction.objectStore('groups').getAll()),
       requestResult(settings.get('activeAccount')),
       requestResult(settings.get('dismissedBridgeGroups')),
+      requestResult(settings.get('globalRules')),
     ])
     const historyById = new Map<string, AccountHistoryRecord>()
     const rawSnapshots = new Map<string, RawBridgeSnapshot>()
@@ -328,11 +330,15 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
     const dismissedBridgeGroups = Array.isArray(dismissed)
       ? dismissed.filter((item): item is string => typeof item === 'string')
       : []
+    const globalRules: StrategyRule[] = Array.isArray(storedGlobalRules)
+      ? storedGlobalRules.filter(isRule).map((rule) => ({ name: rule.name, prefixes: [...rule.prefixes] }))
+      : []
     return {
       accounts: merged.map(readAccount).filter((row): row is LocalAccount => row !== null),
       groups: groupRows.map(readGroup).filter((row): row is AccountGroup => row !== null),
       activeId: typeof activeId === 'string' ? activeId : undefined,
       dismissedBridgeGroups,
+      globalRules,
       rawSnapshots,
     }
   }
@@ -343,7 +349,7 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
     removedIds: readonly string[] = [],
     options: StorageSaveOptions = {},
   ) {
-    const { metaOnly = false, groups = [], removedGroupIds = [], dismissedBridgeGroups, rawSnapshots } = options
+    const { metaOnly = false, groups = [], removedGroupIds = [], dismissedBridgeGroups, globalRules, rawSnapshots } = options
     const metaRecords: StoredAccountMeta[] = accounts.map((account) => {
       const rawAccount = toRaw(account)
       const { trades: _trades, report: _report, ...metaWorkspace } = toRaw(rawAccount.workspace)
@@ -385,6 +391,7 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
       for (const id of removedGroupIds) groupStore.delete(id)
       if (activeId !== undefined) settingsStore.put(activeId, 'activeAccount')
       if (dismissedBridgeGroups !== undefined) settingsStore.put([...dismissedBridgeGroups], 'dismissedBridgeGroups')
+      if (globalRules !== undefined) settingsStore.put(stripProxies(globalRules), 'globalRules')
     } catch (e) {
       transaction.abort()
       await complete.catch(() => {})

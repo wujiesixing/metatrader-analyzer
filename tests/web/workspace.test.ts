@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { effectScope, nextTick } from 'vue'
 import type { StorageAdapter, Trade } from '../../src/types/trading.ts'
 import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts'
+import { compareNullableNumber, compareText, useTableSort } from '../../src/composables/useTableSort.ts'
 import { correlationLayout, correlationViewport } from '../../src/lib/analytics/correlationViewport.ts'
 import { parseRows } from '../../src/lib/reports/importer.ts'
 import { language, setLanguage, translate } from '../../src/i18n.ts'
@@ -537,7 +538,83 @@ test('绩效分析拆分策略时同图分色、各自从起始资金累计', ()
       min: '2026-01-02',
       max: '2026-01-03',
     })
+
+    // 切换为按品种拆分时与按策略互斥，且各自从起始资金累计。
+    w.trades.value = [
+      { ...trade('1', '甲', '2026-01-02T10:00:00', 200), symbol: 'XAUUSD' },
+      { ...trade('2', '乙', '2026-01-03T10:00:00', -50), symbol: 'EURUSD' },
+    ]
+    w.filters.value = { ...w.filters.value, from: '', to: '', strategies: [], symbols: [] }
+    w.drawdown.value = false
+    w.performanceMode.value = 'balance'
+    w.performanceSplit.value = 'symbol'
+    assert.equal(w.splitSymbols.value, true)
+    assert.equal(w.splitStrategies.value, false)
+    const symbolLines = linesOf(w.balanceOption.value.series)
+    assert.deepEqual(
+      symbolLines.map((s) => s.name),
+      ['EURUSD', 'XAUUSD'],
+    )
+    assert.deepEqual(symbolLines[0].data, [50000, 49950])
+    assert.deepEqual(symbolLines[1].data, [50200, 50200])
+
+    // 校验品种/策略/账户三维度统计（含单笔期望与恢复因子）。
+    w.trades.value = [
+      { ...trade('1', '甲', '2026-01-02T10:00:00', 200), symbol: 'XAUUSD', sourceAccountId: 'acc1', sourceAccountName: '账户一' },
+      { ...trade('2', '乙', '2026-01-03T10:00:00', -50), symbol: 'EURUSD', sourceAccountId: 'acc2', sourceAccountName: '账户二' },
+    ]
+    assert.deepEqual(w.symbolStats.value.map((s) => [s.name, s.net, s.expectancy]), [['EURUSD', -50, -50], ['XAUUSD', 200, 200]])
+    assert.deepEqual(w.accountStats.value.map((s) => [s.key, s.name, s.net]), [['acc2', '账户二', -50], ['acc1', '账户一', 200]])
+    assert.deepEqual(w.strategyStats.value.map((s) => [s.name, s.net]), [['甲', 200], ['乙', -50]])
   } finally {
     scope.stop()
   }
+})
+
+test('通用表头排序支持三态切换（正序/倒序/恢复默认）、缺失值置底、自然数字序与无限值', () => {
+  const { sortKey, sortDir, toggleSort, ariaSort } = useTableSort<'name' | 'net'>()
+  assert.equal(sortKey.value, null)
+  assert.equal(sortDir.value, null)
+  assert.equal(ariaSort('net'), 'none')
+
+  // 默认降序的列：第 1 次降序 → 第 2 次升序 → 第 3 次恢复未排序。
+  toggleSort('net', 'desc')
+  assert.equal(sortKey.value, 'net')
+  assert.equal(sortDir.value, 'desc')
+  assert.equal(ariaSort('net'), 'descending')
+
+  toggleSort('net', 'desc')
+  assert.equal(sortDir.value, 'asc')
+  assert.equal(ariaSort('net'), 'ascending')
+
+  toggleSort('net', 'desc')
+  assert.equal(sortKey.value, null)
+  assert.equal(sortDir.value, null)
+  assert.equal(ariaSort('net'), 'none')
+
+  // 默认升序的列：第 1 次升序 → 第 2 次降序 → 第 3 次恢复未排序。
+  toggleSort('name', 'asc')
+  assert.equal(sortKey.value, 'name')
+  assert.equal(sortDir.value, 'asc')
+  toggleSort('name', 'asc')
+  assert.equal(sortDir.value, 'desc')
+  toggleSort('name', 'asc')
+  assert.equal(sortKey.value, null)
+  assert.equal(sortDir.value, null)
+
+  const nums: Array<number | null | undefined> = [10, null, Infinity, -5, undefined, 0]
+  assert.deepEqual(
+    [...nums].sort((a, b) => compareNullableNumber(a, b, 'desc')),
+    [Infinity, 10, 0, -5, null, undefined],
+  )
+  assert.deepEqual(
+    [...nums].sort((a, b) => compareNullableNumber(a, b, 'asc')),
+    [-5, 0, 10, Infinity, null, undefined],
+  )
+
+  const texts = ['EA_10', '', 'EA_2', 'EA_1']
+  assert.deepEqual(
+    [...texts].sort((a, b) => compareText(a, b, 'asc')),
+    ['EA_1', 'EA_2', 'EA_10', ''],
+  )
 })

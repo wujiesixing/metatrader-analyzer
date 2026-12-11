@@ -982,3 +982,41 @@ export function exportExcel(
   )
   XLSX.writeFile(wb, name)
 }
+
+export function exportCashflowsExcel(
+  entries: readonly LedgerRecord[],
+  name = translate('出入金记录.xlsx'),
+) {
+  const wb = XLSX.utils.book_new()
+  const includeAccount = entries.some((entry) => Boolean(entry.sourceAccountName))
+  const headers = language.value === 'zh'
+    ? [
+        ...(includeAccount ? ['账户'] : []),
+        '时间', '类型', '订单 / 成交', '方向', '金额', '结余', '备注',
+      ]
+    : [
+        ...(includeAccount ? ['Account'] : []),
+        'Time', 'Type', 'Order / Deal', 'Direction', 'Amount', 'Balance', 'Comment',
+      ]
+  const numericCell = (value: number | null | undefined) => value == null ? '' : cleanTradeNumber(value)
+  const kindLabel = (entry: LedgerRecord) => {
+    if (!isExternalCashFlow(entry)) return translate('账务调整')
+    return translate(entry.net > 0 ? '入金' : entry.net < 0 ? '出金' : '其他')
+  }
+  const rows = entries.map((entry) => [
+    ...(includeAccount ? [entry.sourceAccountName ?? ''] : []),
+    entry.time.replace('T', ' '),
+    kindLabel(entry),
+    entry.orderId || entry.id || '',
+    entry.direction || '',
+    numericCell(entry.net),
+    numericCell(entry.balance),
+    entry.comment || '',
+  ])
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.aoa_to_sheet([headers, ...rows]),
+    translate('出入金记录'),
+  )
+  XLSX.writeFile(wb, name)
+}

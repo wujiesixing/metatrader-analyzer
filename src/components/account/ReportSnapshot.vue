@@ -174,18 +174,20 @@ async function syncMember(id: string) {
               >
                 {{ member.hasHistory ? compactSigned(member.net) : '—' }}
               </td>
-              <td class="member-row-actions">
-                <button
-                  v-if="member.linked"
-                  type="button"
-                  class="icon-button"
-                  :title="translate('刷新该账户交易历史')"
-                  :aria-label="translate('刷新 {name} 的交易历史', { name: member.name })"
-                  :disabled="busy || refreshingHistoryIds.has(member.id)"
-                  @click="syncMember(member.id)"
-                >
-                  <RefreshCw :size="14" :class="{ spin: refreshingHistoryIds.has(member.id) }" />
-                </button>
+              <td class="table-actions-cell">
+                <div class="table-actions-group">
+                  <button
+                    v-if="member.linked"
+                    type="button"
+                    class="table-action-btn"
+                    :title="translate('刷新该账户交易历史')"
+                    :aria-label="translate('刷新 {name} 的交易历史', { name: member.name })"
+                    :disabled="busy || refreshingHistoryIds.has(member.id)"
+                    @click="syncMember(member.id)"
+                  >
+                    <RefreshCw :size="14" :class="{ spin: refreshingHistoryIds.has(member.id) }" />
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>

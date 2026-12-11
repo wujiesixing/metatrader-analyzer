@@ -25,6 +25,7 @@ export function useChartOptions(
     initial,
     drawdown,
     splitStrategies,
+    splitSymbols,
     splitAccounts,
     performanceMode,
     activeTrades,
@@ -98,7 +99,7 @@ export function useChartOptions(
   const displayCurve = computed(() => equityCurve.value)
   const displayedBalance = computed(() => {
     if (page.value === 'dashboard' && report.value?.balance !== undefined) return report.value.balance
-    if (page.value === 'analysis' && (splitStrategies.value || splitAccounts.value)) return roundLedgerAmount(initial.value + stats.value.net)
+    if (page.value === 'analysis' && (splitStrategies.value || splitSymbols.value || splitAccounts.value)) return roundLedgerAmount(initial.value + stats.value.net)
     return equityCurve.value.at(-1)?.balance ?? initial.value
   })
   const twrGrowthLabel = computed(() =>
@@ -185,19 +186,29 @@ export function useChartOptions(
     '#e879f9',
   ]
 
-  /** 当前筛选结果里的每个策略或每个账户一条线，数值都从同一起始资金单独累计。 */
+  /** 当前筛选结果里的每个策略、品种或账户一条线，数值都从同一起始资金单独累计。 */
   function splitSeriesOption(
     kind: 'growth' | 'balance' | 'drawdown',
-    by: 'strategy' | 'account',
+    by: 'strategy' | 'symbol' | 'account',
   ): EChartsOption | null {
     const groups = new Map<string, typeof activeTrades.value>()
     for (const trade of activeTrades.value) {
-      const groupName = by === 'account' ? (trade.sourceAccountName || '未分配') : trade.strategy
+      const groupName =
+        by === 'account'
+          ? (trade.sourceAccountName || '未分配')
+          : by === 'symbol'
+            ? (trade.symbol || '未知')
+            : trade.strategy
       const list = groups.get(groupName)
       if (list) list.push(trade)
       else groups.set(groupName, [trade])
     }
-    const picked = by === 'strategy' ? filters.value.strategies : []
+    const picked =
+      by === 'strategy'
+        ? filters.value.strategies
+        : by === 'symbol'
+          ? filters.value.symbols
+          : []
     const names = (
       picked.length
         ? picked
@@ -320,14 +331,14 @@ export function useChartOptions(
   }
 
   const balanceOption = computed<EChartsOption>(() => {
-    if (page.value === 'analysis' && (splitStrategies.value || splitAccounts.value)) {
+    if (page.value === 'analysis' && (splitStrategies.value || splitSymbols.value || splitAccounts.value)) {
       const split = splitSeriesOption(
         drawdown.value
           ? 'drawdown'
           : performanceMode.value === 'growth'
             ? 'growth'
             : 'balance',
-        splitAccounts.value ? 'account' : 'strategy',
+        splitAccounts.value ? 'account' : splitSymbols.value ? 'symbol' : 'strategy',
       )
       if (split) return split
     }
@@ -774,11 +785,16 @@ export function useChartOptions(
     }
   })
 
-  /** 品种分布百分比；tooltip 显示交易次数 */
-  const symbolShareOption = computed<EChartsOption>(() => {
+  /** 通用占比环形图；tooltip 显示交易次数 */
+  function buildSharePieOption(
+    extractor: (trade: (typeof activeTrades.value)[number]) => string,
+    centerUnitLabel: string,
+  ): EChartsOption {
     const counts = new Map<string, number>()
-    for (const t of activeTrades.value)
-      counts.set(t.symbol, (counts.get(t.symbol) || 0) + 1)
+    for (const t of activeTrades.value) {
+      const label = extractor(t)
+      counts.set(label, (counts.get(label) || 0) + 1)
+    }
     const rows = [...counts]
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count)
@@ -840,25 +856,30 @@ export function useChartOptions(
           type: 'text',
           left: 'center',
           top: '48%',
-          style: { text: translate('交易品种'), fontSize: 12, fill: '#8792a8' },
+          style: { text: translate(centerUnitLabel), fontSize: 12, fill: '#8792a8' },
         },
       ],
     }
-  })
+  }
 
-  /** 各品种多空交易分布（蝴蝶图） */
-  const symbolSideOption = computed<EChartsOption>(() => {
+  /** 通用多空交易分布（蝴蝶图） */
+  function buildSideButterflyOption(
+    extractor: (trade: (typeof activeTrades.value)[number]) => string,
+    leftMargin: number,
+    maxRows = 12,
+  ): EChartsOption {
     const map = new Map<string, { buy: number; sell: number }>()
     for (const t of activeTrades.value) {
-      const row = map.get(t.symbol) || { buy: 0, sell: 0 }
+      const label = extractor(t)
+      const row = map.get(label) || { buy: 0, sell: 0 }
       if (t.direction === 'buy') row.buy++
       else row.sell++
-      map.set(t.symbol, row)
+      map.set(label, row)
     }
     const rows = [...map]
       .map(([name, v]) => ({ name, ...v, total: v.buy + v.sell }))
       .sort((a, b) => b.total - a.total)
-      .slice(0, 14)
+      .slice(0, maxRows)
     const names = rows.map((r) => r.name)
     const shortLabel = translate('空单')
     const longLabel = translate('多单')
@@ -869,7 +890,7 @@ export function useChartOptions(
         top: 0,
         textStyle: { color: '#8792a8' },
       },
-      grid: { left: 78, right: 28, top: 36, bottom: 28 },
+      grid: { left: leftMargin, right: 28, top: 36, bottom: 28 },
       tooltip: {
         ...base.tooltip,
         trigger: 'axis',
@@ -896,7 +917,13 @@ export function useChartOptions(
         type: 'category',
         data: names,
         inverse: true,
-        axisLabel: { color: '#7c889f', fontSize: 10 },
+        axisLabel: {
+          color: '#7c889f',
+          fontSize: 10,
+          width: Math.max(56, leftMargin - 14),
+          overflow: 'truncate',
+          ellipsis: '…',
+        },
         axisTick: { show: false },
         axisLine: { lineStyle: { color: '#2a3344' } },
       },
@@ -945,7 +972,17 @@ export function useChartOptions(
         },
       ],
     }
-  })
+  }
+
+  /** 品种分布百分比；tooltip 显示交易次数 */
+  const symbolShareOption = computed<EChartsOption>(() =>
+    buildSharePieOption((t) => t.symbol, '交易品种'),
+  )
+
+  /** 各品种多空交易分布（蝴蝶图） */
+  const symbolSideOption = computed<EChartsOption>(() =>
+    buildSideButterflyOption((t) => t.symbol, 78, 14),
+  )
   const { corrMatrix, corrPending, corrFilterFacets } = useCorrelationMatrix(state, resolved, resolvedOpen)
   const openingCoverage = computed(() => corrMatrix.value?.view === 'opening' ? corrMatrix.value.coverage : null)
   const unavailableCorrelation = computed(() => {

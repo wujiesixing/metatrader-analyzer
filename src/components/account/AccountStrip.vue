@@ -53,6 +53,9 @@ const countHint = computed(() => {
 const groupBadge = computed(() => {
   const agg = groupAggregation.value
   if (!agg) return ''
+  if (agg.linkedCount === 0) {
+    return translate('{total} 份报告', { total: agg.members.length })
+  }
   return translate('{total} 个账户 · {synced} 个已同步历史', {
     total: agg.members.length,
     synced: agg.historySyncedCount,

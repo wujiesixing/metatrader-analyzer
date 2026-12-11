@@ -22,11 +22,14 @@ export interface FundsFilters {
   search: string
 }
 
+export type PerformanceSplitMode = 'none' | 'account' | 'strategy' | 'symbol'
+
 export interface EntityViewPreferences {
   analysis: {
     filters: TradeFilters
     drawdown: boolean
     splitStrategies: boolean
+    splitSymbols: boolean
     splitAccounts: boolean
     performanceMode: 'growth' | 'balance'
   }
@@ -87,6 +90,7 @@ export function defaultEntityPreferences(): EntityViewPreferences {
       filters: emptyTradeFilters(),
       drawdown: false,
       splitStrategies: false,
+      splitSymbols: false,
       splitAccounts: false,
       performanceMode: 'growth',
     },
@@ -177,13 +181,15 @@ function parseEntityPreferences(value: unknown): EntityViewPreferences | null {
     : defaults.correlation.openingSettings.minimumWindows
 
   const splitStrategies = analysisRaw.splitStrategies === true
-  const splitAccounts = !splitStrategies && analysisRaw.splitAccounts === true
+  const splitSymbols = !splitStrategies && analysisRaw.splitSymbols === true
+  const splitAccounts = !splitStrategies && !splitSymbols && analysisRaw.splitAccounts === true
 
   return {
     analysis: {
       filters: parseTradeFilters(analysisRaw.filters),
       drawdown: analysisRaw.drawdown === true,
       splitStrategies,
+      splitSymbols,
       splitAccounts,
       performanceMode: analysisRaw.performanceMode === 'balance' ? 'balance' : 'growth',
     },
@@ -296,14 +302,43 @@ export function useViewPreferences(
     get: () => current.value.analysis.splitStrategies,
     set: (value) => {
       current.value.analysis.splitStrategies = value
-      if (value) current.value.analysis.splitAccounts = false
+      if (value) {
+        current.value.analysis.splitSymbols = false
+        current.value.analysis.splitAccounts = false
+      }
+    },
+  })
+  const splitSymbols = computed<boolean>({
+    get: () => current.value.analysis.splitSymbols,
+    set: (value) => {
+      current.value.analysis.splitSymbols = value
+      if (value) {
+        current.value.analysis.splitStrategies = false
+        current.value.analysis.splitAccounts = false
+      }
     },
   })
   const splitAccounts = computed<boolean>({
     get: () => current.value.analysis.splitAccounts,
     set: (value) => {
       current.value.analysis.splitAccounts = value
-      if (value) current.value.analysis.splitStrategies = false
+      if (value) {
+        current.value.analysis.splitStrategies = false
+        current.value.analysis.splitSymbols = false
+      }
+    },
+  })
+  const performanceSplit = computed<PerformanceSplitMode>({
+    get: () => {
+      if (current.value.analysis.splitAccounts) return 'account'
+      if (current.value.analysis.splitStrategies) return 'strategy'
+      if (current.value.analysis.splitSymbols) return 'symbol'
+      return 'none'
+    },
+    set: (mode) => {
+      current.value.analysis.splitAccounts = mode === 'account'
+      current.value.analysis.splitStrategies = mode === 'strategy'
+      current.value.analysis.splitSymbols = mode === 'symbol'
     },
   })
   const performanceMode = computed<'growth' | 'balance'>({
@@ -365,7 +400,9 @@ export function useViewPreferences(
     fundsFilters,
     drawdown,
     splitStrategies,
+    splitSymbols,
     splitAccounts,
+    performanceSplit,
     performanceMode,
     corrBy,
     corrView,
