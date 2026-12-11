@@ -907,7 +907,7 @@ ul.terminal-warnings {
   inset: auto;
   margin: 0;
   box-sizing: border-box;
-  max-height: min(240px, var(--select-available-height, 240px));
+  max-height: var(--select-available-height, 70vh);
   overflow: auto;
   overscroll-behavior: contain;
   background: #223244;
@@ -933,7 +933,7 @@ ul.terminal-warnings {
 .comment-picker-panel {
   display: flex;
   flex-direction: column;
-  max-height: min(320px, var(--select-available-height, 320px));
+  max-height: var(--select-available-height, 70vh);
   padding: 0;
 }
 .comment-picker-head {
