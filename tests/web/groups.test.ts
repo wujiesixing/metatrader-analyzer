@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { effectScope, nextTick } from 'vue'
+import { version as currentAppVersion } from '../../package.json'
 import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts'
 import { aggregateAccountGroup, mergeMemberBalanceCurves } from '../../src/lib/analytics/groupAggregation.ts'
 import { isGroupId, terminalAccountId, type LocalAccount } from '../../src/lib/metatrader/localAccounts.ts'
@@ -262,7 +263,7 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
             pending: [termBad],
           })
         : Response.json({
-            bridgeId: bridgeIdB, bridgeVersion: '1.5.0', protocol: 'metatrader-analyzer-bridge', version: 1,
+            bridgeId: bridgeIdB, bridgeVersion: currentAppVersion, protocol: 'metatrader-analyzer-bridge', version: 1,
             sources: [{
               ...termB,
               account: { login: termB.login, server: termB.server, company: 'B', currency: 'USD', balance: 1500, equity: 1505, profit: 5 },
@@ -272,7 +273,7 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
     }
     if (url.pathname.endsWith('/snapshot')) {
       const tag = url.origin === bridgeA ? '"etag-a"' : '"etag-b"'
-      const ver = url.origin === bridgeA ? '1.3.0' : '1.5.0'
+      const ver = url.origin === bridgeA ? '1.3.0' : currentAppVersion
       if (ifNoneMatch === tag) {
         etagSentCount++
         return new Response(null, { status: 304, headers: { ETag: tag, 'X-Bridge-Captured': '405', 'X-Bridge-Version': ver } })

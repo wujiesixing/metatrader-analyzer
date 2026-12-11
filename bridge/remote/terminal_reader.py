@@ -21,7 +21,7 @@ from bridge.remote.windows_terminals import prevent_terminal_launch, running_ter
 SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 IPC_TIMEOUT = 4000
 HEALTH_PROBE_INTERVAL = 25
-HEALTH_STALE_WINDOW = 60
+HEALTH_STALE_WINDOW = 120
 HEALTH_IPC_TIMEOUT = 800
 HEALTH_SCAN_BUDGET = 1.5
 MT4_ACCOUNT_MAX_AGE = 8

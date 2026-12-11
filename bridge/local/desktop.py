@@ -1361,7 +1361,8 @@ class ReaderWindow(tk.Tk):
             uv_config = uvicorn.Config(
                 app, host=address.listen, port=address.port, http="h11", ws="none",
                 lifespan="off", proxy_headers=False, access_log=False, log_config=None,
-                log_level="critical", limit_concurrency=16, timeout_keep_alive=3, timeout_graceful_shutdown=3,
+                log_level="critical", limit_concurrency=64, backlog=128,
+                timeout_keep_alive=65, timeout_graceful_shutdown=3,
             )
             uv_config.load()
             server = uvicorn.Server(uv_config)

@@ -230,8 +230,7 @@ class RemoteReader:
         self.sources = index_sources(sources)
         self.pending_sources = index_sources(pending_sources)
         self.terminals = terminals
-        self.read_slots = asyncio.Semaphore(2)
-        self.roster_slot = asyncio.Semaphore(1)
+        self.read_slots = asyncio.Semaphore(4)
         self.auth_limiter = AuthRateLimiter()
 
     def authorized(self, headers):
@@ -377,28 +376,27 @@ class RemoteReader:
             else:
                 self.auth_limiter.record_success(client_ip)
                 if path == BRIDGE_ROUTE:
-                    async with self.roster_slot:
-                        sources = self.sources
-                        pending = self.pending_sources
-                        selected = (*sources.values(), *pending.values())
-                        listed = await asyncio.to_thread(self.roster, selected) if selected else []
-                        current = self.sources
-                        data = {
-                            "protocol": BRIDGE_PROTOCOL,
-                            "version": 1,
-                            "bridgeVersion": BRIDGE_VERSION,
-                            "bridgeId": self.bridge_id,
-                            "sources": [item for item in listed if item["id"] in sources
-                                        and current.get(item["id"]) is sources[item["id"]]],
-                        }
-                        if pending:
-                            current_pending = self.pending_sources
-                            # A selected terminal can report problems before a remote account is bound.
-                            data["pending"] = [
-                                {key: item[key] for key in ("id", "label", "platform", "status", "checkedAt")}
-                                for item in listed
-                                if item["id"] in pending and current_pending.get(item["id"]) == pending[item["id"]]
-                            ]
+                    sources = self.sources
+                    pending = self.pending_sources
+                    selected = (*sources.values(), *pending.values())
+                    listed = await asyncio.to_thread(self.roster, selected) if selected else []
+                    current = self.sources
+                    data = {
+                        "protocol": BRIDGE_PROTOCOL,
+                        "version": 1,
+                        "bridgeVersion": BRIDGE_VERSION,
+                        "bridgeId": self.bridge_id,
+                        "sources": [item for item in listed if item["id"] in sources
+                                    and current.get(item["id"]) is sources[item["id"]]],
+                    }
+                    if pending:
+                        current_pending = self.pending_sources
+                        # A selected terminal can report problems before a remote account is bound.
+                        data["pending"] = [
+                            {key: item[key] for key in ("id", "label", "platform", "status", "checkedAt")}
+                            for item in listed
+                            if item["id"] in pending and current_pending.get(item["id"]) == pending[item["id"]]
+                        ]
                 else:
                     status, payload, extra_headers = await self.snapshot_response(
                         snapshot_match.group(1), headers.get(b"if-none-match"), since=since,

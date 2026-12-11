@@ -36,7 +36,7 @@ import { isCurrency } from '../lib/workspaceValidation.ts'
 import type { DimensionStatExportRow } from '../lib/reports/importer.ts'
 import { pageToPath, parsePageFromPath } from '../lib/router.ts'
 import type { AccountIdentity, LocalAccount, SavedBridgeSource } from '../lib/metatrader/localAccounts.ts'
-import { readAccountBackup } from '../lib/metatrader/accountBackup.ts'
+import { readAccountBackup, sanitizeAccountForBackup } from '../lib/metatrader/accountBackup.ts'
 import {
   bridgeEndpoint,
   BridgeError,
@@ -672,6 +672,7 @@ export function createTradeWorkspace({
 
   // --- 可配置自动轮询调度（账户数据默认 60s 最小 30s；交易历史数据默认 10m 最小 1m） ---
   async function runAutoRefreshCycle() {
+    if (refreshingLive.value) return
     lastAutoCycleAt = Date.now()
     await checkTerminalStatus()
   }
@@ -692,7 +693,8 @@ export function createTradeWorkspace({
 
     function checkOnFocusOrSwitch() {
       if (!accountAutoRefreshEnabled.value || document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
-      void checkTerminalStatus()
+      if (Date.now() - lastAutoCycleAt < 5_000) return
+      void runAutoRefreshCycle()
     }
     function onVisibilityChange() {
       if (!accountAutoRefreshEnabled.value || document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
@@ -1556,16 +1558,17 @@ export function createTradeWorkspace({
       activeExportId = accountsToExport[0].id
     }
 
+    const sanitizedAccounts = accountsToExport.map(sanitizeAccountForBackup)
     const exportedGlobalRules = scope === 'all' ? library.globalRules.value : []
     const archive = groupsToExport.length || exportedGlobalRules.length
       ? {
           version: 4,
-          accounts: accountsToExport,
+          accounts: sanitizedAccounts,
           ...(groupsToExport.length ? { groups: groupsToExport } : {}),
           ...(exportedGlobalRules.length ? { globalRules: exportedGlobalRules } : {}),
           activeId: activeExportId,
         }
-      : { version: 3, accounts: accountsToExport, activeId: activeExportId }
+      : { version: 3, accounts: sanitizedAccounts, activeId: activeExportId }
     const blob = new Blob([JSON.stringify(archive)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const download = document.createElement('a')

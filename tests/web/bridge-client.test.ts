@@ -1,6 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { listBridgeTerminals } from '../../src/lib/metatrader/bridgeClient.ts'
+import {
+  listBridgeTerminals,
+  rosterTotalBudgetMs,
+  snapshotTotalBudgetMs,
+} from '../../src/lib/metatrader/bridgeClient.ts'
+import {
+  minAccountRefreshSeconds,
+  minHistoryRefreshMinutes,
+} from '../../src/composables/useTradeWorkspace.ts'
 
 test('终端列表按桥接界面的自然顺序排列，名称相同时保持返回顺序', async (t) => {
   const sources = [
@@ -37,4 +45,29 @@ test('未绑定终端可以独立报告异常，并且与已绑定终端的标�
   assert.deepEqual((await listBridgeTerminals(address, code)).pending, [pending])
   sources.push({ ...pending, status: 'ready', login: '123', server: 'Broker' })
   await assert.rejects(listBridgeTerminals(address, code), /终端列表格式不正确/)
+})
+
+test('桥接请求超时预算严格低于最小更新间隔，且远端瞬时 TLS/网络抖动自动重试恢复', async (t) => {
+  assert.ok(rosterTotalBudgetMs < minAccountRefreshSeconds * 1000)
+  assert.ok(snapshotTotalBudgetMs < minHistoryRefreshMinutes * 60_000)
+
+  let attempts = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    attempts++
+    if (attempts === 1) {
+      await new Promise((resolve) => setTimeout(resolve, 230))
+      throw new TypeError('Failed to fetch')
+    }
+    return Response.json({
+      bridgeId: '03fd3881-7622-4f84-878c-6a5ebfad3510',
+      bridgeVersion: '1.5.1',
+      protocol: 'metatrader-analyzer-bridge',
+      version: 1,
+      sources: [],
+    })
+  })
+
+  const result = await listBridgeTerminals('https://bridge.example:8765', 'a'.repeat(43))
+  assert.equal(attempts, 2)
+  assert.equal(result.bridgeVersion, '1.5.1')
 })

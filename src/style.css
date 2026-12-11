@@ -2500,7 +2500,7 @@ th.numeric .sort-th-btn {
   gap: 16px;
   padding: 4px 21px 20px;
 }
-.report-summary span {
+.report-summary > div > span {
   display: block;
   color: var(--muted);
   font-size: 11px;

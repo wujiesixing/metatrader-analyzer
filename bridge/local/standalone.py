@@ -84,7 +84,8 @@ def main():
     print("Allowed website origins: " + ", ".join(origins), flush=True)
     print("Pairing code: " + code if code else "Use the saved pairing code, or run with --reset-pairing-code.", flush=True)
     uvicorn.run(reader, host=LOCAL_HOST, port=LOCAL_PORT, http="h11", ws="none", lifespan="off",
-                proxy_headers=False, access_log=False, log_config=None, limit_concurrency=16)
+                proxy_headers=False, access_log=False, log_config=None, limit_concurrency=64,
+                backlog=128, timeout_keep_alive=65)
 
 
 if __name__ == "__main__":

@@ -305,19 +305,62 @@ async function bridgeRequest(
   return { status: response.status, headers: response.headers, data, bridgeVersion }
 }
 
-export async function listBridgeTerminals(address: string, token: string) {
+// 账户状态查询总预算严格低于最小自动更新间隔（30s）；历史快照总预算严格低于最小更新间隔（60s）。
+export const rosterTotalBudgetMs = 28_000
+export const snapshotTotalBudgetMs = 55_000
+const rosterRetryMinRemainingMs = 6_000
+const snapshotRetryMinRemainingMs = 15_000
+const transientRetryDelayMs = 400
+const transientMinElapsedMs = 200
+
+async function bridgeRequestWithBudget(
+  address: string,
+  fullPath: string,
+  key: string,
+  {
+    totalBudgetMs,
+    firstAttemptTimeoutMs,
+    minRetryRemainingMs,
+    ifNoneMatch,
+  }: {
+    totalBudgetMs: number
+    firstAttemptTimeoutMs: number
+    minRetryRemainingMs: number
+    ifNoneMatch?: string
+  },
+) {
   const local = address.startsWith('http:')
-  const timeoutMs = local ? 20_000 : 25_000
-  let result: Awaited<ReturnType<typeof bridgeRequest>>
+  const startedAt = Date.now()
+  const deadline = startedAt + totalBudgetMs
   try {
-    result = await bridgeRequest(address, route, token, { timeoutMs })
+    return await bridgeRequest(address, fullPath, key, {
+      timeoutMs: Math.min(firstAttemptTimeoutMs, totalBudgetMs),
+      ifNoneMatch,
+    })
   } catch (err) {
-    if (err instanceof BridgeError && err.code === 'bridge_timeout') {
-      result = await bridgeRequest(address, route, token, { timeoutMs })
-    } else {
+    const isTimeout = err instanceof BridgeError && err.code === 'bridge_timeout'
+    const isRemoteDrop = !local && err instanceof BridgeError && err.code === 'bridge_unavailable'
+    const elapsed = Date.now() - startedAt
+    const remaining = deadline - Date.now() - transientRetryDelayMs
+    // 远端 TLS/网络抖动（如 4s/10s 握手超时）或单次超时后，若剩余预算充足则自动重试 1 次，总耗时不超过最小更新间隔。
+    if ((!isTimeout && !isRemoteDrop) || (isRemoteDrop && elapsed < transientMinElapsedMs) || remaining < minRetryRemainingMs) {
       throw err
     }
+    await new Promise((resolve) => setTimeout(resolve, transientRetryDelayMs))
+    return await bridgeRequest(address, fullPath, key, {
+      timeoutMs: Math.max(minRetryRemainingMs, deadline - Date.now()),
+      ifNoneMatch,
+    })
   }
+}
+
+export async function listBridgeTerminals(address: string, token: string) {
+  const local = address.startsWith('http:')
+  const result = await bridgeRequestWithBudget(address, route, token, {
+    totalBudgetMs: rosterTotalBudgetMs,
+    firstAttemptTimeoutMs: local ? 16_000 : 18_000,
+    minRetryRemainingMs: rosterRetryMinRemainingMs,
+  })
   const { data: value, bridgeVersion } = result
   if (!isRecord(value) || value.protocol !== 'metatrader-analyzer-bridge' ||
       value.version !== 1 || typeof value.bridgeId !== 'string' || !bridgeId.test(value.bridgeId) ||
@@ -365,11 +408,16 @@ export async function readBridgeSnapshot(
   if (!sourceId.test(terminalId)) throw new BridgeError(translate('终端标识不正确。'))
   const { ifNoneMatch, since } = options
   const query = since !== undefined && Number.isSafeInteger(since) && since > 0 ? `?since=${since}` : ''
-  const { status, headers, data: value, bridgeVersion } = await bridgeRequest(
+  const { status, headers, data: value, bridgeVersion } = await bridgeRequestWithBudget(
     profile.address,
     route + '/' + terminalId + '/snapshot' + query,
     token,
-    { timeoutMs: 60_000, ifNoneMatch },
+    {
+      totalBudgetMs: snapshotTotalBudgetMs,
+      firstAttemptTimeoutMs: snapshotTotalBudgetMs,
+      minRetryRemainingMs: snapshotRetryMinRemainingMs,
+      ifNoneMatch,
+    },
   )
   const etag = headers.get('etag') || undefined
   if (status === 304) {

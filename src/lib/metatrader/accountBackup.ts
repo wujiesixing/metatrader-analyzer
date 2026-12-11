@@ -9,6 +9,31 @@ export interface AccountBackup {
   activeId: string
 }
 
+/** 导出备份时按白名单剥离一切非账户字段，确保配对码等连接凭据绝不会被写入 JSON 备份。 */
+export function sanitizeAccountForBackup(account: LocalAccount): LocalAccount {
+  const { bridgeSource } = account
+  return {
+    id: account.id,
+    ...(account.identity ? { identity: { ...account.identity } } : {}),
+    ...(bridgeSource
+      ? {
+          bridgeSource: {
+            address: bridgeSource.address,
+            bridgeId: bridgeSource.bridgeId,
+            sourceId: bridgeSource.sourceId,
+            platform: bridgeSource.platform,
+            ...(bridgeSource.captured !== undefined ? { captured: bridgeSource.captured } : {}),
+            ...(bridgeSource.terminalLabel !== undefined ? { terminalLabel: bridgeSource.terminalLabel } : {}),
+            ...(bridgeSource.terminalOrder !== undefined ? { terminalOrder: bridgeSource.terminalOrder } : {}),
+            ...(bridgeSource.snapshotEtag !== undefined ? { snapshotEtag: bridgeSource.snapshotEtag } : {}),
+            ...(bridgeSource.historyCount !== undefined ? { historyCount: bridgeSource.historyCount } : {}),
+          },
+        }
+      : {}),
+    workspace: account.workspace,
+  }
+}
+
 export function readAccountBackup(value: unknown): AccountBackup | null {
   if (!isRecord(value)) return null
   const rawAccounts = value.version === 2
