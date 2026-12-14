@@ -67,7 +67,7 @@ def snapshot_payload(account, orders, deals, positions, captured_at, *, since=No
     fmt = timestamp
     payload = {
         "format": "metatrader-analyzer-snapshot",
-        "version": 1,
+        "version": 2,
         "platform": "mt5",
         "mode": "delta" if since is not None else "full",
         "capturedAt": fmt(captured_at),
@@ -128,7 +128,8 @@ def current_account(account):
 
 
 def read_history(mt5, now, check=None, *, since=None):
-    start = datetime.fromtimestamp(since, timezone.utc) if since is not None else datetime(1970, 1, 1, tzinfo=timezone.utc)
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    start = datetime.fromtimestamp(since, timezone.utc) if since is not None else epoch
     # Include the current trading day on terminals using a different server clock.
     until = now + timedelta(days=1)
     orders = mt5.history_orders_get(start, until)
@@ -142,4 +143,13 @@ def read_history(mt5, now, check=None, *, since=None):
         check()
     if orders is None or deals is None or positions is None:
         return None
-    return orders, deals, positions
+    # Count the entire available history even when only returning the overlap.
+    order_count = mt5.history_orders_total(epoch, until)
+    if check:
+        check()
+    deal_count = mt5.history_deals_total(epoch, until)
+    if type(order_count) is not int or type(deal_count) is not int or min(order_count, deal_count) < 0:
+        return None
+    if since is None and (len(orders) != order_count or len(deals) != deal_count):
+        return None
+    return (orders, deals, positions), {"ordersTotal": order_count, "dealsTotal": deal_count}

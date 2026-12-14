@@ -24,7 +24,7 @@ function mt5Snapshot(login: string, server: string, balance: number, dealsRows: 
   const table = (columns: string, rows: unknown[][] = []) => ({ columns: columns.split('|'), rows })
   return {
     format: 'metatrader-analyzer-snapshot',
-    version: 1,
+    version: 2, mode: 'full', ordersTotal: 0, dealsTotal: dealsRows.length,
     platform: 'mt5' as const,
     capturedAt: '2026.12.05 10:00:00',
     account: { login, server, company: 'Broker', currency: 'USD', balance, equity: balance + 5, profit: 5 },

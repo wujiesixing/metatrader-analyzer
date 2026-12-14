@@ -24,6 +24,7 @@ const {
   groupRefreshProgress,
   cancelGroupRefresh,
   lastRefresh,
+  lastFullRefresh,
   activeLiveTimestamp,
   activeRefreshError,
   activeBridgeSource,
@@ -36,6 +37,14 @@ const {
 } = useTradeWorkspace()
 
 const timeLocale = computed(() => (language.value === 'zh' ? 'zh-CN' : 'en'))
+const historyHint = computed(() => [
+  hasNewActivity.value ? translate('检测到账户结余或成交变动，点击更新交易历史数据') : '',
+  translate('手动刷新将重新读取全部交易历史。'),
+  translate('上次同步 {time}', { time: lastRefresh.value?.toLocaleString(timeLocale.value) ?? '—' }),
+  translate(isGroupView.value ? '组内最早的全量同步 {time}' : '上次全量同步 {time}', {
+    time: lastFullRefresh.value?.toLocaleString(timeLocale.value) ?? '—',
+  }),
+].filter(Boolean).join('\n'))
 const showStatusPanel = computed(() =>
   canRefreshTerminal.value ||
   Boolean(activeBridgeSource.value) ||
@@ -116,7 +125,7 @@ const showStatusPanel = computed(() =>
           class="inline-refresh-btn"
           :class="{ 'has-new-activity': hasNewActivity }"
           :disabled="busy || refreshingTerminal"
-          :title="hasNewActivity ? translate('检测到账户结余或成交变动，点击更新交易历史数据') : translate('更新交易历史数据')"
+          :title="historyHint"
           :aria-label="translate('更新交易历史数据')"
           @click="refreshTerminal()"
         >

@@ -150,7 +150,13 @@ Both automatic updates are enabled by default. In **Settings → Auto-refresh & 
 
 Scheduled updates pause while the tab is hidden or the connection or import dialog is open. Imported reports stay unchanged. The refresh icons at the top of the page work even when automatic updates are off.
 
-Each bridge displays its results as soon as it responds. Fetching the account list loads only live metrics. The first history sync reads the full history. Later syncs prefer incremental updates and fall back to a full read if validation fails. A sync preserves strategy rules, and a failed sync leaves saved data available.
+Getting accounts reads live metrics only. Switching accounts or groups shows saved history. Different bridges can sync in parallel. Each bridge processes group members one at a time.
+
+- **Manual refresh** reads all available trade history. Hover over the history refresh icon to see the last sync and last full sync.
+- **Automatic refresh** reads the full history on the first sync and on the first scheduled sync at least 24 hours after the last full read. Between full reads, it rechecks the 24 hours before the latest saved history event, reads newer records and replaces open positions. Older corrections that leave totals and balances unchanged may only appear after a full read.
+- **Validation** checks the account, time range, ticket IDs, record counts and opening balance. MT5 counts orders and deals separately. MT4 counts closed trades and cash or credit entries, excluding cancelled pending orders. If an incremental merge fails validation, the site requests one full read. An account mismatch, older snapshot or unexpectedly shorter full history leaves the saved data and strategy rules intact. Check the terminal's history range and select **All History** before retrying.
+
+Use the latest website, bridge and reader together. For MT4, update the reader through **MT4 reader setup**, remove the old indicator from the chart and manually attach the new one. After restoring a backup or changing terminals, the next sync reads the full history.
 
 ## Terminal status and email alerts
 

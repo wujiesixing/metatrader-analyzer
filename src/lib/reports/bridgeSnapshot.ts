@@ -17,6 +17,7 @@ const tableFields = {
   },
 } as const
 
+export const snapshotVersion = 2
 const bridgeFormat = 'metatrader-analyzer-snapshot'
 
 function finite(value: unknown): value is number {
@@ -85,7 +86,7 @@ export function readBridgeSnapshot(value: unknown) {
   if (!isRecord(value) || value.format !== bridgeFormat) {
     throw new Error(translate('MetaTrader Analyzer Bridge 的响应格式不正确。'))
   }
-  if (value.version !== 1 || !isMetaTraderPlatform(value.platform)) {
+  if (value.version !== snapshotVersion || !isMetaTraderPlatform(value.platform)) {
     throw new Error(translate('请更新 MetaTrader Analyzer Bridge，使版本与网页匹配。'))
   }
   const { account, capturedAt, platform, tables } = value

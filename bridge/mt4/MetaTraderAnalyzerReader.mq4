@@ -1,10 +1,10 @@
 // Copyright (c) 2026 wujiesixing. Distributed under the MIT License.
 #property strict
-#property version "1.30"
+#property version "1.40"
 #property indicator_chart_window
 #property indicator_buffers 0
 
-const string ReaderVersion = "1.30";
+const string ReaderVersion = "1.40";
 const string Exchange = "MetaTraderAnalyzerBridge\\";
 const int TimerIntervalMs = 50;
 const uint HeartbeatIntervalMs = 1500;
@@ -22,6 +22,7 @@ string snapshotDraft = "";
 datetime requestSince = 0;
 datetime snapshotSince = 0;
 int historyCount = 0;
+int closedCount = 0;
 int openCount = 0;
 int nextOrder = 0;
 bool firstOrder = true;
@@ -193,6 +194,7 @@ void BeginHistory(const string login, const string server)
    snapshotServer = server;
    snapshotSince = requestSince;
    historyCount = OrdersHistoryTotal();
+   closedCount = 0;
    openCount = OrdersTotal();
    nextOrder = 0;
    firstOrder = true;
@@ -241,7 +243,7 @@ void ContinueHistory()
             chunk = "";
             buffered = 0;
          }
-         if(!SameHistory() || RequestNonce() != lastRequest || !WriteHistory("]}"))
+         if(!SameHistory() || RequestNonce() != lastRequest || !WriteHistory("],\"closedTotal\":" + IntegerToString(closedCount) + "}"))
          {
             DiscardHistory();
             return;
@@ -271,6 +273,9 @@ void ContinueHistory()
       bool cashEntry = historical && (orderType == 6 || orderType == 7);
       if(!marketOrder && !cashEntry)
          continue;
+      // Count exported history across the entire selection, excluding cancelled pending orders.
+      if(historical)
+         ++closedCount;
       if(historical && snapshotSince > 0)
       {
          datetime closeTime = OrderCloseTime();

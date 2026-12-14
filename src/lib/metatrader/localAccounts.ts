@@ -29,6 +29,8 @@ export interface SavedBridgeSource extends BridgeSource {
   captured?: number
   terminalLabel?: string
   terminalOrder?: number
+  lastFullSync?: number
+  snapshotSince?: number
   snapshotEtag?: string
   historyCount?: number
 }
@@ -103,7 +105,7 @@ function restoreBacktestReport(workspace: SavedWorkspace): SavedWorkspace {
 function readSavedBridgeSource(value: unknown): SavedBridgeSource | undefined {
   const source = readBridgeSource(value)
   if (!source || !isRecord(value)) return
-  const { captured, terminalLabel, terminalOrder, snapshotEtag, historyCount } = value
+  const { captured, terminalLabel, terminalOrder, snapshotEtag, historyCount, lastFullSync, snapshotSince } = value
   if (captured !== undefined && (typeof captured !== 'number' || !Number.isSafeInteger(captured) || captured <= 0)) return
   return {
     ...source,
@@ -111,6 +113,8 @@ function readSavedBridgeSource(value: unknown): SavedBridgeSource | undefined {
     ...(typeof terminalLabel === 'string' && terminalLabel.length <= 80 ? { terminalLabel } : {}),
     ...(typeof terminalOrder === 'number' && Number.isInteger(terminalOrder) && terminalOrder >= 0 && terminalOrder < 100
       ? { terminalOrder } : {}),
+    ...(typeof lastFullSync === 'number' && Number.isSafeInteger(lastFullSync) && lastFullSync > 0 ? { lastFullSync } : {}),
+    ...(typeof snapshotSince === 'number' && Number.isSafeInteger(snapshotSince) && snapshotSince > 0 ? { snapshotSince } : {}),
     ...(typeof snapshotEtag === 'string' && snapshotEtag.length > 0 && snapshotEtag.length <= 128 ? { snapshotEtag } : {}),
     ...(typeof historyCount === 'number' && Number.isSafeInteger(historyCount) && historyCount >= 0 ? { historyCount } : {}),
   }

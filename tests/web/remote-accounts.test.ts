@@ -35,7 +35,7 @@ function snapshot(terminal: typeof a, balance: number) {
   const table = (columns: string) => ({ columns: columns.split('|'), rows: [] })
   return {
     format: 'metatrader-analyzer-snapshot',
-    version: 1,
+    version: 2, mode: 'full', ordersTotal: 0, dealsTotal: 0,
     platform: terminal.platform,
     capturedAt: '2026.12.04 09:00:00',
     account: liveAccount(terminal, balance),
@@ -711,7 +711,7 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
     return Response.json({
       bridgeId, sourceId: a.id, platform: a.platform, captured,
       snapshot: {
-        ...value,
+        ...value, dealsTotal: 2,
         tables: {
           ...value.tables,
           deals: {
@@ -759,7 +759,8 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
   assert.equal(nonGroups.at(-1), fileId)
 
   await workspace.switchAccount(linkedId)
-  const binding = { ...activeBinding() }
+  const { captured: _captured, snapshotEtag: _etag, snapshotSince: _since, historyCount: _count,
+    lastFullSync: _full, ...binding } = activeBinding()!
   const assertClearedLinked = (w: ReturnType<typeof openWorkspace>, initial?: number) => {
     assert.equal(w.activeAccountId.value, linkedId)
     assert.deepEqual(w.activeBridgeSource.value, binding)
@@ -796,7 +797,6 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
   const beforeBulk = accountWrites
   await reopened.removeAllAccounts()
   assert.equal(accountWrites, beforeBulk + 1)
-  binding.captured = captured
   assertClearedLinked(reopened)
   assert.deepEqual(reopened.savedAccounts.value.map((item) => item.id), [linkedId, terminalAccountId(b)])
   const restored = openWorkspace()
@@ -815,7 +815,7 @@ test('同交易账号和券商的 MT4 与 MT5 独立保存，并按 MT4 订单�
     profit: 10, commission: -1, swap: -1, magic: '101', comment: 'Strategy 101',
   }
   const mt4Snapshot = {
-    format: 'metatrader-analyzer-snapshot', version: 1, platform: 'mt4', capturedAt: '2026.12.04 09:00:00',
+    format: 'metatrader-analyzer-snapshot', version: 2, platform: 'mt4', mode: 'full', historyTotal: 3, closedTotal: 2, capturedAt: '2026.12.04 09:00:00',
     account: { login: mt4.login, server: mt4.server, company: 'Broker', currency: 'USD', balance: 108, equity: 106, profit: -2 },
     orders: [
       { ...order, ticket: '1', type: 6, closeTime: '', symbol: '', volume: 0, openPrice: 0, closePrice: 0,

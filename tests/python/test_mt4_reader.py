@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+from bridge.branding import MT4_READER_VERSION
 from bridge.remote.remote_reader import BRIDGE_ROUTE, LocalReader, RemoteReader, token_digest
 from bridge.remote.terminal_reader import LocalSource, ReadOnlyTerminals, Source, mt4_data_folders
 
@@ -37,7 +38,7 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
         self.account = dict(login="926", server="Fixture-Demo", company="Fixture", currency="USD",
                             balance=920.25, equity=931.70, profit=11.45)
         self.envelope = dict(format="metatrader-analyzer-mt4", version=1, terminal=str(self.executable.parent),
-                             dataPath=str(self.data_path), account=self.account)
+                             dataPath=str(self.data_path), account=self.account, readerVersion=MT4_READER_VERSION)
         self.trade = dict(ticket="200", type=1, openTime="2026.12.02 11:30:45", closeTime="2026.12.02 13:01:02",
                           symbol="XAUUSD", volume=0.1, openPrice=4030.2, closePrice=4031.8,
                           profit=-16, commission=-1.25, swap=0, magic="618", comment="利润：\"EA\"")
@@ -90,7 +91,8 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
         self.publish("snapshot.json", dict(self.envelope, nonce="0" * 32, orders=[]))
         await asyncio.sleep(0.13)
         self.assertFalse(pending.done())
-        self.publish("snapshot.json", dict(self.envelope, nonce=nonce, orders=[self.trade, self.cashflow]))
+        self.publish("snapshot.json", dict(self.envelope, nonce=nonce, mode="full", historyTotal=3, closedTotal=2,
+                                           orders=[self.trade, self.cashflow]))
         status, reply = await pending
         self.assertEqual(status, 200)
         self.assertEqual(reply["platform"], "mt4")
@@ -195,8 +197,6 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
         read.assert_not_called()
 
     async def test_unified_sources_exposes_mt4_live_account_watermark_and_reader_version(self):
-        from bridge.branding import MT4_READER_VERSION
-
         # Old reader without readerVersion (or older version) flags readerOutdated=True.
         self.publish("account.json", dict(self.envelope, historyCount=17, openCount=2, readerVersion="1.00"))
         status, roster = await self.request()
@@ -217,17 +217,11 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("readerOutdated", row)
 
     async def test_mt4_delta_snapshot_passes_since_cursor_and_returns_history_total(self):
-        from bridge.branding import MT4_READER_VERSION
-
         since_ts = 1_765_000_000
-        # Old attached indicator falls back to a plain 32-byte nonce so it never times out.
-        self.publish("account.json", dict(self.envelope, readerVersion="1.20"))
-        pending, raw_request = await self.pending_snapshot(query=f"since={since_ts}".encode("ascii"))
-        self.assertEqual(len(raw_request), 32)
-        self.publish("snapshot.json", dict(self.envelope, nonce=raw_request, orders=[self.trade]))
-        status, reply = await pending
-        self.assertEqual(status, 200)
-        self.assertEqual(reply["snapshot"]["mode"], "full")
+        self.publish("account.json", dict(self.envelope, readerVersion="1.30"))
+        status, reply = await self.request(f"{BRIDGE_ROUTE}/{self.source.id}/snapshot", query=f"since={since_ts}".encode("ascii"))
+        self.assertEqual((status, reply["code"]), (409, "mt4_reader_outdated"))
+        self.assertFalse((self.directory / "request.txt").exists())
 
         # Current indicator receives nonce:since and returns delta payload.
         self.publish("account.json", dict(self.envelope, readerVersion=MT4_READER_VERSION))
@@ -236,14 +230,25 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(nonce), 32)
         self.assertEqual(since_str, str(since_ts))
         self.publish("snapshot.json", dict(
-            self.envelope, nonce=nonce, mode="delta", since=since_ts, historyTotal=25, orders=[self.trade],
+            self.envelope, nonce=nonce, mode="delta", since=since_ts, historyTotal=25, closedTotal=20, orders=[self.trade],
         ))
         status, reply = await pending
         self.assertEqual(status, 200)
         self.assertEqual(reply["snapshot"]["mode"], "delta")
         self.assertEqual(reply["snapshot"]["since"], since_ts)
         self.assertEqual(reply["snapshot"]["historyTotal"], 25)
+        self.assertEqual(reply["snapshot"]["closedTotal"], 20)
         self.assertEqual(reply["snapshot"]["orders"], [self.trade])
+
+    async def test_mt4_rejects_incomplete_full_and_wrong_delta_boundary(self):
+        pending, nonce = await self.pending_snapshot()
+        self.publish("snapshot.json", dict(self.envelope, nonce=nonce, mode="full", historyTotal=4,
+                                           closedTotal=2, orders=[self.trade]))
+        self.assertEqual((await pending)[1]["code"], "history_unavailable")
+        pending, token = await self.pending_snapshot(query=b"since=1765000000")
+        self.publish("snapshot.json", dict(self.envelope, nonce=token.split(":")[0], mode="delta", since=123,
+                                           historyTotal=4, closedTotal=2, orders=[self.trade]))
+        self.assertEqual((await pending)[1]["code"], "history_unavailable")
 
     async def test_account_change_and_process_restart_discard_a_valid_nonce_reply(self):
         pending, nonce = await self.pending_snapshot()

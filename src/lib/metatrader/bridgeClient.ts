@@ -66,6 +66,7 @@ const errors: Record<string, string> = {
   disconnected: '终端已与交易服务器断开。请检查终端的网络连接。',
   not_signed_in: '终端尚未登录。请在终端登录要读取的账户。',
   terminal_unavailable: '桥接暂时无法读取终端。请检查终端是否正常运行。',
+  mt4_reader_outdated: '请更新 MT4 读取器，移除图表上的旧指标并手动挂载新版。',
   mt4_indicator_required: '请确认 MT4 已登录，并在图表上加载只读读取器，再获取账户。',
   mt5_ipc_unavailable: '无法初始化 MT5 的 Python 接口。请在该 MT5 终端打开「工具 → 选项 → 社区」，检查「与 Python 集成」是否已启用，再重试。',
   account_mismatch: '终端的账户与登记账户不同。',

@@ -414,9 +414,9 @@ class ReadOnlyTerminals:
             request_file = directory / "request.txt"
             response_file = directory / "snapshot.json"
             nonce = uuid4().hex
-            # Only send the `:since` suffix when the attached chart indicator supports delta requests.
-            use_delta = since is not None and reader_version == MT4_READER_VERSION
-            request_token = f"{nonce}:{since}" if use_delta else nonce
+            if reader_version != MT4_READER_VERSION:
+                raise TerminalError("mt4_reader_outdated", "Update and reattach the MT4 reader.")
+            request_token = nonce if since is None else f"{nonce}:{since}"
             temporary = directory / ("request-" + nonce + ".tmp")
             with mt4_export_lock(directory):
                 try:
@@ -460,16 +460,26 @@ class ReadOnlyTerminals:
                     if mt4_identity(reply_account) != identity:
                         raise TerminalError("account_mismatch", "The MT4 account changed while reading history.")
                     captured = time.time()
-                    mode = "delta" if since is not None and reply.get("mode") == "delta" else "full"
+                    mode = "full" if since is None else "delta"
+                    if reply.get("readerVersion") != MT4_READER_VERSION:
+                        raise TerminalError("mt4_reader_outdated", "Update and reattach the MT4 reader.")
+                    if reply.get("mode") != mode or reply.get("since") != since:
+                        raise TerminalError("history_unavailable", "Unexpected MT4 history range.")
                     history_total = reply.get("historyTotal")
+                    closed_total = reply.get("closedTotal")
+                    if (type(history_total) is not int or type(closed_total) is not int
+                            or not 0 <= closed_total <= history_total):
+                        raise TerminalError("history_unavailable", "Invalid MT4 history counts.")
+                    closed = sum(1 for row in orders if row["type"] in (6, 7) or row["closeTime"])
+                    if closed > closed_total or (since is None and closed != closed_total):
+                        raise TerminalError("history_unavailable", "Incomplete MT4 history.")
                     payload = {
-                        "format": "metatrader-analyzer-snapshot", "version": 1, "platform": "mt4",
+                        "format": "metatrader-analyzer-snapshot", "version": 2, "platform": "mt4",
                         "mode": mode, "capturedAt": timestamp(captured), "account": reply_account, "orders": orders,
+                        "historyTotal": history_total, "closedTotal": closed_total,
                     }
-                    if mode == "delta" and since is not None:
+                    if since is not None:
                         payload["since"] = since
-                    if type(history_total) is int and history_total >= 0:
-                        payload["historyTotal"] = history_total
                     return "ready", {"captured": int(captured), "snapshot": payload}
                 finally:
                     discard_mt4_file(temporary)
@@ -670,10 +680,11 @@ class ReadOnlyTerminals:
             # before converting potentially large histories to report tables.
             if rows is None:
                 return "history_unavailable", None
+            history, totals = rows
             captured = now.timestamp()
             return "ready", {
                 "captured": int(captured),
-                "snapshot": snapshot_payload(account, *rows, captured, since=since),
+                "snapshot": snapshot_payload(account, *history, captured, since=since) | totals,
             }
         except TerminalError as error:
             if error.code != "history_unavailable":
@@ -693,6 +704,8 @@ def open_windows_reader():
         shutdown=MetaTrader5.shutdown,
         terminal_info=MetaTrader5.terminal_info,
         account_info=MetaTrader5.account_info,
+        history_orders_total=MetaTrader5.history_orders_total,
+        history_deals_total=MetaTrader5.history_deals_total,
         history_orders_get=MetaTrader5.history_orders_get,
         history_deals_get=MetaTrader5.history_deals_get,
         positions_get=MetaTrader5.positions_get,

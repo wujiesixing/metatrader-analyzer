@@ -25,8 +25,6 @@ export function sanitizeAccountForBackup(account: LocalAccount): LocalAccount {
             ...(bridgeSource.captured !== undefined ? { captured: bridgeSource.captured } : {}),
             ...(bridgeSource.terminalLabel !== undefined ? { terminalLabel: bridgeSource.terminalLabel } : {}),
             ...(bridgeSource.terminalOrder !== undefined ? { terminalOrder: bridgeSource.terminalOrder } : {}),
-            ...(bridgeSource.snapshotEtag !== undefined ? { snapshotEtag: bridgeSource.snapshotEtag } : {}),
-            ...(bridgeSource.historyCount !== undefined ? { historyCount: bridgeSource.historyCount } : {}),
           },
         }
       : {}),
@@ -50,7 +48,7 @@ export function readAccountBackup(value: unknown): AccountBackup | null {
     if (!account || !isRecord(raw) || ids.has(account.id) ||
         (raw.bridgeSource !== undefined && !account.bridgeSource)) return null
     ids.add(account.id)
-    accounts.push(account)
+    accounts.push(sanitizeAccountForBackup(account))
   }
 
   const groups: AccountGroup[] = []

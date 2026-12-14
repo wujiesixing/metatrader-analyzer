@@ -54,6 +54,12 @@ class QueryAPI:
     def account_info(self):
         return self.accounts[self.active]
 
+    def history_orders_total(self, start, end):
+        return 0
+
+    def history_deals_total(self, start, end):
+        return 0
+
     def history_orders_get(self, start, end):
         self.history_calls.append((self.active, "orders"))
         self.after_orders()
@@ -470,6 +476,20 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
             status, _, data = await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot")
         self.assertEqual((status, data["code"]), (502, "history_unavailable"))
 
+    async def test_snapshot_counts_cover_full_history_and_fail_closed_on_inconsistent_reads(self):
+        route = f"{BRIDGE_ROUTE}/{self.a.id}/snapshot"
+        with patch.object(self.api, "history_deals_total", return_value=7) as count:
+            status, _, data = await self.request(route, query=b"since=1765000000")
+            self.assertEqual(status, 200)
+            self.assertEqual(data["snapshot"]["dealsTotal"], 7)
+            self.assertEqual(count.call_args.args[0].timestamp(), 0)
+            status, _, data = await self.request(route)
+            self.assertEqual((status, data["code"]), (409, "history_unavailable"))
+        for bad_count in (None, -1):
+            with patch.object(self.api, "history_orders_total", return_value=bad_count):
+                status, _, data = await self.request(route)
+                self.assertEqual((status, data["code"]), (409, "history_unavailable"))
+
     async def test_mt5_snapshot_does_not_follow_redirected_data_folder(self):
         registered = Path(self.a.data_path)
         replacement = Path(self.b.data_path)
@@ -541,6 +561,9 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status, 200)
             self.assertEqual(delta["snapshot"]["mode"], "delta")
             self.assertEqual(delta["snapshot"]["since"], since_ts)
+            for frame in (full, delta):
+                self.assertEqual(frame["snapshot"]["ordersTotal"], 0)
+                self.assertEqual(frame["snapshot"]["dealsTotal"], 0)
             expected_start = datetime.fromtimestamp(since_ts, timezone.utc)
             self.assertEqual(seen_starts[-2:], [("orders", expected_start), ("deals", expected_start)])
 

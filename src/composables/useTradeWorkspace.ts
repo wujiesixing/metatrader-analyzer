@@ -27,12 +27,15 @@ import {
 } from '../lib/analytics/groupAggregation.ts'
 import {
   extractRawSnapshot,
+  fullSyncDue,
+  historyNarrowed,
   mergeDeltaSnapshot,
   nextDeltaSince,
   verifyDeltaReconciliation,
   type RawBridgeSnapshot,
 } from '../lib/reports/snapshotMerge.ts'
-import { isCurrency } from '../lib/workspaceValidation.ts'
+import { snapshotVersion } from '../lib/reports/bridgeSnapshot.ts'
+import { isCurrency, isRecord } from '../lib/workspaceValidation.ts'
 import type { DimensionStatExportRow } from '../lib/reports/importer.ts'
 import { pageToPath, parsePageFromPath } from '../lib/router.ts'
 import type { AccountIdentity, LocalAccount, SavedBridgeSource } from '../lib/metatrader/localAccounts.ts'
@@ -364,6 +367,12 @@ export function createTradeWorkspace({
     }
     const captured = activeBridgeSource.value?.captured
     return captured !== undefined && hasAccountData(library.active.value) ? new Date(captured * 1000) : undefined
+  })
+  const lastFullRefresh = computed(() => {
+    const members = isGroupView.value ? groupLinkedMembers.value : [library.active.value]
+    const times = members.map((member) => member.bridgeSource?.lastFullSync ?? 0)
+    const oldest = times.length ? Math.min(...times) : 0
+    return oldest ? new Date(oldest) : undefined
   })
   const activeLiveTimestamp = computed(() => {
     if (isGroupView.value) {
@@ -915,112 +924,93 @@ export function createTradeWorkspace({
     }
   }
 
-  async function bridgeAccount(
-    profile: BridgeProfile,
-    terminalId: string,
-    expected: AccountIdentity,
-    previousSource?: SavedBridgeSource,
-  ) {
-    const importer = await loadReportImporter()
-    if (!importer) return
-    const expectedId = terminalAccountId(expected)
-    const existingAccount = library.accounts.get(expectedId)
-    const previous = previousSource ?? existingAccount?.bridgeSource
-    const sameTerminal = Boolean(
-      previous && previous.bridgeId === profile.bridgeId && previous.sourceId === terminalId,
-    )
-    const cachedRaw = sameTerminal ? library.rawSnapshots.get(expectedId) : undefined
-    const deltaSince = cachedRaw ? nextDeltaSince(cachedRaw) : undefined
-
-    const buildImported = (
-      binding: { address: string; bridgeId: string; sourceId: string; platform: MetaTraderPlatform; captured: number },
-      fullSnapshot: Record<string, unknown>,
-      etag: string | undefined,
-      rawBase: RawBridgeSnapshot | null,
-    ) => {
-      const live = liveAccounts.get(expectedId)
-      const nextBinding: SavedBridgeSource = {
-        ...previous,
-        ...binding,
-        ...(etag ? { snapshotEtag: etag } : {}),
-        ...(live?.watermark?.historyCount !== undefined ? { historyCount: live.watermark.historyCount } : {}),
-      }
-      const parsed = importer.importTerminalSnapshot(fullSnapshot)
-      const imported = accountFromImport(parsed, binding.platform.toUpperCase(), importer, nextBinding)
-      if (imported.id !== expectedId || binding.platform !== expected.platform) {
-        throw new BridgeError(translate(profile.address.startsWith('http:')
-          ? '终端当前账户已变化。请重新获取终端账户。'
-          : '终端的账户与登记账户不同。'), 'account_mismatch')
-      }
-      if (previous?.captured !== undefined && previous.bridgeId === binding.bridgeId && previous.sourceId === binding.sourceId &&
-          binding.captured < previous.captured) {
+  async function bridgeAccount(target: LocalAccount, previous: SavedBridgeSource, automatic: boolean) {
+    const loaded = await loadReportImporter()
+    if (!loaded) return
+    const importer = loaded
+    const cached = library.rawSnapshots.get(target.id)
+    const since = automatic && !fullSyncDue(previous.lastFullSync) ? nextDeltaSince(cached) : undefined
+    const ifNoneMatch = cached && previous.lastFullSync && previous.snapshotSince === since
+      ? previous.snapshotEtag : undefined
+    const invalid = () => new Error(translate('MetaTrader Analyzer Bridge 返回的交易数据不完整，请重新读取。'))
+    const checkTime = (captured?: number) => {
+      if (captured !== undefined && captured < (previous.captured ?? 0)) {
         throw new Error(translate('桥接快照比当前保存的数据更早。'))
       }
-      const nextRaw = rawBase
-        ? { ...rawBase, ...(imported.workspace.report?.periodStart !== undefined ? { periodStart: imported.workspace.report.periodStart } : {}) }
-        : extractRawSnapshot(fullSnapshot, imported.workspace.report?.periodStart)
-      // 同步历史后顺手刷新对应实时余额缓存，保证快照卡片与实时状态一致。
-      if (imported.workspace.report && imported.workspace.report.balance !== undefined) {
-        const r = imported.workspace.report
-        liveAccounts.set(imported.id, {
-          login: expected.login,
-          server: expected.server,
-          company: r.company ?? '',
-          currency: r.currency ?? imported.workspace.currency,
-          balance: r.balance!,
-          equity: r.equity ?? r.balance!,
-          floating: r.floating ?? 0,
-          captured: binding.captured,
-          ...(live?.watermark ? { watermark: live.watermark } : {}),
-        })
-      }
-      return { imported, nextRaw }
     }
 
-    // 优先走增量同步；如合并失败或对账校验不通过，静默自动回退全量同步确保 100% 精确。
-    let response = await bridgeConnections.snapshot(profile, terminalId, {
-      ifNoneMatch: previous?.snapshotEtag,
-      since: deltaSince,
-    })
-    if (response.notModified) {
-      if (!existingAccount?.bridgeSource) return
-      const updatedCaptured = response.captured ?? existingAccount.bridgeSource.captured
-      const live = liveAccounts.get(existingAccount.id)
-      const nextSource: SavedBridgeSource = {
-        ...existingAccount.bridgeSource,
-        ...(updatedCaptured !== undefined ? { captured: updatedCaptured } : {}),
-        ...(response.etag ? { snapshotEtag: response.etag } : {}),
-        ...(live?.watermark?.historyCount !== undefined ? { historyCount: live.watermark.historyCount } : {}),
-      }
-      return { notModified: true as const, account: { ...existingAccount, bridgeSource: nextSource } }
-    }
-
-    if (deltaSince !== undefined && cachedRaw) {
-      const mergedResult = mergeDeltaSnapshot(cachedRaw, response.snapshot)
-      if (mergedResult) {
-        try {
-          const { imported, nextRaw } = buildImported(
-            response.binding,
-            mergedResult.merged,
-            response.etag,
-            mergedResult.nextRaw,
-          )
-          if (imported.workspace.report && verifyDeltaReconciliation(cachedRaw, imported.workspace.report)) {
-            return { notModified: false as const, account: imported, rawSnapshot: nextRaw }
-          }
-        } catch (err) {
-          // 账户身份不符或时间倒退属于硬性错误，直接抛出不回退。
-          if (err instanceof BridgeError && err.code === 'account_mismatch') throw err
-          if (err instanceof Error && err.message === translate('桥接快照比当前保存的数据更早。')) throw err
+    async function request(start?: number, tag?: string) {
+      const result = await bridgeConnections.snapshot(previous, previous.sourceId, { since: start, ifNoneMatch: tag })
+      if (result.notModified) {
+        if (!tag || result.etag !== tag || !result.captured) throw invalid()
+        checkTime(result.captured)
+      } else {
+        if (result.snapshot.version !== snapshotVersion) {
+          throw new Error(translate('请更新 MetaTrader Analyzer Bridge，使版本与网页匹配。'))
         }
+        const { account } = result.snapshot
+        const { platform, captured } = result.binding
+        if (!isRecord(account) || typeof account.login !== 'string' || typeof account.server !== 'string' ||
+            platform !== previous.platform || terminalAccountId({ platform, login: account.login, server: account.server }) !== target.id) {
+          throw new BridgeError(translate(previous.address.startsWith('http:')
+            ? '终端当前账户已变化。请重新获取终端账户。'
+            : '终端的账户与登记账户不同。'), 'account_mismatch')
+        }
+        checkTime(captured)
       }
-      // 对账未通过或增量合并异常：自动无感回退为完整全量拉取以重建干净基线。
-      response = await bridgeConnections.snapshot(profile, terminalId)
-      if (response.notModified) return
+      return result
     }
 
-    const { imported, nextRaw } = buildImported(response.binding, response.snapshot, response.etag, null)
-    return { notModified: false as const, account: imported, rawSnapshot: nextRaw }
+    function source(captured: number | undefined, etag: string | undefined, start?: number): SavedBridgeSource {
+      return {
+        ...previous, captured, snapshotEtag: etag, snapshotSince: start,
+        lastFullSync: start === undefined ? Date.now() : previous.lastFullSync,
+        historyCount: liveAccounts.get(target.id)?.watermark?.historyCount,
+      }
+    }
+
+    let response = await request(since, ifNoneMatch)
+    if (response.notModified) {
+      const bridgeSource = source(response.captured ?? previous.captured, response.etag, since)
+      return { notModified: true as const, account: { ...target, bridgeSource } }
+    }
+
+    function parse(snapshot: Record<string, unknown>, binding: SavedBridgeSource, raw: RawBridgeSnapshot) {
+      const parsed = importer.importTerminalSnapshot(snapshot)
+      const account = accountFromImport(parsed, binding.platform.toUpperCase(), importer, binding)
+      if (account.id !== target.id) throw invalid()
+      raw.periodStart = account.workspace.report?.periodStart
+      return { notModified: false as const, account, rawSnapshot: raw }
+    }
+
+    if (since !== undefined && cached && response.snapshot.mode !== 'full') {
+      try {
+        const merged = mergeDeltaSnapshot(cached, response.snapshot)
+        if (merged) {
+          const binding = source(response.binding.captured, response.etag, since)
+          const result = parse(merged.merged, binding, merged.nextRaw)
+          const report = result.account.workspace.report
+          if (report && verifyDeltaReconciliation(cached, report)) return result
+        }
+      } catch {
+        // Only an invalid delta is retried. Identity, transport and clock errors are checked outside this block.
+      }
+      const deltaCaptured = response.binding.captured
+      response = await request()
+      if (response.notModified || response.binding.captured < deltaCaptured) throw invalid()
+    }
+    const raw = extractRawSnapshot(response.snapshot)
+    if (!raw) throw invalid()
+    const full = parse(response.snapshot, source(response.binding.captured, response.etag), raw)
+    const before = target.workspace
+    const after = full.account.workspace
+    const narrowed = cached ? historyNarrowed(cached, raw)
+      : after.trades.length < before.trades.length ||
+        (after.report?.cashflows.length ?? 0) < (before.report?.cashflows.length ?? 0)
+    if (narrowed) {
+      throw new Error(translate('终端返回的历史范围缩小，已保留原数据。请在终端选择全部历史后重试。'))
+    }
+    return full
   }
 
   function legacyReportBeforeLink(linkedId: string, incomingIds?: ReadonlySet<string>): LocalAccount | undefined {
@@ -1097,12 +1087,15 @@ export function createTradeWorkspace({
         return false
       }
       const reports: LocalAccount[] = []
+      const resetRaw = new Map<string, null>()
       const registered = [...terminals].map(([id, { terminal, order }]): LocalAccount => {
         const { login, server, platform } = terminal
         const identity = { login, server, platform }
         const previous = library.accounts.get(id)
         const previousSource = previous?.bridgeSource
-        const sameTerminal = previousSource?.bridgeId === profile.bridgeId && previousSource.sourceId === terminal.id
+        const sameTerminal = previousSource?.bridgeId === profile.bridgeId && previousSource.address === profile.address &&
+          previousSource.sourceId === terminal.id && previousSource.platform === platform
+        if (!sameTerminal) resetRaw.set(id, null)
         const captured = sameTerminal ? previousSource.captured : undefined
         const reportItem = legacyReportBeforeLink(id)
         if (reportItem) reports.push(reportItem)
@@ -1116,8 +1109,10 @@ export function createTradeWorkspace({
             captured,
             terminalLabel: terminal.label,
             terminalOrder: order,
-            ...(sameTerminal && previousSource.snapshotEtag ? { snapshotEtag: previousSource.snapshotEtag } : {}),
-            ...(sameTerminal && previousSource.historyCount !== undefined ? { historyCount: previousSource.historyCount } : {}),
+            ...(sameTerminal ? {
+              snapshotEtag: previousSource.snapshotEtag, historyCount: previousSource.historyCount,
+              lastFullSync: previousSource.lastFullSync, snapshotSince: previousSource.snapshotSince,
+            } : {}),
           },
           workspace: previousSource && previous ? previous.workspace : {
             ...emptyWorkspace(),
@@ -1137,7 +1132,7 @@ export function createTradeWorkspace({
       await library.put(
         [...reports, ...previousAccounts, ...registered],
         selectedId,
-        autoGroup ? { groups: [autoGroup] } : {},
+        { rawSnapshots: resetRaw, ...(autoGroup ? { groups: [autoGroup] } : {}) },
       )
       applyRosterLiveAccounts(profile, sources)
       refreshError.value = undefined
@@ -1203,29 +1198,38 @@ export function createTradeWorkspace({
   }
 
   /** 分类 3（单账户刷新）：同步指定已连接账户的交易历史。 */
-  async function refreshAccountHistory(accountId: string, { silent = false }: { silent?: boolean } = {}) {
-    if (!library.ready.value || refreshingHistoryIds.has(accountId)) return false
+  async function refreshAccountHistory(accountId: string, { silent = false, automatic = false } = {}) {
+    if (busy.value || !library.ready.value || refreshingHistoryIds.has(accountId)) return false
     const target = library.accounts.get(accountId)
     const identity = target?.identity
     const binding = target?.bridgeSource
     if (!target || !identity?.server || !binding) return false
     if (!bridgeConnections.isConnected(binding)) {
-      if (!silent) openTerminalConnection(binding.address)
+      if (!silent && !automatic) openTerminalConnection(binding.address)
       return false
     }
     refreshingHistoryIds.add(accountId)
     try {
-      const result = await bridgeAccount(binding, binding.sourceId, identity, binding)
-      if (!result) return false
-      const saveOptions = result.notModified
+      const result = await bridgeAccount(target, binding, automatic)
+      // A clear, restore or rebind while the request was pending invalidates it.
+      if (!result || busy.value || library.accounts.get(accountId) !== target || !bridgeConnections.isConnected(binding)) return false
+      await library.put([result.account], undefined, result.notModified
         ? { metaOnly: true }
-        : result.rawSnapshot
-          ? { rawSnapshots: new Map([[result.account.id, result.rawSnapshot]]) }
-          : {}
-      await library.put([result.account], undefined, saveOptions)
+        : { rawSnapshots: new Map([[accountId, result.rawSnapshot]]) })
+      const report = result.account.workspace.report
+      const captured = result.account.bridgeSource?.captured
+      const live = liveAccounts.get(accountId)
+      if (!result.notModified && report?.balance !== undefined && captured && (!live || captured >= live.captured)) {
+        liveAccounts.set(accountId, {
+          login: identity.login, server: identity.server, company: report.company ?? '',
+          currency: report.currency ?? result.account.workspace.currency, balance: report.balance,
+          equity: report.equity ?? report.balance, floating: report.floating ?? 0,
+          captured, watermark: live?.watermark,
+        })
+      }
       if (refreshError.value?.accountId === accountId) refreshError.value = undefined
       if (library.activeId.value === accountId) statusIssue.value = undefined
-      if (!silent) {
+      if (!silent && !automatic) {
         notify(result.notModified
           ? translate('{account} 的交易历史已是最新。', { account: accountLabel(result.account) })
           : translate('已刷新 {account} 的交易历史。', { account: accountLabel(result.account) }))
@@ -1234,6 +1238,7 @@ export function createTradeWorkspace({
     } catch (e) {
       const code = e instanceof BridgeError ? e.code : undefined
       const message = e instanceof Error ? e.message : translate('刷新失败。')
+      if (library.accounts.get(accountId) !== target) return false
       if (!silent) {
         refreshError.value = { accountId, message, code, failedAt: performance.now() }
       }
@@ -1278,7 +1283,12 @@ export function createTradeWorkspace({
 
     try {
       await Promise.all([...buckets.values()].map(async (bucket) => {
+        let hadFullRead = false
         for (const member of bucket) {
+          if (automatic && fullSyncDue(member.bridgeSource?.lastFullSync)) {
+            if (hadFullRead) await new Promise((resolve) => setTimeout(resolve, 300))
+            hadFullRead = true
+          }
           if (groupRefreshCancelled) {
             progress.cancelled = true
             break
@@ -1293,7 +1303,10 @@ export function createTradeWorkspace({
             continue
           }
           try {
-            await refreshAccountHistory(member.id, { silent: true })
+            if (library.accounts.get(member.id) !== member ||
+                !await refreshAccountHistory(member.id, { silent: true, automatic })) {
+              progress.failed.push({ id: member.id, name, message: translate('刷新失败。') })
+            }
           } catch (err) {
             progress.failed.push({
               id: member.id,
@@ -1306,6 +1319,10 @@ export function createTradeWorkspace({
         }
       }))
 
+      if (progress.failed.length) {
+        const first = progress.failed[0]
+        refreshError.value = { accountId: group.id, message: first.name + ' · ' + first.message, failedAt: performance.now() }
+      } else if (refreshError.value?.accountId === group.id) refreshError.value = undefined
       if (!automatic) {
         const succeeded = progress.completed - progress.failed.length
         if (progress.cancelled) {
@@ -1343,7 +1360,7 @@ export function createTradeWorkspace({
       return
     }
     try {
-      await refreshAccountHistory(library.activeId.value, { silent: automatic })
+      await refreshAccountHistory(library.activeId.value, { automatic })
     } catch {
       // 错误已写入 refreshError
     }
@@ -1596,6 +1613,7 @@ export function createTradeWorkspace({
           ]
         : undefined
       await library.put([...preserved, ...restored], activeId, {
+        rawSnapshots: new Map(restored.map(({ id }) => [id, null])),
         ...(restoredGroups.length ? { groups: restoredGroups } : {}),
         ...(mergedGlobalRules ? { globalRules: mergedGlobalRules } : {}),
       })
@@ -1623,7 +1641,7 @@ export function createTradeWorkspace({
         const item = library.accounts.get(id)
         if (!item?.bridgeSource) deleted.push(id)
         else {
-          const { snapshotEtag: _etag, historyCount: _hc, ...restSource } = item.bridgeSource
+          const { snapshotEtag: _etag, snapshotSince: _since, lastFullSync: _full, captured: _time, historyCount: _hc, ...restSource } = item.bridgeSource
           cleared.push({
             ...item,
             bridgeSource: restSource,
@@ -1765,6 +1783,7 @@ export function createTradeWorkspace({
     refreshingTerminal,
     refreshingLive,
     lastRefresh,
+    lastFullRefresh,
     lastLiveRefresh,
     lastStatusRefresh,
     activeLiveAccount,
