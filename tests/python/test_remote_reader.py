@@ -304,6 +304,17 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(roster["sources"][0]["status"], "offline")
         self.assertEqual(len(self.api.connections), 4)
 
+    async def test_windows_roster_scans_process_list_twice_per_batch(self):
+        images = {pid: path for path, pid in self.running.items()}
+        with (patch("bridge.remote.terminal_reader.running_terminals", side_effect=self.running.copy) as scan,
+              patch("bridge.remote.terminal_reader.process_image", side_effect=images.get) as image):
+            terminals = ReadOnlyTerminals(self.api, scan)
+            rows = terminals.roster([self.a, self.b])
+            self.assertEqual([row["status"] for row in rows], ["ready", "ready"])
+            self.assertEqual(scan.call_count, 2)
+            self.assertEqual(image.call_count, 4)
+            self.assertFalse(self.api.history_calls)
+
     async def test_busy_sdk_defers_checking_and_does_not_replay_an_expired_disconnect(self):
         self.configure_websites(self.origin, local=False)
         executable = Path(self.a.terminal)
@@ -380,6 +391,28 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
             status, _, roster = await self.request(BRIDGE_ROUTE)
         self.assertEqual(status, 200)
         self.assertEqual([item["id"] for item in roster["sources"]], [self.b.id])
+
+    async def test_sdk_is_free_during_history_conversion(self):
+        from bridge.mt5_history import snapshot_payload
+
+        def convert(*args, **kwargs):
+            self.assertFalse(self.terminals.lock.locked())
+            self.assertIsNone(self.api.active)
+            return snapshot_payload(*args, **kwargs)
+
+        with patch("bridge.remote.terminal_reader.snapshot_payload", side_effect=convert):
+            self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot"))[0], 200)
+
+    async def test_concurrent_snapshots_share_work_but_not_conditional_responses(self):
+        path = f"{BRIDGE_ROUTE}/{self.a.id}/snapshot"
+        first, second = await asyncio.gather(
+            self.request(path), self.request(path, extra_headers=[(b"if-none-match", b"*")]),
+        )
+        self.assertEqual((first[0], second[0]), (200, 304))
+        self.assertEqual(len(self.api.history_calls), 3)
+        self.assertFalse(self.app.pending_snapshots)
+        self.api.accounts[self.a.terminal].login = 456
+        self.assertEqual((await self.request(path))[0], 409)
 
     async def test_queued_snapshot_for_a_replaced_binding_does_not_read_history(self):
         self.app.read_slots = asyncio.Semaphore(0)
@@ -530,10 +563,11 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"X-Bridge-Version", headers[b"access-control-expose-headers"])
         self.assertEqual(data["snapshot"]["account"]["balance"], 100)
 
-        status, not_modified_headers, body = await self.request(
-            f"{BRIDGE_ROUTE}/{self.a.id}/snapshot",
-            extra_headers=[(b"if-none-match", etag)],
-        )
+        with patch("bridge.remote.remote_reader.SnapshotParts.body", side_effect=AssertionError("unexpected body")):
+            status, not_modified_headers, body = await self.request(
+                f"{BRIDGE_ROUTE}/{self.a.id}/snapshot",
+                extra_headers=[(b"if-none-match", etag)],
+            )
         self.assertEqual(status, 304)
         self.assertIsNone(body)
         self.assertEqual(not_modified_headers[b"etag"], etag)

@@ -38,7 +38,7 @@ from bridge.local.desktop_email import show_email_settings
 from bridge.local.desktop_language import LANGUAGES, display_language, message
 from bridge.local.desktop_settings import AUTOMATIC, CERTIFICATE_MODES, NONE, PEM, endpoint
 from bridge.local.email_alerts import (
-    ALERT_CATEGORIES, TerminalAlerts, read_email_settings, send_alert_email, smtp_settings,
+    ALERT_CATEGORIES, RECOVERED, TerminalAlerts, read_email_settings, send_alert_email, smtp_settings,
 )
 from bridge.local.startup import configure_startup
 from bridge.local.terminal_launcher import TerminalLauncher
@@ -442,7 +442,7 @@ class ReaderWindow(tk.Tk):
         def probe():
             by_id = {}
             try:
-                by_id = {row["id"]: row for row in self.terminals.roster(sources.values())}
+                by_id = {row["id"]: row for row in self.terminals.roster(sources.values(), allow_stale=False)}
             except (OSError, ValueError):
                 pass
             finally:
@@ -459,6 +459,10 @@ class ReaderWindow(tk.Tk):
             if path in self.selected_terminals and source == (self.sources.get(path) or LocalSource.from_path(path))
             and source.id in by_id
         }
+        # Continue a budget-limited scan promptly instead of waiting another
+        # full monitoring interval for every batch of slow terminals.
+        if any(row["status"] == "checking" for _, row in latest.values()):
+            self.next_health_check = monotonic() + 1
         for path, (source, row) in latest.items():
             previous = self.terminal_health.get(path)
             if (row["status"] == "checking" and previous and previous[0] == source
@@ -475,14 +479,23 @@ class ReaderWindow(tk.Tk):
         due = tracker.due(statuses, monotonic())
         if not due or self.sending_email:
             return
-        lines = [self.t("Selected MetaTrader terminals reported these issues:")]
+        phases = {phase for _, phase in due.values()}
+        if phases == {RECOVERED}:
+            subject = "MetaTrader terminal recovered"
+        elif RECOVERED in phases:
+            subject = "MetaTrader terminal status changes"
+        else:
+            subject = "MetaTrader terminal alert"
+        lines = []
         for path in sorted(due, key=terminal_sort_key):
             _, row = latest[path]
             status = row["status"]
             account = f"#…{row['login'][-4:]}" if len(row.get("login", "")) > 4 else ""
-            lines.append("")
+            if lines:
+                lines.append("")
+            phase = due[path][1]
             lines.append(" · ".join(filter(None, (row["label"], row["platform"].upper(), account,
-                                                 self.t(ALERT_CATEGORIES[status]), self.t(TERMINAL_STATUS[status])))))
+                                                 self.t(phase), self.t(TERMINAL_STATUS[status])))))
             if status == "mt5_ipc_unavailable":
                 lines.append(self.t(MT5_IPC_HINT))
 
@@ -491,7 +504,7 @@ class ReaderWindow(tk.Tk):
             if not success and tracker is self.email_alerts:
                 self.set_status("Could not send email. Check the SMTP settings.")
 
-        self.send_email(self.email_config, self.t("MetaTrader terminal alert"), "\n".join(lines), complete)
+        self.send_email(self.email_config, self.t(subject), "\n".join(lines), complete)
 
     def build_connection(self, body):
         panel = ttk.Frame(body, style="Card.TFrame", padding=(16, 12))
@@ -1050,6 +1063,8 @@ class ReaderWindow(tk.Tk):
             saved = self.save_sources(bound, False, pending=selected - bound.keys())
             if saved:
                 self.check_pending_terminals(immediate=True)
+        if saved:
+            self.email_alerts.retain(selected)
         if saved and added_mt4:
             self.launch_selected_terminals(allow_start=False)
 

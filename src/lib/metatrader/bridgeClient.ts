@@ -305,7 +305,6 @@ async function bridgeRequest(
   return { status: response.status, headers: response.headers, data, bridgeVersion }
 }
 
-// 账户状态查询总预算严格低于最小自动更新间隔（30s）；历史快照总预算严格低于最小更新间隔（60s）。
 export const rosterTotalBudgetMs = 28_000
 export const snapshotTotalBudgetMs = 55_000
 const rosterRetryMinRemainingMs = 6_000
@@ -342,7 +341,7 @@ async function bridgeRequestWithBudget(
     const isRemoteDrop = !local && err instanceof BridgeError && err.code === 'bridge_unavailable'
     const elapsed = Date.now() - startedAt
     const remaining = deadline - Date.now() - transientRetryDelayMs
-    // 远端 TLS/网络抖动（如 4s/10s 握手超时）或单次超时后，若剩余预算充足则自动重试 1 次，总耗时不超过最小更新间隔。
+    // 远端 TLS/网络抖动（如 4s/10s 握手超时）或单次超时后，若剩余预算充足则自动重试 1 次，总耗时不超过请求预算。
     if ((!isTimeout && !isRemoteDrop) || (isRemoteDrop && elapsed < transientMinElapsedMs) || remaining < minRetryRemainingMs) {
       throw err
     }

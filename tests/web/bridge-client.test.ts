@@ -5,11 +5,6 @@ import {
   rosterTotalBudgetMs,
   snapshotTotalBudgetMs,
 } from '../../src/lib/metatrader/bridgeClient.ts'
-import {
-  minAccountRefreshSeconds,
-  minHistoryRefreshMinutes,
-} from '../../src/composables/useTradeWorkspace.ts'
-
 test('终端列表按桥接界面的自然顺序排列，名称相同时保持返回顺序', async (t) => {
   const sources = [
     { id: 'mt5-10', label: 'MetaTrader 5-10', platform: 'mt5' },
@@ -47,9 +42,9 @@ test('未绑定终端可以独立报告异常，并且与已绑定终端的标�
   await assert.rejects(listBridgeTerminals(address, code), /终端列表格式不正确/)
 })
 
-test('桥接请求超时预算严格低于最小更新间隔，且远端瞬时 TLS/网络抖动自动重试恢复', async (t) => {
-  assert.ok(rosterTotalBudgetMs < minAccountRefreshSeconds * 1000)
-  assert.ok(snapshotTotalBudgetMs < minHistoryRefreshMinutes * 60_000)
+test('桥接请求超时预算低于一分钟，且远端瞬时 TLS/网络抖动自动重试恢复', async (t) => {
+  assert.ok(rosterTotalBudgetMs < 60_000)
+  assert.ok(snapshotTotalBudgetMs < 60_000)
 
   let attempts = 0
   t.mock.method(globalThis, 'fetch', async () => {

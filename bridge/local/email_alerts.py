@@ -15,7 +15,9 @@ import certifi
 from bridge.remote.pairing_code import dpapi
 
 
-ALERT_DELAY = 30
+ALERT_DELAY = 60
+RECOVERY_DELAY = 60
+RECOVERED = "Recovered"
 SMTP_RETRY_DELAY = 300
 SMTP_MODES = ("TLS", "STARTTLS")
 ALERT_CATEGORIES = {
@@ -121,40 +123,58 @@ def send_alert_email(settings, subject, body):
 
 @dataclass
 class TerminalOutage:
-    category: str
+    phase: str
     since: float
     sent: set[str] = field(default_factory=set)
 
 
 class TerminalAlerts:
-    """Send once per issue category until the terminal's account is healthy."""
+    """Debounce both transitions. Only acknowledge mail accepted by SMTP."""
 
     def __init__(self):
         self.outages = {}
         self.retry_after = 0
 
+    def retain(self, selected):
+        self.outages = {key: item for key, item in self.outages.items() if key in selected}
+
     def due(self, statuses, now):
-        self.outages = {key: outage for key, outage in self.outages.items()
-                        if key in statuses and statuses[key] != "ready"}
+        self.retain(statuses)
         due = {}
         for key, state in statuses.items():
-            category = ALERT_CATEGORIES.get(state)
-            if not category:
-                continue
+            phase = RECOVERED if state == "ready" else ALERT_CATEGORIES.get(state, "checking")
             outage = self.outages.get(key)
             if outage is None:
-                outage = self.outages[key] = TerminalOutage(category, now)
-            elif outage.category != category:
-                outage.category, outage.since = category, now
-            if category not in outage.sent and now - outage.since >= ALERT_DELAY and now >= self.retry_after:
-                due[key] = outage, category
+                if state in ALERT_CATEGORIES:
+                    self.outages[key] = TerminalOutage(phase, now)
+                continue
+            if phase != outage.phase:
+                outage.phase, outage.since = phase, now
+            if phase == "checking":
+                continue
+            if phase == RECOVERED:
+                if now - outage.since < RECOVERY_DELAY:
+                    continue
+                if not outage.sent:
+                    del self.outages[key]
+                    continue
+            elif phase in outage.sent or now - outage.since < ALERT_DELAY:
+                continue
+            if now >= self.retry_after:
+                due[key] = outage, phase
         return due
 
     def complete(self, outages, success, now):
-        if success:
-            for key, (outage, category) in outages.items():
-                if self.outages.get(key) is outage:
-                    outage.sent.add(category)
-            self.retry_after = 0
-        else:
+        if not success:
             self.retry_after = now + SMTP_RETRY_DELAY
+            return
+        self.retry_after = 0
+        for key, (outage, phase) in outages.items():
+            if self.outages.get(key) is not outage:
+                continue
+            if phase == RECOVERED:
+                outage.sent.clear()
+                if outage.phase == RECOVERED:
+                    del self.outages[key]
+            else:
+                outage.sent.add(phase)

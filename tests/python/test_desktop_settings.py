@@ -240,6 +240,7 @@ class DesktopLifecycleTests(unittest.TestCase):
         window.after = Mock()
         window.watch_terminal_health = Mock()
         window.terminal_health = {}
+        window.email_alerts = Mock()
         window.update_table = Mock()
         window.save_changes = Mock(return_value=True)
         window.set_status = Mock()
@@ -290,10 +291,13 @@ class DesktopLifecycleTests(unittest.TestCase):
         window.send_email = Mock()
         rows = {source.id: {"status": "disconnected", "label": source.label, "platform": "mt5", "login": "12345678"}}
 
+        clock.return_value = -10
+        window.update_terminal_health(window.local_sources, {source.id: {"status": "checking"}})
+        self.assertEqual(window.next_health_check, -9)
         clock.return_value = 0
         window.update_terminal_health(window.local_sources, rows)
         window.send_email.assert_not_called()
-        clock.return_value = 30
+        clock.return_value = 60
         window.update_terminal_health(window.local_sources, rows)
         config, _, body, complete = window.send_email.call_args.args
         self.assertIs(config, window.email_config)
@@ -307,17 +311,29 @@ class DesktopLifecycleTests(unittest.TestCase):
 
         rows[source.id]["status"] = "mt5_ipc_unavailable"
         window.update_terminal_health(window.local_sources, rows)
-        clock.return_value = 90
+        clock.return_value = 120
         window.update_terminal_health(window.local_sources, rows)
         self.assertEqual(window.send_email.call_count, 2)
         body = window.send_email.call_args.args[2]
         self.assertIn("Terminal issue", body)
         self.assertIn("Tools > Options > Community", body)
 
-        window.local_sources.clear()
-        clock.return_value = 120
-        window.update_terminal_health({terminal: source}, rows)
+        window.send_email.call_args.args[3](True)
+        rows[source.id]["status"] = "ready"
+        clock.return_value = 135
+        window.update_terminal_health(window.local_sources, rows)
         self.assertEqual(window.send_email.call_count, 2)
+        clock.return_value = 195
+        window.update_terminal_health(window.local_sources, rows)
+        _, subject, body, complete = window.send_email.call_args.args
+        self.assertIn("recovered", subject)
+        self.assertIn("Recovered", body)
+        self.assertNotIn("12345678", body)
+        complete(True)
+        window.local_sources.clear()
+        clock.return_value = 210
+        window.update_terminal_health({terminal: source}, rows)
+        self.assertEqual(window.send_email.call_count, 3)
         self.assertEqual(window.terminal_health, {})
 
     def test_multiple_checked_mt4_readers_can_be_chosen_with_mt5_highlighted(self):

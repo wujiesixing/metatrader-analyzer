@@ -10,6 +10,7 @@ import re
 import secrets
 import ssl
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -215,6 +216,17 @@ class ReloadableCertificate:
         socket.context = self.active_context
 
 
+@dataclass(frozen=True)
+class SnapshotParts:
+    etag: str
+    prefix: bytes
+    stable_json: bytes
+    suffix: bytes
+
+    def body(self):
+        return b"".join((self.prefix, memoryview(self.stable_json)[:-1], self.suffix))
+
+
 class RemoteReader:
     """Expose registered MetaTrader accounts and history behind an origin and key check."""
 
@@ -231,6 +243,7 @@ class RemoteReader:
         self.pending_sources = index_sources(pending_sources)
         self.terminals = terminals
         self.read_slots = asyncio.Semaphore(4)
+        self.pending_snapshots = {}
         self.auth_limiter = AuthRateLimiter()
 
     def authorized(self, headers):
@@ -250,9 +263,34 @@ class RemoteReader:
         source = self.sources.get(source_id)
         if source is None:
             return missing_source
-        async with self.read_slots:
+        # Share only work in flight. Later reads must revalidate the running
+        # terminal and account, even when balance and trade counts are unchanged.
+        key = (id(source), since)
+        task = self.pending_snapshots.get(key)
+        if task is None or task.done():
+            task = asyncio.create_task(self._read_snapshot(source, since))
+            self.pending_snapshots[key] = task
+
+            def discard(done):
+                if self.pending_snapshots.get(key) is done:
+                    del self.pending_snapshots[key]
+
+            task.add_done_callback(discard)
+        status, payload, extra_headers = await asyncio.shield(task)
+        if self.sources.get(source_id) is not source:
+            return missing_source
+        if status == 200:
+            if matches_etag(if_none_match, payload.etag):
+                return 304, b"", extra_headers
+            payload = await asyncio.to_thread(payload.body)
             if self.sources.get(source_id) is not source:
                 return missing_source
+        return status, payload, extra_headers
+
+    async def _read_snapshot(self, source, since):
+        async with self.read_slots:
+            if self.sources.get(source.id) is not source:
+                return 404, b"", []
             state, snapshot = await asyncio.to_thread(self.terminals.snapshot, source, since=since)
             extra_headers = []
             if snapshot is None:
@@ -269,39 +307,34 @@ class RemoteReader:
                     stable_items = {k: v for k, v in snap.items() if k != "capturedAt"}
                     # Encode the large history payload once and reuse those bytes for both ETag and response body.
                     stable_json = encode_json(stable_items)
-                    etag = '"' + hashlib.sha256(
-                        f"{self.bridge_id}:{source_id}:{source.platform}:{since or 0}:".encode("ascii") + stable_json,
-                    ).hexdigest()[:32] + '"'
-                    snap_json = stable_json[:-1] + b',"capturedAt":' + encode_json(captured_at) + b"}"
+                    digest = hashlib.sha256(f"{self.bridge_id}:{source.id}:{source.platform}:{since or 0}:".encode("ascii"))
+                    digest.update(stable_json)
+                    etag = '"' + digest.hexdigest()[:32] + '"'
+                    suffix = b',"capturedAt":' + encode_json(captured_at) + b"}}"
                     prefix = encode_json({
                         "bridgeVersion": BRIDGE_VERSION,
                         "bridgeId": self.bridge_id,
-                        "sourceId": source_id,
+                        "sourceId": source.id,
                         "platform": source.platform,
                         "captured": snapshot["captured"],
                     })
-                    encoded = prefix[:-1] + b',"snapshot":' + snap_json + b"}"
-                    if len(encoded) > MAX_SNAPSHOT_BYTES:
+                    prefix = prefix[:-1] + b',"snapshot":'
+                    if len(prefix) + len(stable_json) - 1 + len(suffix) > MAX_SNAPSHOT_BYTES:
                         raise ValueError("History exceeds the response size limit.")
-                    return encoded, etag
+                    return SnapshotParts(etag, prefix, stable_json, suffix)
 
                 try:
-                    payload, etag = await asyncio.to_thread(build_snapshot_payload)
+                    payload = await asyncio.to_thread(build_snapshot_payload)
                 except (ValueError, RecursionError):
                     status = 502
                     payload = encode_json({"code": "history_unavailable", "bridgeVersion": BRIDGE_VERSION})
                 else:
                     captured_header = str(snapshot["captured"]).encode("ascii")
                     extra_headers.extend([
-                        (b"etag", etag.encode("ascii")),
+                        (b"etag", payload.etag.encode("ascii")),
                         (b"x-bridge-captured", captured_header),
                     ])
-                    if matches_etag(if_none_match, etag):
-                        status, payload = 304, b""
-                    else:
-                        status = 200
-            if self.sources.get(source_id) is not source:
-                return missing_source
+                    status = 200
             return status, payload, extra_headers
 
     async def __call__(self, scope, receive, send):

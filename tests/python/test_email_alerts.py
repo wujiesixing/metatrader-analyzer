@@ -12,49 +12,74 @@ EXAMPLE = {
 
 
 class TerminalAlertTests(unittest.TestCase):
-    def test_sends_after_a_stable_issue_and_rearms_on_recovery(self):
+    def test_one_minute_both_ways_and_no_recovery_for_unreported_issues(self):
         alerts = TerminalAlerts()
-        self.assertEqual(alerts.due({"terminal": "disconnected"}, 10), {})
-        self.assertEqual(alerts.due({"terminal": "ready"}, 30), {})
-        self.assertEqual(alerts.due({"terminal": "disconnected"}, 35), {})
-        self.assertEqual(alerts.due({"terminal": "checking"}, 80), {})
-        due = alerts.due({"terminal": "not_signed_in"}, 85)
-        self.assertEqual(set(due), {"terminal"})
-        alerts.complete(due, True, 85)
-        self.assertEqual(alerts.due({"terminal": "checking"}, 100), {})
-        self.assertEqual(alerts.due({"terminal": "disconnected"}, 120), {})
-        self.assertEqual(alerts.due({"terminal": "ready"}, 130), {})
-        self.assertEqual(alerts.due({"terminal": "disconnected"}, 135), {})
-        self.assertEqual(set(alerts.due({"terminal": "disconnected"}, 165)), {"terminal"})
+        def observe(second, state):
+            return alerts.due({"one": state}, second)
 
-    def test_groups_issues_and_waits_to_retry_smtp_failures(self):
+        self.assertFalse(observe(0, "offline"))
+        self.assertFalse(observe(59, "offline"))
+        self.assertFalse(observe(60, "ready"))
+        self.assertFalse(observe(120, "ready"))
+        self.assertFalse(observe(121, "disconnected"))
+        self.assertFalse(observe(170, "checking"))
+        self.assertFalse(observe(181, "disconnected"))
+        self.assertFalse(observe(240, "disconnected"))
+        fault = observe(241, "not_signed_in")
+        self.assertEqual(fault["one"][1], "Account issue")
+        alerts.complete(fault, True, 242)
+        self.assertFalse(observe(250, "ready"))
+        self.assertFalse(observe(309, "ready"))
+        self.assertFalse(observe(310, "disconnected"))
+        self.assertFalse(observe(370, "disconnected"))
+        self.assertFalse(observe(380, "ready"))
+        self.assertFalse(observe(439, "ready"))
+        recovery = observe(440, "ready")
+        self.assertEqual(recovery["one"][1], "Recovered")
+        alerts.complete(recovery, True, 441)
+        self.assertFalse(observe(500, "ready"))
+        self.assertFalse(observe(510, "offline"))
+        self.assertIn("one", observe(570, "offline"))
+
+    def test_grouping_unsharing_and_failed_delivery(self):
         alerts = TerminalAlerts()
         statuses = {"one": "offline", "two": "account_mismatch", "three": "checking"}
-        self.assertEqual(alerts.due(statuses, 0), {})
-        due = alerts.due(statuses, 30)
+        self.assertFalse(alerts.due(statuses, 0))
+        due = alerts.due(statuses, 60)
         self.assertEqual(set(due), {"one", "two"})
-        alerts.complete(due, False, 30)
-        self.assertEqual(alerts.due(statuses, 329), {})
-        self.assertEqual(set(alerts.due({"two": "account_mismatch"}, 330)), {"two"})
+        alerts.complete(due, False, 60)
+        statuses["one"] = "ready"
+        self.assertFalse(alerts.due(statuses, 120))
+        self.assertFalse(alerts.due(statuses, 359))
+        retry = alerts.due(statuses, 360)
+        self.assertEqual(set(retry), {"two"})
+        alerts.complete(retry, True, 361)
+        alerts.retain({"one"})
+        self.assertFalse(alerts.due({"two": "ready"}, 370))
+        self.assertFalse(alerts.due({"two": "ready"}, 430))
 
-    def test_sends_each_issue_category_once_until_the_terminal_recovers_or_is_unshared(self):
+    def test_each_category_once_and_recovery_retry(self):
         alerts = TerminalAlerts()
-        terminal_issue = {"terminal": "mt5_ipc_unavailable"}
-        account_issue = {"terminal": "disconnected"}
-        self.assertEqual(alerts.due(terminal_issue, 0), {})
-        terminal_email = alerts.due(terminal_issue, 30)
-        self.assertEqual(terminal_email["terminal"][1], "Terminal issue")
-        self.assertEqual(alerts.due(account_issue, 35), {})
-        alerts.complete(terminal_email, True, 36)
-        self.assertEqual(alerts.due(account_issue, 64), {})
-        account_email = alerts.due(account_issue, 65)
-        self.assertEqual(account_email["terminal"][1], "Account issue")
-        alerts.complete(account_email, True, 65)
-        self.assertEqual(alerts.due(terminal_issue, 70), {})
-        self.assertEqual(alerts.due(terminal_issue, 100), {})
-        self.assertEqual(alerts.due({}, 110), {})
-        self.assertEqual(alerts.due(terminal_issue, 120), {})
-        self.assertEqual(set(alerts.due(terminal_issue, 150)), {"terminal"})
+        terminal = {"a": "mt5_ipc_unavailable"}
+        account = {"a": "disconnected"}
+        ready = {"a": "ready"}
+        self.assertFalse(alerts.due(terminal, 0))
+        first = alerts.due(terminal, 60)
+        self.assertEqual(first["a"][1], "Terminal issue")
+        self.assertFalse(alerts.due(account, 61))
+        alerts.complete(first, True, 62)
+        self.assertFalse(alerts.due(account, 120))
+        second = alerts.due(account, 121)
+        self.assertEqual(second["a"][1], "Account issue")
+        alerts.complete(second, True, 122)
+        self.assertFalse(alerts.due(terminal, 130))
+        self.assertFalse(alerts.due(terminal, 190))
+        self.assertFalse(alerts.due(ready, 200))
+        recovery = alerts.due(ready, 260)
+        self.assertEqual(recovery["a"][1], "Recovered")
+        alerts.complete(recovery, False, 261)
+        self.assertFalse(alerts.due(ready, 560))
+        self.assertEqual(alerts.due(ready, 561)["a"][1], "Recovered")
 
     def test_saved_password_is_protected(self):
         with patch("bridge.local.email_alerts.dpapi", return_value=b"ciphertext") as dpapi:

@@ -4,3 +4,4 @@ __pycache__/
 /.venv/
 /public/bridge-downloads/
 .DS_Store
+.pnpm-store/

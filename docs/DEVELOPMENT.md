@@ -61,7 +61,7 @@ Push website-only changes to `main` to deploy them to Pages. Create a release ta
 
 Use `A.B.C` for releases. Increment `A` for major changes such as replacing core architecture or changing compatibility, `B` for new features and improvements, and `C` for bug fixes. Reset the fields to the right of the incremented field to zero.
 
-Update the version in both `package.json` and `bridge/bridge_release.py` before releasing. After pushing the release commit to `main`, tag that commit with the matching `vA.B.C`. In PowerShell, read the current version from `package.json`.
+Update the version in both `package.json` and `bridge/branding.py` before releasing. After pushing the release commit to `main`, tag that commit with the matching `vA.B.C`. In PowerShell, read the current version from `package.json`.
 
 ```powershell
 $releaseVersion = node -p "require('./package.json').version"

@@ -19,7 +19,7 @@ def show_email_settings(parent, stored, save, test):
     panel.columnconfigure(1, weight=1)
     values, _ = read_email_settings(stored)
     fields = {key: tk.StringVar(dialog, value=value) for key, value in values.items()}
-    ttk.Label(panel, text=parent.t("Selected terminals are monitored while this app is open."),
+    ttk.Label(panel, text=parent.t("Selected terminals only. An issue must last 1 minute. After an alert, 1 minute of normal operation triggers a recovery email."),
               wraplength=400).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
 
     def edited_values():

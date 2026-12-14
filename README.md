@@ -144,8 +144,8 @@ python .\MetaTraderAnalyzerBridge.py --terminal "C:\Program Files (x86)\MetaTrad
 Bridge data is split into three tiers; imported reports are never refreshed automatically:
 
 1. **All connection statuses**: While the tab is visible, the browser automatically checks every saved bridge and its selected terminals every minute, listing all unreachable bridges and terminal issues flat at the top of the page.
-2. **Current account / group metrics**: Every minute (and immediately when switching accounts or groups), the browser refreshes lightweight balance, equity, and floating P/L (without open position lists).
-3. **Trade history**: Full trade history only loads when you manually select **Refresh history** or **Refresh group history** (using gzip compression and ETag `304` short-circuiting). An indicator dot appears on the button when live balance or history counts change. Refresh keeps strategy rules, and a failed sync preserves saved data.
+2. **Live account data**: Each bridge returns balance, equity, and floating P/L with terminal status. Results appear as each bridge responds. Switching accounts or groups shows available data immediately and reuses recent requests.
+3. **Trade history**: Use the refresh icon beside trade history to sync the current account or group manually. The first sync reads the full history. Later syncs prefer incremental updates and fall back to a full read if validation fails. Open positions update with history. A refresh preserves strategy rules, and a failed sync leaves saved data available.
 
 ## Terminal status and email alerts
 
@@ -161,7 +161,11 @@ Bridge data is split into three tiers; imported reports are never refreshed auto
 
 Uncheck **Send email on terminal issues** to turn off alerts and keep the saved settings. Check it again to review the saved settings, then select **Save** to turn alerts back on.
 
-The app password is encrypted under the Windows user account or Wine profile. An issue must persist for at least 30 seconds. The bridge can group several issues in one email and sends each type of alert once per terminal until that terminal recovers. A new issue after recovery can trigger another email.
+The app password is encrypted under the Windows user account or Wine profile. The bridge tracks each terminal separately and can group notifications in one email.
+
+- A problem must persist in the same category for at least 1 minute. The next check confirms it before sending one email per category until recovery. Brief problems remain visible in the app.
+- After a successful alert, the bridge sends one recovery email once the terminal has been healthy for 1 continuous minute. Another fault restarts the recovery timer. A “Checking” status interrupts either timer.
+- Unchecking a terminal stops monitoring and clears its alert state. After an email failure, the bridge waits 5 minutes and checks the current state before retrying.
 
 ## Back up and restore data
 

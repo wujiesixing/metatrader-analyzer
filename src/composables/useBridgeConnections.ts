@@ -362,23 +362,26 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     return request
   }
 
-  async function checkAllConnections() {
-    const snapshot = [...profiles.value]
-    if (!snapshot.length) return []
-    const results = await Promise.allSettled(snapshot.map(async (profile) => {
-      if (!isConnected(profile)) {
+  async function checkAllConnections(
+    onResult: (profile: BridgeProfile, result: BridgeRoster | string) => void,
+  ) {
+    await Promise.all(profiles.value.map(async (profile) => {
+      const session = sessionFor(profile.address)
+      if (!session || session.bridgeId !== profile.bridgeId) {
         recordConnectionIssue(profile, 'bridge_pairing_required')
-        return { profile, ok: false as const, code: 'bridge_pairing_required' }
+        onResult(profile, 'bridge_pairing_required')
+        return
       }
+      let result: BridgeRoster
       try {
-        const result = await roster(profile)
-        return { profile, ok: true as const, roster: result }
+        result = await roster(profile)
       } catch (error) {
-        const code = error instanceof BridgeError && error.code ? error.code : 'bridge_unavailable'
-        return { profile, ok: false as const, code }
+        onResult(profile, error instanceof BridgeError && error.code ? error.code : 'bridge_unavailable')
+        return
       }
+      const current = sessionFor(profile.address)
+      if (current?.bridgeId === profile.bridgeId && current.token === session.token) onResult(profile, result)
     }))
-    return results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
   }
 
   async function snapshot(

@@ -61,7 +61,7 @@ python tests/integration/mt4_startup_smoke.py --terminal "C:\Program Files (x86)
 
 正式发布采用 `A.B.C` 版本号。底层架构、兼容性等重大变更递增 `A`，功能迭代递增 `B`，Bug 修复递增 `C`。所递增位右边的各位归零。
 
-发布前同步更新 `package.json` 和 `bridge/bridge_release.py` 中的版本。将发布提交推送到 `main` 后，为该提交打上对应的 `vA.B.C` 标签。在 PowerShell 里从 `package.json` 读取当前版本。
+发布前同步更新 `package.json` 和 `bridge/branding.py` 中的版本。将发布提交推送到 `main` 后，为该提交打上对应的 `vA.B.C` 标签。在 PowerShell 里从 `package.json` 读取当前版本。
 
 ```powershell
 $releaseVersion = node -p "require('./package.json').version"

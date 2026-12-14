@@ -16,6 +16,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from bridge.branding import BRIDGE_FILE_STEM, MT4_READER_VERSION
 from bridge.mt5_history import account_payload, current_account, read_history, snapshot_payload, timestamp
 from bridge.remote.windows_terminals import prevent_terminal_launch, running_terminals, terminal_started_at
+from bridge.windows_processes import process_image
 
 
 SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -303,7 +304,11 @@ class ReadOnlyTerminals:
         if not self.lock.acquire(blocking=not monitoring):
             raise TerminalError("checking", "The MT5 reader is busy.")
         try:
-            pid = self.processes().get(executable)
+            if monitoring and expected_pid is not None:
+                self.check_process(executable, expected_pid, monitoring=True)
+                pid = expected_pid
+            else:
+                pid = self.processes().get(executable)
             if not pid or expected_pid is not None and pid != expected_pid:
                 raise TerminalError("offline", "Open the selected MT5 terminal under this Windows session.")
             try:
@@ -336,8 +341,15 @@ class ReadOnlyTerminals:
             raise TerminalError("not_signed_in", "Sign in to the selected MT5 terminal.")
         return account, data_path
 
-    def check_process(self, executable, pid):
-        if self.processes().get(executable) != pid:
+    def check_process(self, executable, pid, *, monitoring=False):
+        # Roster scans already enumerate unique same-session terminals as a batch.
+        # Check just this PID around each probe. History uses full checks throughout.
+        if monitoring and self.processes is running_terminals:
+            image = process_image(pid)
+            valid = image is not None and image.resolve() == executable
+        else:
+            valid = self.processes().get(executable) == pid
+        if not valid:
             raise TerminalError("offline", "The selected MetaTrader process closed or restarted during the read.")
 
     def mt4_active(self, executable, pid, expected_data_path=None):
@@ -477,7 +489,7 @@ class ReadOnlyTerminals:
                 account, data_path = self.active(executable)
                 payload = safe_account_payload(account)
             finally:
-                self.check_process(executable, pid)
+                self.check_process(executable, pid, monitoring=monitoring)
             identity = {**current_account(account), "terminal": str(executable), "data_path": str(data_path)}
             return identity, payload, None, None
 
@@ -514,7 +526,7 @@ class ReadOnlyTerminals:
                 status = "account_mismatch"
         return status
 
-    def roster(self, sources):
+    def roster(self, sources, *, allow_stale=True):
         """Inspect terminal/account health and lightweight live balance without blocking concurrent readers."""
         sources = tuple(sources)
         try:
@@ -551,12 +563,22 @@ class ReadOnlyTerminals:
                                 sample = self.health.get(path)
                                 if path in running and (sample is None or sample.valid_until <= started):
                                     to_probe[path] = sample.valid_until if sample else 0
+                        probed = {}
                         for path in sorted(to_probe, key=to_probe.get):
                             if time.monotonic() >= started + HEALTH_SCAN_BUDGET:
                                 break
                             if sample := self.probe_health(path, running[path]):
-                                with self.health_lock:
-                                    self.health[path] = sample
+                                probed[path] = sample
+                        if probed:
+                            # Detect restarts and duplicate executables before publishing samples.
+                            try:
+                                running = self.processes()
+                            except OSError:
+                                running = None
+                            with self.health_lock:
+                                for path, sample in probed.items():
+                                    if running is not None and running.get(path) == sample.pid:
+                                        self.health[path] = sample
                     finally:
                         self.probe_lock.release()
                 else:
@@ -577,9 +599,9 @@ class ReadOnlyTerminals:
                 status = "terminal_unavailable"
             elif executable in running:
                 sample = samples.get(executable)
-                fresh = sample is not None and (
+                fresh = sample is not None and sample.pid == running[executable] and (
                     sample.valid_until > now
-                    or (probing_elsewhere and sample.status == "ready" and now - sample.valid_until <= HEALTH_STALE_WINDOW)
+                    or (allow_stale and probing_elsewhere and sample.status == "ready" and now - sample.valid_until <= HEALTH_STALE_WINDOW)
                 )
                 if fresh:
                     status = self._source_health_status(source, sample)
@@ -644,13 +666,15 @@ class ReadOnlyTerminals:
                 rows = read_history(self.api, now, check_account, since=since)
                 account = check_account()
                 self.check_process(executable, pid)
-                if rows is None:
-                    return "history_unavailable", None
-                captured = now.timestamp()
-                return "ready", {
-                    "captured": int(captured),
-                    "snapshot": snapshot_payload(account, *rows, captured, since=since),
-                }
+            # SDK results are materialized. Release the one-process IPC lock
+            # before converting potentially large histories to report tables.
+            if rows is None:
+                return "history_unavailable", None
+            captured = now.timestamp()
+            return "ready", {
+                "captured": int(captured),
+                "snapshot": snapshot_payload(account, *rows, captured, since=since),
+            }
         except TerminalError as error:
             if error.code != "history_unavailable":
                 with self.health_lock:

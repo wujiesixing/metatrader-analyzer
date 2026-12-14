@@ -70,10 +70,10 @@ const showStatusPanel = computed(() =>
     <span v-else-if="activeBridgeSource">{{ translate('只读连接 · {endpoint}', { endpoint: activeBridgeEndpoint }) }}</span>
 
     <span class="status-metric-item" role="status">
-      <template v-if="refreshingLive">{{ translate('正在更新账户数据…') }}</template>
-      <template v-else-if="activeLiveTimestamp">
+      <template v-if="activeLiveTimestamp">
         {{ translate('账户数据 {time}', { time: activeLiveTimestamp.toLocaleTimeString(timeLocale) }) }}
       </template>
+      <template v-else-if="refreshingLive">{{ translate('正在更新账户数据…') }}</template>
       <template v-else>{{ translate('账户数据 —') }}</template>
       <button
         type="button"
