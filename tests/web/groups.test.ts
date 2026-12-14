@@ -39,7 +39,7 @@ function mt5Snapshot(login: string, server: string, balance: number, dealsRows: 
   }
 }
 
-test('前台只注册一分钟的轻量轮询，旧版自动同步设置不会触发历史请求', async (t) => {
+test('默认每分钟更新账户、每十分钟同步历史，后台标签页暂停两者', async (t) => {
   const scope = effectScope()
   const original = Object.getOwnPropertyDescriptor(globalThis, 'document')
   const tab = Object.assign(new EventTarget(), { visibilityState: 'visible' })
@@ -52,29 +52,48 @@ test('前台只注册一分钟的轻量轮询，旧版自动同步设置不会�
   const timers = t.mock.method(globalThis, 'setInterval', () => 1)
   const paths: string[] = []
   t.mock.method(globalThis, 'fetch', async (input: string) => {
-    paths.push(new URL(input).pathname)
+    const path = new URL(input).pathname
+    paths.push(path)
+    if (path.endsWith('/snapshot')) {
+      return Response.json({ bridgeId: bridgeIdA, sourceId: 't1', platform: 'mt5', captured: 400,
+        snapshot: mt5Snapshot('101', 'A', 1000, []) })
+    }
     return Response.json({
       bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1,
       sources: [{ id: 't1', label: 'MT5', platform: 'mt5', login: '101', server: 'A', status: 'ready', checkedAt: 10 }],
     })
   })
   const storage = browserStorage()
-  storage.setItem('metatrader-analyzer-history-auto-refresh', 'true')
-  storage.setItem('metatrader-analyzer-account-auto-refresh', 'false')
   const w = scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
   await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: codeA, remember: true })
-  assert.equal(timers.mock.calls.length, 1)
+  assert.equal(timers.mock.calls.length, 2)
+  const [historyTick, historyInterval] = timers.mock.calls[1].arguments
+  assert.ok(historyTick)
+  assert.equal(historyInterval, 600_000)
   const [tick, interval] = timers.mock.calls[0].arguments
   assert.ok(tick)
   assert.equal(interval, 60_000)
   paths.length = 0
   tab.visibilityState = 'hidden'
   tick()
+  historyTick()
+  await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(paths, [])
   tab.visibilityState = 'visible'
   tick()
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(paths, ['/v1/sources'])
+  historyTick()
+  await new Promise<void>((resolve, reject) => {
+    const deadline = Date.now() + 5000
+    function check() {
+      if (!w.refreshingTerminal.value) return resolve()
+      if (Date.now() > deadline) return reject(new Error('History refresh timed out'))
+      setTimeout(check, 10)
+    }
+    check()
+  })
+  assert.deepEqual(paths, ['/v1/sources', '/v1/sources/t1/snapshot'])
 })
 
 test('获取 1 个终端不自动建组；获取 >= 2 个终端自动建组，删除默认组后不自动复活', async (t) => {
@@ -415,6 +434,34 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
   }
   assert.equal(historyCalls, 0)
 
+  // 校验自动更新开关与间隔配置（默认均开启，账户数据默认 60s 最小 30s；交易历史默认 10m 最小 1m）。
+  assert.equal(w.accountAutoRefreshEnabled.value, true)
+  assert.equal(w.historyAutoRefreshEnabled.value, true)
+  assert.equal(w.accountRefreshSeconds.value, 60)
+  assert.equal(w.historyRefreshMinutes.value, 10)
+  w.accountAutoRefreshEnabled.value = false
+  w.historyAutoRefreshEnabled.value = false
+  w.accountRefreshSeconds.value = 10
+  w.historyRefreshMinutes.value = 0
+  await nextTick()
+  assert.equal(w.accountAutoRefreshEnabled.value, false)
+  assert.equal(w.historyAutoRefreshEnabled.value, false)
+  assert.equal(w.accountRefreshSeconds.value, 30)
+  assert.equal(w.historyRefreshMinutes.value, 1)
+  w.accountRefreshSeconds.value = 45
+  w.historyRefreshMinutes.value = 5
+  await nextTick()
+  assert.equal(w.accountRefreshSeconds.value, 45)
+  assert.equal(w.historyRefreshMinutes.value, 5)
+
+  // 重开工作区后自动更新关闭状态与间隔配置保持持久化。
+  const reopenScope = effectScope()
+  t.after(() => reopenScope.stop())
+  const reopened = reopenScope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
+  assert.equal(reopened.accountAutoRefreshEnabled.value, false)
+  assert.equal(reopened.historyAutoRefreshEnabled.value, false)
+  assert.equal(reopened.accountRefreshSeconds.value, 45)
+  assert.equal(reopened.historyRefreshMinutes.value, 5)
 })
 
 test('账户组支持独立配置策略规则：组规则优先、成员规则兜底，不污染成员且支持 v4 备份恢复', async (t) => {

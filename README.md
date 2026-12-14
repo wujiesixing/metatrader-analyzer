@@ -141,17 +141,22 @@ python .\MetaTraderAnalyzerBridge.py --terminal "C:\Program Files (x86)\MetaTrad
 
 ## Refresh a linked account
 
-Bridge data is split into three tiers; imported reports are never refreshed automatically:
+Both automatic updates are enabled by default. In **Settings → Auto-refresh & notifications**, change each interval or turn either update off. Your browser remembers these preferences.
 
-1. **All connection statuses**: While the tab is visible, the browser automatically checks every saved bridge and its selected terminals every minute, listing all unreachable bridges and terminal issues flat at the top of the page.
-2. **Live account data**: Each bridge returns balance, equity, and floating P/L with terminal status. Results appear as each bridge responds. Switching accounts or groups shows available data immediately and reuses recent requests.
-3. **Trade history**: Use the refresh icon beside trade history to sync the current account or group manually. The first sync reads the full history. Later syncs prefer incremental updates and fall back to a full read if validation fails. Open positions update with history. A refresh preserves strategy rules, and a failed sync leaves saved data available.
+| Update | Default interval | Minimum interval | Scope |
+| --- | --- | --- | --- |
+| Account data | 60 seconds | 30 seconds | All saved bridges and their selected terminals, including status, balance, equity, and floating P/L |
+| Trade history | 10 minutes | 1 minute | The current linked account or linked members of the current group, including open positions |
+
+Scheduled updates pause while the tab is hidden or the connection or import dialog is open. Imported reports stay unchanged. The refresh icons at the top of the page work even when automatic updates are off.
+
+Each bridge displays its results as soon as it responds. Fetching the account list loads only live metrics. The first history sync reads the full history. Later syncs prefer incremental updates and fall back to a full read if validation fails. A sync preserves strategy rules, and a failed sync leaves saved data available.
 
 ## Terminal status and email alerts
 
 **In the desktop app**, MetaTrader Analyzer Bridge checks selected terminals while the app is open, including in the tray and while the bridge server is stopped. The terminal list shows whether each terminal is running, connected to its broker, signed in, and readable. A remote terminal also shows when its current account differs from the one registered with the bridge. If a running MT5 terminal has a read issue, check [the MT5 connection settings](#set-up-the-mt5-connection). For an inactive MT4 reader, use **MT4 reader setup**, then manually attach the current reader to one chart. Remove the older copy from the chart first if one is attached.
 
-**In the browser**, **Get terminal accounts** can show an issue for a checked terminal before its account is available. While the tab is visible, the site concurrently checks every saved bridge and its selected terminals every minute, displaying all bridge, terminal, and account warnings flat without hiding offline bridges. Warnings clear on recovery or when you uncheck the terminal in the bridge. Status checks and live account updates run separately from trade history refresh.
+**In the browser**, **Get terminal accounts** can show an issue for a checked terminal before its account is available. When account auto-refresh is on and the tab is visible, the site checks all saved bridges and their selected terminals concurrently at the configured interval, displaying all bridge, terminal, and account warnings flat without hiding offline bridges. Warnings clear on recovery or when you uncheck the terminal in the bridge. Status checks and live account updates run separately from trade history refresh.
 
 **Email alerts** are optional and keep working when the browser is closed. Keep the desktop app open to monitor the selected terminals.
 

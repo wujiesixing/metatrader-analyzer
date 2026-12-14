@@ -26,7 +26,7 @@ const {
     <section v-else-if="canRefreshTerminal" class="panel dashboard-empty" aria-labelledby="sync-history-title">
       <div>
         <h2 id="sync-history-title">{{ translate('暂无交易历史数据') }}</h2>
-        <p>{{ translate('标签页可见时，每分钟更新连接状态和账户数据。交易历史仅手动刷新。') }}</p>
+        <p>{{ translate('账户数据与交易历史数据均支持在「设置」中配置自动更新间隔，也可在页面顶部点击更新图标随时手动更新。') }}</p>
       </div>
       <div class="heading-actions">
         <button type="button" class="button primary" :disabled="refreshingTerminal" @click="refreshTerminal()">

@@ -5,7 +5,11 @@ import { computed, ref } from 'vue'
 import { Upload, Download, Trash2, Plus, Pencil, Check, Layers3 } from 'lucide-vue-next'
 import AppSelect from '../components/AppSelect.vue'
 import CompactValue from '../components/CompactValue.vue'
-import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
+import {
+  minAccountRefreshSeconds,
+  minHistoryRefreshMinutes,
+  useTradeWorkspace,
+} from '../composables/useTradeWorkspace.ts'
 import { isCurrency } from '../lib/workspaceValidation.ts'
 
 const {
@@ -31,6 +35,10 @@ const {
   removeAccount,
   removeAllAccounts,
   bridgeUpdateNoticeEnabled,
+  accountAutoRefreshEnabled,
+  historyAutoRefreshEnabled,
+  accountRefreshSeconds,
+  historyRefreshMinutes,
   busy,
   report,
 } = useTradeWorkspace()
@@ -110,6 +118,29 @@ function endpointHost(address: string) {
   }
 }
 
+function changeAccountRefreshSeconds(event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  const parsed = Math.floor(input.valueAsNumber)
+  const next = Number.isFinite(parsed) && parsed >= minAccountRefreshSeconds
+    ? parsed
+    : accountRefreshSeconds.value
+  accountRefreshSeconds.value = next
+  input.value = String(next)
+}
+
+function changeHistoryRefreshMinutes(event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  const parsed = Math.floor(input.valueAsNumber)
+  const next = Number.isFinite(parsed) && parsed >= minHistoryRefreshMinutes
+    ? parsed
+    : historyRefreshMinutes.value
+  historyRefreshMinutes.value = next
+  input.value = String(next)
+}
+
+function commitNumberInput(event: KeyboardEvent) {
+  (event.currentTarget as HTMLInputElement).blur()
+}
 </script>
 
 <template>
@@ -368,8 +399,80 @@ function endpointHost(address: string) {
 
   <section class="panel form-panel">
     <h2>{{ translate('自动更新与提醒') }}</h2>
-    <p>{{ translate('标签页可见时，每分钟更新连接状态和账户数据。交易历史仅手动刷新。') }}</p>
+    <p>{{ translate('自动更新仅在标签页可见且已连接终端时生效，导入的报告不参与更新。关闭后仍可在顶部手动点击更新。') }}</p>
     <div class="auto-refresh-list">
+      <div class="setting-row">
+        <div class="setting-row-info">
+          <span class="setting-row-title">{{ translate('自动更新账户数据') }}</span>
+          <span class="setting-row-desc">{{ translate('定时检查在线状态、余额与净值（最小 30 秒）') }}</span>
+        </div>
+        <div class="setting-row-controls">
+          <label class="interval-field" :class="{ disabled: !accountAutoRefreshEnabled }">
+            <span>{{ translate('每') }}</span>
+            <input
+              class="control-input compact-number-input"
+              type="number"
+              inputmode="numeric"
+              :min="minAccountRefreshSeconds"
+              step="1"
+              :disabled="!accountAutoRefreshEnabled"
+              :aria-label="translate('账户数据更新间隔（秒，最小 30）')"
+              :value="accountRefreshSeconds"
+              @change="changeAccountRefreshSeconds"
+              @keydown.enter.prevent="commitNumberInput"
+            />
+            <span class="interval-unit">{{ translate('秒') }}</span>
+          </label>
+          <button
+            type="button"
+            role="switch"
+            class="switch-control"
+            :aria-checked="accountAutoRefreshEnabled"
+            :aria-label="translate('自动更新账户数据')"
+            :title="translate('自动更新账户数据')"
+            @click="accountAutoRefreshEnabled = !accountAutoRefreshEnabled"
+          >
+            <span class="switch-track" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div class="setting-row">
+        <div class="setting-row-info">
+          <span class="setting-row-title">{{ translate('自动更新交易历史数据') }}</span>
+          <span class="setting-row-desc">{{ translate('定时增量同步已平仓交易记录（最小 1 分钟）') }}</span>
+        </div>
+        <div class="setting-row-controls">
+          <label class="interval-field" :class="{ disabled: !historyAutoRefreshEnabled }">
+            <span>{{ translate('每') }}</span>
+            <input
+              class="control-input compact-number-input"
+              type="number"
+              inputmode="numeric"
+              :min="minHistoryRefreshMinutes"
+              step="1"
+              :disabled="!historyAutoRefreshEnabled"
+              :aria-label="translate('交易历史数据更新间隔（分钟，最小 1）')"
+              :value="historyRefreshMinutes"
+              @change="changeHistoryRefreshMinutes"
+              @keydown.enter.prevent="commitNumberInput"
+            />
+            <span class="interval-unit">{{ translate('分钟') }}</span>
+          </label>
+          <button
+            type="button"
+            role="switch"
+            class="switch-control"
+            :aria-checked="historyAutoRefreshEnabled"
+            :aria-label="translate('自动更新交易历史数据')"
+            :title="translate('自动更新交易历史数据')"
+            @click="historyAutoRefreshEnabled = !historyAutoRefreshEnabled"
+          >
+            <span class="switch-track" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
       <div class="setting-row">
         <div class="setting-row-info">
           <span class="setting-row-title">{{ translate('桥接程序版本更新提醒') }}</span>

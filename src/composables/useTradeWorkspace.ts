@@ -99,6 +99,20 @@ export interface GroupRefreshProgress {
 
 const workspaceKey: InjectionKey<TradeWorkspace> = Symbol('trade-workspace')
 const bridgeUpdateNoticeKey = 'metatrader-analyzer-bridge-update-notice'
+const accountAutoRefreshKey = 'metatrader-analyzer-account-auto-refresh'
+const historyAutoRefreshKey = 'metatrader-analyzer-history-auto-refresh'
+const accountRefreshSecondsKey = 'metatrader-analyzer-account-refresh-seconds'
+const historyRefreshMinutesKey = 'metatrader-analyzer-history-refresh-minutes'
+export const defaultAccountRefreshSeconds = 60
+export const minAccountRefreshSeconds = 30
+export const defaultHistoryRefreshMinutes = 10
+export const minHistoryRefreshMinutes = 1
+
+function parsePositiveInt(raw: string | null | undefined, fallback: number, min: number) {
+  if (!raw) return fallback
+  const parsed = Number(raw)
+  return Number.isSafeInteger(parsed) && parsed >= min ? parsed : fallback
+}
 const rosterRecoverableErrors = new Set([
   'bridge_unavailable', 'bridge_timeout', 'offline', 'disconnected', 'not_signed_in', 'terminal_unavailable',
   'mt4_indicator_required', 'mt5_ipc_unavailable', 'account_mismatch', 'terminal_mismatch', 'remote_source_not_found',
@@ -149,13 +163,55 @@ export function createTradeWorkspace({
   let groupRefreshCancelled = false
 
   const bridgeUpdateNoticeEnabled = ref(true)
+  const accountAutoRefreshEnabled = ref(true)
+  const historyAutoRefreshEnabled = ref(true)
+  const accountRefreshSeconds = ref(defaultAccountRefreshSeconds)
+  const historyRefreshMinutes = ref(defaultHistoryRefreshMinutes)
   try {
     if (storage?.getItem(bridgeUpdateNoticeKey) === 'false') {
       bridgeUpdateNoticeEnabled.value = false
     }
+    if (storage?.getItem(accountAutoRefreshKey) === 'false') {
+      accountAutoRefreshEnabled.value = false
+    }
+    if (storage?.getItem(historyAutoRefreshKey) === 'false') {
+      historyAutoRefreshEnabled.value = false
+    }
+    accountRefreshSeconds.value = parsePositiveInt(
+      storage?.getItem(accountRefreshSecondsKey),
+      defaultAccountRefreshSeconds,
+      minAccountRefreshSeconds,
+    )
+    historyRefreshMinutes.value = parsePositiveInt(
+      storage?.getItem(historyRefreshMinutesKey),
+      defaultHistoryRefreshMinutes,
+      minHistoryRefreshMinutes,
+    )
   } catch {}
   watch(bridgeUpdateNoticeEnabled, (enabled) => {
     try { storage?.setItem(bridgeUpdateNoticeKey, String(enabled)) } catch {}
+  })
+  watch(accountAutoRefreshEnabled, (enabled) => {
+    try { storage?.setItem(accountAutoRefreshKey, String(enabled)) } catch {}
+  })
+  watch(historyAutoRefreshEnabled, (enabled) => {
+    try { storage?.setItem(historyAutoRefreshKey, String(enabled)) } catch {}
+  })
+  watch(accountRefreshSeconds, (seconds) => {
+    const normalized = Number.isSafeInteger(seconds) ? Math.max(minAccountRefreshSeconds, seconds) : defaultAccountRefreshSeconds
+    if (normalized !== seconds) {
+      accountRefreshSeconds.value = normalized
+      return
+    }
+    try { storage?.setItem(accountRefreshSecondsKey, String(normalized)) } catch {}
+  })
+  watch(historyRefreshMinutes, (minutes) => {
+    const normalized = Number.isSafeInteger(minutes) ? Math.max(minHistoryRefreshMinutes, minutes) : defaultHistoryRefreshMinutes
+    if (normalized !== minutes) {
+      historyRefreshMinutes.value = normalized
+      return
+    }
+    try { storage?.setItem(historyRefreshMinutesKey, String(normalized)) } catch {}
   })
   const outdatedBridgeNotices = computed(() =>
     bridgeUpdateNoticeEnabled.value ? bridgeConnections.outdatedBridges.value : [],
@@ -635,18 +691,19 @@ export function createTradeWorkspace({
     browserWindow?.addEventListener('popstate', onPopState)
 
     function checkOnFocusOrSwitch() {
-      if (document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
+      if (!accountAutoRefreshEnabled.value || document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
       if (Date.now() - lastAutoCycleAt < 5_000) return
       void runAutoRefreshCycle()
     }
     function onVisibilityChange() {
-      if (document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
-      if (Date.now() - lastAutoCycleAt >= 15_000) {
+      if (!accountAutoRefreshEnabled.value || document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
+      if (Date.now() - lastAutoCycleAt >= Math.min(15_000, accountRefreshSeconds.value * 1000)) {
         void runAutoRefreshCycle()
       }
     }
 
     let accountTimer: ReturnType<typeof setInterval> | undefined
+    let historyTimer: ReturnType<typeof setInterval> | undefined
 
     if (visible) {
       watch(
@@ -654,17 +711,43 @@ export function createTradeWorkspace({
         checkOnFocusOrSwitch,
         { immediate: true },
       )
-      accountTimer = setInterval(() => {
-        if (document.visibilityState === 'visible' && !terminalOpen.value && !uploadOpen.value) {
-          void runAutoRefreshCycle()
-        }
-      }, 60_000)
+      watch([accountAutoRefreshEnabled, accountRefreshSeconds], ([enabled, seconds]) => {
+        clearInterval(accountTimer)
+        accountTimer = undefined
+        if (!enabled) return
+        const ms = Math.max(minAccountRefreshSeconds, seconds) * 1000
+        accountTimer = setInterval(() => {
+          if (document.visibilityState === 'visible' && !terminalOpen.value && !uploadOpen.value) {
+            void runAutoRefreshCycle()
+          }
+        }, ms)
+      }, { immediate: true })
+      watch([historyAutoRefreshEnabled, historyRefreshMinutes], ([enabled, minutes]) => {
+        clearInterval(historyTimer)
+        historyTimer = undefined
+        if (!enabled) return
+        const ms = Math.max(minHistoryRefreshMinutes, minutes) * 60_000
+        historyTimer = setInterval(() => {
+          if (
+            document.visibilityState === 'visible' &&
+            !terminalOpen.value &&
+            !uploadOpen.value &&
+            canRefreshTerminal.value &&
+            connectedInTab.value &&
+            !refreshingTerminal.value &&
+            !activeBridgeWarning.value
+          ) {
+            void refreshTerminal(true)
+          }
+        }, ms)
+      }, { immediate: true })
       document.addEventListener('visibilitychange', onVisibilityChange)
     }
 
     onScopeDispose(() => {
       clearTimeout(noticeTimer)
       clearInterval(accountTimer)
+      clearInterval(historyTimer)
       if (visible) document.removeEventListener('visibilitychange', onVisibilityChange)
       browserWindow?.removeEventListener('vite:preloadError', onPreloadError)
       browserWindow?.removeEventListener('popstate', onPopState)
@@ -1119,7 +1202,7 @@ export function createTradeWorkspace({
     await checkTerminalStatus()
   }
 
-  /** 分类 3（单账户手动刷新）：同步指定已连接账户的交易历史。 */
+  /** 分类 3（单账户刷新）：同步指定已连接账户的交易历史。 */
   async function refreshAccountHistory(accountId: string, { silent = false }: { silent?: boolean } = {}) {
     if (!library.ready.value || refreshingHistoryIds.has(accountId)) return false
     const target = library.accounts.get(accountId)
@@ -1161,7 +1244,7 @@ export function createTradeWorkspace({
   }
 
   /** 分类 3（账户组刷新）：跨桥接并发、同桥接串行同步组内全部已连接账户的交易历史。 */
-  async function refreshGroupHistory() {
+  async function refreshGroupHistory(automatic = false) {
     const group = activeGroup.value
     if (!group || !library.ready.value || groupRefreshProgress.value) return
     const targets = groupLinkedMembers.value
@@ -1169,7 +1252,7 @@ export function createTradeWorkspace({
 
     const authenticated = targets.filter((m) => m.bridgeSource && bridgeConnections.isConnected(m.bridgeSource))
     if (!authenticated.length) {
-      openTerminalConnection(targets[0].bridgeSource?.address)
+      if (!automatic) openTerminalConnection(targets[0].bridgeSource?.address)
       return
     }
 
@@ -1223,20 +1306,22 @@ export function createTradeWorkspace({
         }
       }))
 
-      const succeeded = progress.completed - progress.failed.length
-      if (progress.cancelled) {
-        notify(translate('已取消剩余同步，已完成 {count} / {total} 个账户。', { count: succeeded, total: progress.total }))
-      } else if (progress.failed.length) {
-        notify(translate('已同步 {ok} / {total} 个账户的交易历史，{failed} 个失败。', {
-          ok: succeeded,
-          total: progress.total,
-          failed: progress.failed.length,
-        }))
-      } else {
-        notify(translate('已刷新分组「{group}」全部 {count} 个账户的交易历史。', {
-          group: group.name,
-          count: succeeded,
-        }))
+      if (!automatic) {
+        const succeeded = progress.completed - progress.failed.length
+        if (progress.cancelled) {
+          notify(translate('已取消剩余同步，已完成 {count} / {total} 个账户。', { count: succeeded, total: progress.total }))
+        } else if (progress.failed.length) {
+          notify(translate('已同步 {ok} / {total} 个账户的交易历史，{failed} 个失败。', {
+            ok: succeeded,
+            total: progress.total,
+            failed: progress.failed.length,
+          }))
+        } else {
+          notify(translate('已刷新分组「{group}」全部 {count} 个账户的交易历史。', {
+            group: group.name,
+            count: succeeded,
+          }))
+        }
       }
     } finally {
       groupRefreshProgress.value = null
@@ -1251,14 +1336,14 @@ export function createTradeWorkspace({
     }
   }
 
-  /** 分类 3 入口：手动刷新单账户或账户组的交易历史。 */
-  async function refreshTerminal() {
+  /** 分类 3 入口：单账户或账户组刷新交易历史数据（支持手动与定时自动刷新）。 */
+  async function refreshTerminal(automatic = false) {
     if (isGroupView.value) {
-      await refreshGroupHistory()
+      await refreshGroupHistory(automatic)
       return
     }
     try {
-      await refreshAccountHistory(library.activeId.value)
+      await refreshAccountHistory(library.activeId.value, { silent: automatic })
     } catch {
       // 错误已写入 refreshError
     }
@@ -1658,6 +1743,10 @@ export function createTradeWorkspace({
     flatBridgeAlerts,
     visibleBridgeAlerts,
     bridgeUpdateNoticeEnabled,
+    accountAutoRefreshEnabled,
+    historyAutoRefreshEnabled,
+    accountRefreshSeconds,
+    historyRefreshMinutes,
     outdatedBridgeNotices,
     visibleOutdatedBridgeNotices,
     dismissBridgeAlert,
