@@ -10,11 +10,15 @@ $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
 if ($hash -ne $manifest.windowsSha256) { throw 'Windows package checksum mismatch.' }
 Write-Output "Bridge $($manifest.version) SHA-256 $hash"
 
+function Request-LinuxScan([string]$Reason) {
+    if (!$AllowLinuxScan -or !$env:GITHUB_OUTPUT) { throw $Reason }
+    Write-Warning "$Reason A Linux scan is required before publication."
+    'scanner=clamav' | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+}
+
 $service = Get-Service -Name WinDefend -ErrorAction SilentlyContinue
 if (!$service -or $service.Status -ne 'Running') {
-    if (!$AllowLinuxScan -or !$env:GITHUB_OUTPUT) { throw 'Microsoft Defender is unavailable.' }
-    Write-Warning 'Defender is unavailable on this runner. A Linux scan is required before publication.'
-    'scanner=clamav' | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+    Request-LinuxScan 'Microsoft Defender is unavailable.'
     return
 }
 
@@ -22,15 +26,18 @@ $scanner = Join-Path $env:ProgramData 'Microsoft\Windows Defender\Platform\Curre
 if (!(Test-Path -LiteralPath $scanner)) {
     $scanner = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
 }
-$work = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("bridge-scan-" + [guid]::NewGuid()))
+# Defender can skip the hosted runner's entire user temp directory.
+$base = if ($env:GITHUB_ACTIONS -eq 'true') { $env:ProgramData } else { $env:TEMP }
+$work = New-Item -ItemType Directory -Path (Join-Path $base ("bridge-scan-" + [guid]::NewGuid()))
 $sample = Join-Path $work.FullName 'MetaTraderAnalyzerBridge.exe'
 try {
     Copy-Item -LiteralPath $exe -Destination $sample
     $result = & $scanner -Scan -ScanType 3 -File $sample
     $code = $LASTEXITCODE
     $result | Write-Output
-    # A skipped scan can also return zero. Fail closed on unrecognized results.
-    if ($code -ne 0 -or !($result -match 'found no threats\.|未发现威胁|未发现任何威胁')) {
+    # Only a confirmed skip with exit zero may be handed off to the other scanner.
+    $skipped = $result -contains "Scanning $sample was skipped."
+    if ($code -ne 0 -or (!$skipped -and !($result -match 'found no threats\.|未发现威胁|未发现任何威胁'))) {
         throw "Defender did not confirm a clean scan (exit $code)."
     }
     if ((Get-FileHash -LiteralPath $sample -Algorithm SHA256).Hash -ne $hash) {
@@ -43,4 +50,8 @@ try {
 if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $hash) {
     throw 'The executable changed during the scan.'
 }
-if ($env:GITHUB_OUTPUT) { 'scanner=defender' | Add-Content -LiteralPath $env:GITHUB_OUTPUT }
+if ($skipped) {
+    Request-LinuxScan 'Defender skipped the Windows executable.'
+} elseif ($env:GITHUB_OUTPUT) {
+    'scanner=defender' | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+}
