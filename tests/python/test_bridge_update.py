@@ -1,9 +1,11 @@
 import hashlib
 import io
+import ssl
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
+from urllib.error import URLError
 
 from bridge.bridge_release import BridgeUpdate, DOWNLOAD_BASE, VERSION, package_names, version_parts
 from bridge.local import bridge_update
@@ -36,7 +38,8 @@ class BridgeUpdateTests(unittest.TestCase):
         (path / bridge_update.INSTALLER).write_bytes(OLD)
         return path
 
-    def test_download_checks_integrity_and_never_edits_the_running_executable(self):
+    @patch.object(ssl.SSLContext, "load_default_certs", autospec=True)
+    def test_download_checks_integrity_and_never_edits_the_running_executable(self, load_default):
         progress = Mock()
         with patch.object(bridge_update.sys, "executable", str(self.executable)), \
                 patch.object(bridge_update, "urlopen", return_value=self.response(NEW)) as get:
@@ -44,6 +47,11 @@ class BridgeUpdateTests(unittest.TestCase):
             self.assertEqual(candidate.read_bytes(), NEW)
             self.assertEqual(candidate.parent.parent, self.root)
             self.assertEqual(get.call_args.args[0].full_url, self.release.url)
+            load_default.assert_called_once()
+            context = get.call_args.kwargs["context"]
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertGreater(context.cert_store_stats()["x509_ca"], 0)
             self.assertEqual(progress.call_args_list, [call(0, len(NEW)), call(len(NEW), len(NEW))])
             bridge_update.discard_update(candidate)
         self.assertEqual(list(self.root.iterdir()), [self.executable])
@@ -58,6 +66,16 @@ class BridgeUpdateTests(unittest.TestCase):
                 with patch.object(bridge_update, "urlopen", return_value=response), self.assertRaises(ValueError):
                     bridge_update.download_update(self.release, progress=Mock())
                 self.assertEqual(list(self.root.iterdir()), [self.executable])
+
+    def test_untrusted_download_is_not_retried_or_installed(self):
+        failure = URLError(ssl.SSLCertVerificationError("untrusted"))
+        with patch.object(bridge_update.sys, "executable", str(self.executable)), \
+                patch.object(bridge_update, "urlopen", side_effect=failure) as get:
+            with self.assertRaisesRegex(OSError, "certificate"):
+                bridge_update.download_update(self.release, progress=Mock())
+            get.assert_called_once()
+        self.assertEqual(list(self.root.iterdir()), [self.executable])
+        self.assertEqual(self.executable.read_bytes(), OLD)
 
     def test_worker_replaces_at_the_original_path_after_shutdown_and_cleans_previous_version(self):
         stage = self.staging()

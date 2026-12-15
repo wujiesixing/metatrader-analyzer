@@ -1,5 +1,7 @@
 import io
 import json
+import socket
+import ssl
 import subprocess
 import tempfile
 import unittest
@@ -25,6 +27,30 @@ class BridgeReleaseTests(unittest.TestCase):
         stream = io.BytesIO(json.dumps(manifest).encode("utf-8"))
         stream.geturl = lambda: url
         return stream
+
+    @patch.object(ssl.SSLContext, "load_default_certs", autospec=True)
+    @patch("bridge.bridge_release.urlopen")
+    def test_update_trusts_bundled_roots_even_with_empty_windows_store(self, open_url, load_default):
+        open_url.return_value = self.response(self.manifest)
+        check_for_update(DOWNLOAD_BASE)
+        load_default.assert_called_once()
+        context = open_url.call_args.kwargs["context"]
+        self.assertGreater(context.cert_store_stats()["x509_ca"], 0)
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+
+    @patch("bridge.bridge_release.urlopen")
+    def test_failure_messages_distinguish_tls_dns_and_timeout_without_leaking_details(self, open_url):
+        for reason, hint in (
+            (ssl.SSLCertVerificationError("private"), "certificate"),
+            (socket.gaierror("private"), "DNS"),
+            (TimeoutError("private"), "timed out"),
+        ):
+            with self.subTest(reason=reason):
+                open_url.side_effect = URLError(reason)
+                with self.assertRaisesRegex(UpdateCheckError, hint) as error:
+                    check_for_update(DOWNLOAD_BASE)
+                self.assertNotIn("private", str(error.exception))
 
     @patch("bridge.bridge_release.urlopen")
     def test_newer_production_release_offers_the_verified_portable_executable(self, open_url):

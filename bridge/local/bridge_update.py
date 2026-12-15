@@ -11,9 +11,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.error import URLError
 from urllib.request import Request, urlopen
 
-from bridge.bridge_release import DOWNLOAD_BASE, SHA256, VERSION, package_names, version_parts
+from bridge.bridge_release import (
+    DOWNLOAD_BASE, SHA256, VERSION, package_names, update_network_error, update_tls_context, version_parts,
+)
 
 
 STAGE_PREFIX = ".metatrader-analyzer-update-"
@@ -60,7 +63,7 @@ def download_update(release, *, progress):
     path = directory / DOWNLOAD
     try:
         request = Request(release.url, headers={"Accept": "application/octet-stream", "Cache-Control": "no-cache"})
-        with urlopen(request, timeout=20) as response, path.open("xb") as file:
+        with urlopen(request, timeout=20, context=update_tls_context()) as response, path.open("xb") as file:
             if response.geturl() != release.url:
                 raise ValueError("The bridge download was redirected.")
             raw_size = response.headers.get("Content-Length")
@@ -81,6 +84,8 @@ def download_update(release, *, progress):
         return path
     except (OSError, ValueError, HTTPException) as error:
         discard_update(path)
+        if isinstance(error, URLError):
+            raise OSError(update_network_error(error)) from error
         if isinstance(error, HTTPException):
             raise OSError("The bridge download was interrupted.") from error
         raise

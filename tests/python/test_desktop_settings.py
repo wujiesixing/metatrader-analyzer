@@ -118,15 +118,15 @@ class DesktopLifecycleTests(unittest.TestCase):
         release = SimpleNamespace(version="42.0.0")
         window = self.update_window()
         window.grab_current.return_value = object()
-        window.finish_update_check(release, False)
-        window.after.assert_called_once_with(250, window.finish_update_check, release, False)
+        window.finish_update_check(release, None)
+        window.after.assert_called_once_with(250, window.finish_update_check, release, None)
         window.grab_current.return_value = None
         window.offered_updates = {release.version}
-        window.finish_update_check(release, False)
+        window.finish_update_check(release, None)
         window.offer_update.assert_not_called()
         window.check_updates.get = lambda: False
         window.manual_check = True
-        window.finish_update_check(release, False)
+        window.finish_update_check(release, None)
         window.offer_update.assert_called_once_with(release)
 
     @patch("bridge.local.desktop.messagebox")
@@ -145,12 +145,15 @@ class DesktopLifecycleTests(unittest.TestCase):
         self.assertEqual(event, "update-checked")
         window.finish_update_check(*result)
         dialogs.showinfo.assert_called_once()
+        self.assertEqual(dialogs.showinfo.call_args.args[0], "Check for updates")
         self.assertFalse(window.checking_release)
         window.update_link.configure.assert_called_with(text="Check for updates", state="normal")
-        check.side_effect = UpdateCheckError()
+        check.side_effect = UpdateCheckError("Could not establish a secure connection to the update server.")
         self.desktop.start_update_check(window)
         window.finish_update_check(*window.events.get_nowait()[1])
-        dialogs.showwarning.assert_called_once()
+        dialogs.showwarning.assert_called_once_with(
+            "Check for updates", "Could not establish a secure connection to the update server.", parent=window,
+        )
         self.desktop.start_update_check(window, manual=False)
         window.finish_update_check(*window.events.get_nowait()[1])
         dialogs.showwarning.assert_called_once()

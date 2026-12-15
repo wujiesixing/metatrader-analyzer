@@ -2,8 +2,11 @@
 
 import json
 import re
+import socket
+import ssl
 from dataclasses import dataclass
 from http.client import HTTPException
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from bridge.branding import BRIDGE_FILE_STEM, BRIDGE_VERSION as VERSION, WEBSITE_URL
@@ -56,19 +59,46 @@ class UpdateCheckError(Exception):
     """The published version could not be verified."""
 
 
+def update_tls_context():
+    # The release publisher imports this module without the desktop dependencies.
+    import certifi
+
+    # Some VPS images have very few installed roots. Keep local trust as well.
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=certifi.where())
+    return context
+
+
+def update_network_error(error):
+    if isinstance(error, HTTPError):
+        return "The update server returned an HTTP error."
+    reason = error.reason if isinstance(error, URLError) else error
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return "Cannot verify the update server certificate. Check the system clock and network."
+    if isinstance(reason, ssl.SSLError):
+        return "Could not establish a secure connection to the update server."
+    if isinstance(reason, socket.gaierror):
+        return "Could not resolve the update server address. Check DNS."
+    if isinstance(reason, TimeoutError):
+        return "The update server timed out. Try again later."
+    return "Could not reach the update server. Check the network and proxy settings."
+
+
 def check_for_update(download_base):
     manifest_url = download_base + "manifest.json"
     request = Request(manifest_url, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
     try:
-        with urlopen(request, timeout=5) as response:
+        with urlopen(request, timeout=5, context=update_tls_context()) as response:
             if response.geturl() != manifest_url:
                 raise UpdateCheckError("Unexpected manifest redirect.")
             body = response.read(MANIFEST_LIMIT + 1)
         if len(body) > MANIFEST_LIMIT:
             raise UpdateCheckError("Oversized manifest.")
         manifest = json.loads(body)
-    except (OSError, HTTPException, ValueError, RecursionError) as error:
-        raise UpdateCheckError("Could not read the update manifest.") from error
+    except (OSError, HTTPException) as error:
+        raise UpdateCheckError(update_network_error(error)) from error
+    except (ValueError, RecursionError) as error:
+        raise UpdateCheckError("Invalid update manifest.") from error
 
     if not isinstance(manifest, dict):
         raise UpdateCheckError("Invalid update manifest.")

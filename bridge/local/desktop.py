@@ -1225,27 +1225,27 @@ class ReaderWindow(tk.Tk):
         def check():
             try:
                 release = check_for_update(DOWNLOAD_BASE)
-            except UpdateCheckError:
-                self.events.put(("update-checked", (None, True)))
+            except UpdateCheckError as error:
+                self.events.put(("update-checked", (None, str(error))))
             else:
-                self.events.put(("update-checked", (release, False)))
+                self.events.put(("update-checked", (release, None)))
 
         try:
             Thread(target=check, daemon=True).start()
         except RuntimeError:
-            self.finish_update_check(None, True)
+            self.finish_update_check(None, "Could not check for updates. Try again later.")
 
-    def finish_update_check(self, release, failed):
+    def finish_update_check(self, release, error):
         if self.grab_current():
-            self.after(250, self.finish_update_check, release, failed)
+            self.after(250, self.finish_update_check, release, error)
             return
         manual = self.manual_check
         self.checking_release = self.manual_check = False
         self.refresh_update_link()
-        title = self.t("Bridge update")
-        if failed:
+        title = self.t("Check for updates")
+        if error:
             if manual:
-                messagebox.showwarning(title, self.t("Could not check for updates. Try again later."), parent=self)
+                messagebox.showwarning(title, self.t(error), parent=self)
         elif not release:
             if manual:
                 messagebox.showinfo(title, self.t("No newer version found. Current version: {version}", version=VERSION),
@@ -1267,7 +1267,7 @@ class ReaderWindow(tk.Tk):
         self.lift()
 
         self.update_dialog = dialog = tk.Toplevel(self)
-        dialog.title(self.t("Bridge update"))
+        dialog.title(self.t("Check for updates"))
         dialog.transient(self)
         dialog.resizable(False, False)
         panel = ttk.Frame(dialog, style="Card.TFrame", padding=18)
