@@ -102,20 +102,79 @@ class DesktopLifecycleTests(unittest.TestCase):
         window.minimize.assert_called_once()
         window.exit.assert_not_called()
 
+    def update_window(self):
+        window = SimpleNamespace(
+            check_updates=Mock(get=lambda: True), checking_release=False, manual_check=False,
+            update_in_progress=False, update_dialog=None, offered_updates=set(), events=SimpleQueue(),
+            update_link=Mock(), grab_current=Mock(return_value=None), after=Mock(), offer_update=Mock(),
+            launcher=Mock(), t=lambda text, **fields: text.format(**fields),
+        )
+        window.refresh_update_link = self.desktop.refresh_update_link.__get__(window)
+        window.finish_update_check = self.desktop.finish_update_check.__get__(window)
+        return window
+
+    @patch.object(sys, "frozen", True, create=True)
     def test_update_prompt_waits_for_an_open_dialog_and_skips_seen_versions(self):
         release = SimpleNamespace(version="42.0.0")
-        window = SimpleNamespace(check_updates=Mock(get=lambda: True), update_dialog=None, offered_updates=set(),
-                                 grab_current=Mock(return_value=object()), after=Mock(), offer_update=Mock())
-        self.desktop.offer_update(window, release)
-        window.after.assert_called_once_with(250, window.offer_update, release)
-        self.assertEqual(window.offered_updates, set())
-
-        window.after.reset_mock()
-        window.grab_current.reset_mock()
+        window = self.update_window()
+        window.grab_current.return_value = object()
+        window.finish_update_check(release, False)
+        window.after.assert_called_once_with(250, window.finish_update_check, release, False)
+        window.grab_current.return_value = None
         window.offered_updates = {release.version}
-        self.desktop.offer_update(window, release)
-        window.after.assert_not_called()
-        window.grab_current.assert_not_called()
+        window.finish_update_check(release, False)
+        window.offer_update.assert_not_called()
+        window.check_updates.get = lambda: False
+        window.manual_check = True
+        window.finish_update_check(release, False)
+        window.offer_update.assert_called_once_with(release)
+
+    @patch("bridge.local.desktop.messagebox")
+    @patch("bridge.local.desktop.check_for_update", return_value=None)
+    @patch("bridge.local.desktop.Thread", side_effect=lambda *, target, daemon: Mock(start=target))
+    def test_manual_check_joins_startup_check_and_reports_success_or_error(self, thread, check, dialogs):
+        from bridge.bridge_release import UpdateCheckError
+        window = self.update_window()
+        self.desktop.start_update_check(window, manual=False)
+        self.desktop.start_update_check(window)
+        self.desktop.start_update_check(window)
+        check.assert_called_once()
+        self.assertTrue(window.checking_release)
+        window.update_link.configure.assert_called_with(text="Checking for updates…", state="disabled")
+        event, result = window.events.get_nowait()
+        self.assertEqual(event, "update-checked")
+        window.finish_update_check(*result)
+        dialogs.showinfo.assert_called_once()
+        self.assertFalse(window.checking_release)
+        window.update_link.configure.assert_called_with(text="Check for updates", state="normal")
+        check.side_effect = UpdateCheckError()
+        self.desktop.start_update_check(window)
+        window.finish_update_check(*window.events.get_nowait()[1])
+        dialogs.showwarning.assert_called_once()
+        self.desktop.start_update_check(window, manual=False)
+        window.finish_update_check(*window.events.get_nowait()[1])
+        dialogs.showwarning.assert_called_once()
+        window.update_in_progress = True
+        self.desktop.start_update_check(window)
+        self.assertEqual(thread.call_count, 3)
+
+    @patch("bridge.local.desktop.Thread", side_effect=lambda *, target, daemon: Mock(start=target))
+    @patch("bridge.local.desktop.download_update")
+    def test_antivirus_block_is_not_installed(self, download, _thread):
+        error = OSError("blocked")
+        error.winerror = 225
+        download.side_effect = error
+        window = self.update_window()
+        window.update_later, window.update_now, window.update_note, window.update_progress = Mock(), Mock(), Mock(), Mock()
+        window.update_heading, window.update_summary, window.update_note_label = Mock(), Mock(), Mock()
+        self.desktop.begin_update(window, Mock())
+        event, detail = window.events.get_nowait()
+        self.assertEqual(event, "update-blocked")
+        self.desktop.update_failed(window, detail, blocked=True)
+        self.assertIn("Do not restore", window.update_summary.configure.call_args.kwargs["text"])
+        window.update_now.pack_forget.assert_called_once()
+        window.update_later.configure.assert_called_once_with(text="Close")
+        window.launcher.install_update.assert_not_called()
 
     @patch("bridge.local.desktop.Thread", side_effect=lambda *, target, daemon: Mock(start=target))
     @patch("bridge.local.desktop.discard_update")
@@ -132,7 +191,7 @@ class DesktopLifecycleTests(unittest.TestCase):
 
         download.side_effect = stage
         window = SimpleNamespace(update_in_progress=False, update_later=Mock(), update_now=Mock(),
-                                 update_note=Mock(), update_progress=Mock(), t=lambda text: text,
+                                 update_note=Mock(), update_note_label=Mock(), update_progress=Mock(), t=lambda text: text,
                                  launcher=launcher, events=SimpleQueue())
 
         self.desktop.begin_update(window, release)

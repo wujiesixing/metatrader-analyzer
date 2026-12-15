@@ -52,31 +52,33 @@ class BridgeUpdate:
     sha256: str
 
 
+class UpdateCheckError(Exception):
+    """The published version could not be verified."""
+
+
 def check_for_update(download_base):
     manifest_url = download_base + "manifest.json"
     request = Request(manifest_url, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
     try:
         with urlopen(request, timeout=5) as response:
             if response.geturl() != manifest_url:
-                return None
+                raise UpdateCheckError("Unexpected manifest redirect.")
             body = response.read(MANIFEST_LIMIT + 1)
         if len(body) > MANIFEST_LIMIT:
-            return None
+            raise UpdateCheckError("Oversized manifest.")
         manifest = json.loads(body)
-    except (OSError, HTTPException, ValueError):
-        return None
+    except (OSError, HTTPException, ValueError, RecursionError) as error:
+        raise UpdateCheckError("Could not read the update manifest.") from error
 
     if not isinstance(manifest, dict):
-        return None
+        raise UpdateCheckError("Invalid update manifest.")
     version = manifest.get("version")
     published = version_parts(version)
-    if published is None or published <= version_parts(VERSION):
-        return None
-
-    filename = package_names(version)["windows"]
+    filename = FIXED_PACKAGES["windows"]
     digest = manifest.get("windowsSha256")
-    if manifest.get("profile") == "production" and manifest.get("windows") == filename and (
-        isinstance(digest, str) and SHA256.fullmatch(digest)
-    ):
-        return BridgeUpdate(version, download_base + filename, digest)
-    return None
+    if (published is None or manifest.get("profile") != "production" or manifest.get("windows") != filename
+            or not isinstance(digest, str) or not SHA256.fullmatch(digest)):
+        raise UpdateCheckError("Invalid release metadata.")
+    if published <= version_parts(VERSION):
+        return None
+    return BridgeUpdate(version, download_base + filename, digest)

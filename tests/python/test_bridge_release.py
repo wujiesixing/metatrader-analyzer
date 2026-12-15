@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import URLError
 
-from bridge.bridge_release import BridgeUpdate, VERSION, check_for_update, package_names, remove_previous_packages
+from bridge.bridge_release import BridgeUpdate, UpdateCheckError, VERSION, check_for_update, package_names, remove_previous_packages
 from scripts.publish_bridge import publish_release, release_assets
 
 
@@ -44,14 +44,18 @@ class BridgeReleaseTests(unittest.TestCase):
             self.assertIsNone(check_for_update(DOWNLOAD_BASE))
 
     @patch("bridge.bridge_release.urlopen")
-    def test_corrupt_or_redirected_manifests_and_offline_checks_are_ignored(self, open_url):
-        for fields in ({"windows": "my-backup.exe"}, {"windowsSha256": None}, {"profile": "development"}):
+    def test_invalid_manifests_and_offline_checks_are_distinct_from_no_update(self, open_url):
+        for fields in ({"windows": "my-backup.exe"}, {"windowsSha256": None}, {"profile": "development"},
+                       {"version": "broken"}, {"version": VERSION, "windowsSha256": ""}):
             open_url.return_value = self.response({**self.manifest, **fields})
-            self.assertIsNone(check_for_update(DOWNLOAD_BASE))
+            with self.subTest(fields=fields), self.assertRaises(UpdateCheckError):
+                check_for_update(DOWNLOAD_BASE)
         open_url.return_value = self.response(self.manifest, "https://other.example/manifest.json")
-        self.assertIsNone(check_for_update(DOWNLOAD_BASE))
+        with self.assertRaises(UpdateCheckError):
+            check_for_update(DOWNLOAD_BASE)
         open_url.side_effect = URLError("offline")
-        self.assertIsNone(check_for_update(DOWNLOAD_BASE))
+        with self.assertRaises(UpdateCheckError):
+            check_for_update(DOWNLOAD_BASE)
 
     def test_build_cleanup_keeps_current_packages_and_unrelated_files(self):
         keep = {*package_names(VERSION).values(), "my-backup.exe", "manifest.json"}

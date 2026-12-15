@@ -74,13 +74,13 @@ MetaTrader Analyzer Bridge 首次使用时自动生成配对码，通过当前 W
 
 同时存在 MT4 和 MT5 的默认前缀时，启动器优先选 MT5。要连接单独前缀中的 MT4，或使用自定义 Wine 安装，可通过 `WINEPREFIX` 和 `METATRADER_ANALYZER_BRIDGE_WINE` 指定。 [MT4 macOS 安装说明](https://www.metatrader4.com/en/trading-platform/help/userguide/install_mac) · [MT4 Linux 安装说明](https://www.metatrader4.com/en/trading-platform/help/userguide/install_linux) · [MT5 macOS 安装说明](https://www.metatrader5.com/en/terminal/help/start_advanced/install_mac) · [MT5 Linux 安装说明](https://www.metatrader5.com/en/terminal/help/start_advanced/install_linux)
 
-Windows 程序的下载记录较少时，Edge 可能显示 SmartScreen 提示。请核对文件来自项目网站或 GitHub 仓库的 Releases，再选择保留。 [GitHub Releases](https://github.com/wujiesixing/metatrader-analyzer/releases) · [Microsoft SmartScreen 说明](https://support.microsoft.com/zh-cn/edge/how-can-smartscreen-help-protect-me-in-microsoft-edge)
+**下载安全**　Edge 的「很少有人下载」属于信誉提示。如果 Defender 报告木马或已拦截威胁，请停止安装，保留隔离或删除状态，不要恢复文件或关闭防护。记录检测名称、时间、下载网址和版本，向维护者报告。请勿在公开反馈中包含账号、配对码或 VPS 信息。[Microsoft 防护历史记录](https://support.microsoft.com/en-us/windows/security/windows-security/protection-history-in-the-windows-security-app) · [提交检测结果复核](https://learn.microsoft.com/defender-xdr/submission-guide)
 
 「登录系统后启动」「最小化到系统托盘」和「启动时检查更新」默认勾选。开启「自动启动选中的 MT4/MT5」后，打开 MetaTrader Analyzer Bridge 或点「启动桥接」时，程序会打开已勾选且尚未运行的终端。每个终端会加载自己的设置和已保存的登录状态。
 
 首次打开 MetaTrader Analyzer Bridge 时，桥接处于停止状态。之后打开程序或登录系统时，会恢复上次成功启动或主动停止的状态。开启「最小化到系统托盘」后，桥接运行或停止时都显示托盘图标，最小化或关闭窗口会收进托盘。用托盘菜单的「退出」结束程序，下次启动会恢复退出前的桥接状态。
 
-桌面程序发现新版本时，确认更新即可下载并校验新版程序。程序随后关闭，在原位置替换后重新打开。如果新版启动失败，更新器会尝试恢复旧程序。文件名保持不变，程序内显示已安装的版本。使用 Wine 时，原启动器仍会在同一 Wine 前缀中打开桥接。
+点击桌面程序右下角的「检查更新」可随时手动检查，即使已关闭「启动时检查更新」或先前选择了「稍后」。发现新版本后，点击「立即更新」才会下载。程序核对下载清单中的 SHA-256 后，在原位置替换并重启。如果新版启动失败，更新器会尝试恢复旧程序。使用 Wine 时，原启动器仍会在同一 Wine 前缀中打开桥接。哈希一致只能确认文件与清单相符，不能排除安全风险。
 
 从 1.1.0 或更早版本升级时，需手动下载新版，从托盘退出旧程序，再打开新版。之后可在程序内更新。独立 Python 脚本和源码仍需手动更新。再次打开桌面程序会唤回已有窗口。手动移动程序后，从新位置打开并启动桥接即可更新自启动路径。
 

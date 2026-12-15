@@ -18,6 +18,8 @@ jobs:
   bridge-packages:
     if: github.ref == 'refs/heads/main' || github.ref_type == 'tag'
     runs-on: windows-latest
+    outputs:
+      scanner: ${{ steps.scan.outputs.scanner }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,6 +33,9 @@ jobs:
           python -m pip install --only-binary=:all: -r bridge/requirements-build.txt
       - run: python -m unittest discover -s tests/python
       - run: python scripts/package_bridge.py --profile production
+      - name: Verify Windows checksum and scan with Defender
+        id: scan
+        run: ./scripts/scan_bridge.ps1 -AllowLinuxScan
       - uses: actions/upload-artifact@v6
         with:
           name: metatrader-analyzer-bridge
@@ -39,9 +44,38 @@ jobs:
           compression-level: 0
           overwrite: true
 
+  verify-packages:
+    needs: bridge-packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: metatrader-analyzer-bridge
+          path: public/bridge-downloads/
+      - name: Scan packages when the Windows runner lacks Defender
+        if: needs.bridge-packages.outputs.scanner != 'defender'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clamav
+          db=$(mktemp -d)
+          sudo chown clamav:clamav "$db"
+          sudo freshclam --datadir="$db" --log="$db/freshclam.log"
+          sudo chown -R "$(id -u):$(id -g)" "$db"
+          clamscan --database="$db" --max-filesize=160M --max-scansize=512M --recursive public/bridge-downloads/
+      - name: Check production manifest and executable checksum
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from scripts.publish_bridge import VERSION, release_assets
+          release_assets(Path("public/bridge-downloads"), f"v{VERSION}")
+          PY
+
   website:
     if: github.ref == 'refs/heads/main'
-    needs: bridge-packages
+    needs: verify-packages
     uses: ./.github/workflows/deploy-pages.yml
     permissions:
       contents: read
@@ -51,7 +85,7 @@ jobs:
   release:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    needs: bridge-packages
+    needs: verify-packages
     permissions:
       contents: write
     steps:
