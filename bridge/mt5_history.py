@@ -127,29 +127,47 @@ def current_account(account):
     return None
 
 
+class HistoryReadError(Exception):
+    """Only expose the failing operation and numeric diagnostics to the paired client."""
+
+    def __init__(self, stage, **details):
+        super().__init__(stage)
+        self.details = {"stage": stage, **details}
+
+
 def read_history(mt5, now, check=None, *, since=None):
+    def query(stage, method, *args, count=False):
+        try:
+            value = method(*args)
+        except (OSError, ValueError, OverflowError, SystemError) as exc:
+            raise HistoryReadError(stage) from exc
+        failed = (type(value) is not int or value < 0) if count else value is None
+        details = {}
+        if failed:
+            # account_info() and terminal_info() overwrite this thread's SDK error.
+            try:
+                code = mt5.last_error()[0]
+                if type(code) is int and code < 0:
+                    details["sdkCode"] = code
+            except (AttributeError, IndexError, TypeError, OSError, ValueError, SystemError):
+                pass
+        if check:
+            check()
+        if failed:
+            raise HistoryReadError(stage, **details)
+        return value
+
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     start = datetime.fromtimestamp(since, timezone.utc) if since is not None else epoch
     # Include the current trading day on terminals using a different server clock.
     until = now + timedelta(days=1)
-    orders = mt5.history_orders_get(start, until)
-    if check:
-        check()
-    deals = mt5.history_deals_get(start, until)
-    if check:
-        check()
-    positions = mt5.positions_get()
-    if check:
-        check()
-    if orders is None or deals is None or positions is None:
-        return None
+    orders = query("orders", mt5.history_orders_get, start, until)
+    deals = query("deals", mt5.history_deals_get, start, until)
+    positions = query("positions", mt5.positions_get)
     # Count the entire available history even when only returning the overlap.
-    order_count = mt5.history_orders_total(epoch, until)
-    if check:
-        check()
-    deal_count = mt5.history_deals_total(epoch, until)
-    if type(order_count) is not int or type(deal_count) is not int or min(order_count, deal_count) < 0:
-        return None
-    if since is None and (len(orders) != order_count or len(deals) != deal_count):
-        return None
+    order_count = query("orders_total", mt5.history_orders_total, epoch, until, count=True)
+    deal_count = query("deals_total", mt5.history_deals_total, epoch, until, count=True)
+    for stage, rows, total in (("orders", orders, order_count), ("deals", deals, deal_count)):
+        if len(rows) > total or (since is None and len(rows) != total):
+            raise HistoryReadError(stage, expected=total, received=len(rows))
     return (orders, deals, positions), {"ordersTotal": order_count, "dealsTotal": deal_count}

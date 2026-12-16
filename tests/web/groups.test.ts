@@ -229,6 +229,48 @@ test('仅获取终端账户和更新成员会同步自动组，状态和交易�
   assert.deepEqual(paths, [])
 })
 
+test('更新成员后手动读取历史，409 显示失败环节，保留对应账户的历史并继续同步其他成员', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const a = { id: 'a', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'Broker', status: 'ready', checkedAt: 10 }
+  const b = { ...a, id: 'b', label: 'MT5-2', login: '102' }
+  let sources = [a, b]
+  const reads: string[] = []
+  let failure: Record<string, unknown> | undefined
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = new URL(String(input))
+    if (url.pathname === '/v1/sources') {
+      return Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources })
+    }
+    const source = sources.find((s) => url.pathname === '/v1/sources/' + s.id + '/snapshot')!
+    reads.push(source.id)
+    if (source.login === a.login && failure) {
+      return Response.json({ code: 'history_unavailable', ...failure }, { status: 409 })
+    }
+    return Response.json({ bridgeId: bridgeIdA, sourceId: source.id, platform: source.platform, captured: 400,
+      snapshot: mt5Snapshot(source.login, source.server, 1234) })
+  })
+  const w = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
+  assert.ok(await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: codeA, remember: true }))
+  const group = w.activeAccountId.value
+  await w.refreshTerminal()
+  sources = [{ ...a, id: 'rebound' }, b]
+  reads.length = 0
+  assert.ok(await w.refreshGroupMembers(group))
+  failure = { stage: 'deals', expected: 7, received: 6 }
+  await w.refreshTerminal()
+  assert.deepEqual(reads, ['rebound', 'b'])
+  assert.match(w.activeRefreshError.value, /历史成交.*7.*6/)
+  await w.switchAccount(terminalAccountId(a))
+  failure = { stage: 'positions', sdkCode: -10005 }
+  await w.refreshTerminal()
+  assert.match(w.activeRefreshError.value, /当前持仓.*-10005/)
+  assert.equal(w.report.value?.balance, 1234)
+  failure = undefined
+  await w.refreshTerminal()
+  assert.equal(w.activeRefreshError.value, '')
+})
+
 test('移除空账户需确认，保留连接，重新获取后恢复。移除连接只解散自动组', async (t) => {
   const scope = effectScope()
   const previousFetch = globalThis.fetch

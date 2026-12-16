@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from bridge.branding import BRIDGE_VERSION
+from bridge.mt5_history import HistoryReadError
 from bridge.remote.terminal_reader import SOURCE_ID
 
 
@@ -291,7 +292,12 @@ class RemoteReader:
         async with self.read_slots:
             if self.sources.get(source.id) is not source:
                 return 404, b"", []
-            state, snapshot = await asyncio.to_thread(self.terminals.snapshot, source, since=since)
+            try:
+                state, snapshot = await asyncio.to_thread(self.terminals.snapshot, source, since=since)
+            except HistoryReadError as error:
+                return 409, encode_json({
+                    "code": "history_unavailable", "bridgeVersion": BRIDGE_VERSION, **error.details,
+                }), []
             extra_headers = []
             if snapshot is None:
                 status, data = 409, {"code": state, "bridgeVersion": BRIDGE_VERSION}

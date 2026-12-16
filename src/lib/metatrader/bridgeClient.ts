@@ -79,6 +79,29 @@ export function bridgeStatus(status: string) {
     errors[status] ?? '交易数据暂时不可用。')
 }
 
+function historyFailure(data: Record<string, unknown>) {
+  const stages: Record<string, string> = {
+    orders: '历史订单',
+    deals: '历史成交',
+    positions: '当前持仓',
+    orders_total: '历史订单总数',
+    deals_total: '历史成交总数',
+  }
+  const { stage, expected, received, sdkCode } = data
+  if (stage === 'conversion') return translate('MT5 历史数据转换失败，已保留原数据。')
+  if (typeof stage !== 'string' || !Object.hasOwn(stages, stage)) return bridgeStatus('history_unavailable')
+  const item = translate(stages[stage])
+  if ((stage === 'orders' || stage === 'deals') &&
+      typeof expected === 'number' && Number.isSafeInteger(expected) && expected >= 0 &&
+      typeof received === 'number' && Number.isSafeInteger(received) && received >= 0) {
+    return translate('MT5 {item}数量不一致，终端共 {expected} 条，读到 {received} 条。已保留原数据，请稍后重试。', {
+      item, expected, received,
+    })
+  }
+  const detail = typeof sdkCode === 'number' && Number.isSafeInteger(sdkCode) && sdkCode < 0 ? ` (SDK ${sdkCode})` : ''
+  return translate('MT5 {item}读取失败{detail}。已保留原数据，请稍后重试。', { item, detail })
+}
+
 export function parseBridgeVersion(value: unknown): string | undefined {
   return typeof value === 'string' && semver.test(value.trim()) ? value.trim() : undefined
 }
@@ -301,6 +324,7 @@ async function bridgeRequest(
   const bridgeVersion = (isRecord(data) ? parseBridgeVersion(data.bridgeVersion) : undefined) ?? headerVersion
   if (!response.ok) {
     const code = isRecord(data) && typeof data.code === 'string' ? data.code : undefined
+    if (code === 'history_unavailable' && isRecord(data)) throw new BridgeError(historyFailure(data), code)
     throw new BridgeError(translate(code && Object.hasOwn(errors, code) ? errors[code] : '连接桥接失败。'), code)
   }
   return { status: response.status, headers: response.headers, data, bridgeVersion }

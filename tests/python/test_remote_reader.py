@@ -54,6 +54,9 @@ class QueryAPI:
     def account_info(self):
         return self.accounts[self.active]
 
+    def last_error(self):
+        return (-1, "Fixture error")
+
     def history_orders_total(self, start, end):
         return 0
 
@@ -489,6 +492,46 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(self.api, "history_orders_total", return_value=bad_count):
                 status, _, data = await self.request(route)
                 self.assertEqual((status, data["code"]), (409, "history_unavailable"))
+
+    async def test_roster_ready_then_history_becomes_consistent_on_retry(self):
+        path = f"{BRIDGE_ROUTE}/{self.a.id}/snapshot"
+        self.assertEqual((await self.request())[2]["sources"][0]["status"], "ready")
+        with patch.object(self.api, "history_deals_total", side_effect=[1, 0]) as count:
+            status, _, result = await self.request(path)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["snapshot"]["dealsTotal"], 0)
+        self.assertEqual(count.call_args_list[0], count.call_args_list[1])
+        self.assertEqual([kind for _, kind in self.api.history_calls], ["orders", "deals", "positions"] * 2)
+
+    async def test_failed_read_returns_only_safe_stage_and_numeric_diagnostics(self):
+        path = f"{BRIDGE_ROUTE}/{self.a.id}/snapshot"
+        with patch.object(self.api, "history_deals_total", return_value=7) as count:
+            status, _, result = await self.request(path, extra_headers=[(b"if-none-match", b"*")])
+        self.assertEqual(count.call_count, 2)
+        self.assertEqual(status, 409)
+        self.assertEqual(result, {"code": "history_unavailable", "bridgeVersion": BRIDGE_VERSION,
+                                  "stage": "deals", "expected": 7, "received": 0})
+        with patch.object(self.api, "positions_get", return_value=None), \
+                patch.object(self.api, "last_error", return_value=(-10005, "private terminal path")):
+            status, _, result = await self.request(path)
+        self.assertEqual(status, 409)
+        self.assertEqual(result, {"code": "history_unavailable", "bridgeVersion": BRIDGE_VERSION,
+                                  "stage": "positions", "sdkCode": -10005})
+
+    async def test_retry_preserves_delta_window_and_rejects_account_change(self):
+        path = f"{BRIDGE_ROUTE}/{self.a.id}/snapshot"
+        with patch.object(self.api, "history_orders_get", side_effect=[None, ()]) as orders:
+            status, _, result = await self.request(path, query=b"since=1765000000")
+        self.assertEqual((status, result["snapshot"]["since"]), (200, 1765000000))
+        self.assertEqual(orders.call_args_list[0], orders.call_args_list[1])
+        def change_account(_delay):
+            self.api.accounts[self.a.terminal].login = 456
+        with patch.object(self.api, "history_orders_get", return_value=None) as orders, \
+                patch("bridge.remote.terminal_reader.time.sleep", side_effect=change_account):
+            status, _, result = await self.request(path)
+        self.assertEqual((status, result["code"]), (409, "account_mismatch"))
+        self.assertEqual(orders.call_count, 1)
+        self.assertIsNone(self.api.active)
 
     async def test_mt5_snapshot_does_not_follow_redirected_data_folder(self):
         registered = Path(self.a.data_path)

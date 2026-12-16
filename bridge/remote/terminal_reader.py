@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from bridge.branding import BRIDGE_FILE_STEM, MT4_READER_VERSION
-from bridge.mt5_history import account_payload, current_account, read_history, snapshot_payload, timestamp
+from bridge.mt5_history import HistoryReadError, account_payload, current_account, read_history, snapshot_payload, timestamp
 from bridge.remote.windows_terminals import prevent_terminal_launch, running_terminals, terminal_started_at
 from bridge.windows_processes import process_image
 
@@ -673,18 +673,33 @@ class ReadOnlyTerminals:
 
                 self.check_process(executable, pid)
                 now = datetime.now(timezone.utc)
-                rows = read_history(self.api, now, check_account, since=since)
+                started = time.monotonic()
+                try:
+                    rows = read_history(self.api, now, check_account, since=since)
+                except HistoryReadError:
+                    # A terminal can finish loading history between the list and count calls.
+                    # Retry the complete set once, pinned to the original PID, account and range.
+                    self.check_process(executable, pid)
+                    check_account()
+                    if time.monotonic() - started >= 10:
+                        raise
+                    time.sleep(0.35)
+                    self.check_process(executable, pid)
+                    check_account()
+                    rows = read_history(self.api, now, check_account, since=since)
                 account = check_account()
                 self.check_process(executable, pid)
             # SDK results are materialized. Release the one-process IPC lock
             # before converting potentially large histories to report tables.
-            if rows is None:
-                return "history_unavailable", None
             history, totals = rows
             captured = now.timestamp()
+            try:
+                snapshot = snapshot_payload(account, *history, captured, since=since)
+            except (ValueError, OverflowError, OSError) as error:
+                raise HistoryReadError("conversion") from error
             return "ready", {
                 "captured": int(captured),
-                "snapshot": snapshot_payload(account, *history, captured, since=since) | totals,
+                "snapshot": snapshot | totals,
             }
         except TerminalError as error:
             if error.code != "history_unavailable":
@@ -704,6 +719,7 @@ def open_windows_reader():
         shutdown=MetaTrader5.shutdown,
         terminal_info=MetaTrader5.terminal_info,
         account_info=MetaTrader5.account_info,
+        last_error=MetaTrader5.last_error,
         history_orders_total=MetaTrader5.history_orders_total,
         history_deals_total=MetaTrader5.history_deals_total,
         history_orders_get=MetaTrader5.history_orders_get,
