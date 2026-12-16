@@ -536,7 +536,7 @@ class ReadOnlyTerminals:
                 status = "account_mismatch"
         return status
 
-    def roster(self, sources, *, allow_stale=True):
+    def roster(self, sources, *, allow_stale=True, changed_accounts=None):
         """Inspect terminal/account health and lightweight live balance without blocking concurrent readers."""
         sources = tuple(sources)
         try:
@@ -615,6 +615,11 @@ class ReadOnlyTerminals:
                 )
                 if fresh:
                     status = self._source_health_status(source, sample)
+                    # Only the desktop can replace a binding. Keep the new identity and
+                    # local paths out of the old account's public roster entry.
+                    if (changed_accounts is not None and status == "account_mismatch"
+                            and sample.status == "ready" and sample.valid_until > now):
+                        changed_accounts[source.id] = sample
                     identity = sample.identity
                     checked_at = sample.checked_at
                     if status == "ready":

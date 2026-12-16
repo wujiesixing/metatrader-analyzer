@@ -216,7 +216,7 @@ function commitNumberInput(event: KeyboardEvent) {
       <div>
         <h2 id="saved-data-heading">{{ translate('数据与分组') }}</h2>
         <p class="panel-lead">
-          {{ translate('自动组仅在获取终端账户或更新成员时同步。手动组可自由组合账户和报告。') }}
+          {{ translate('自动组随账户刷新同步成员，也可手动更新。手动组可自由组合账户和报告。') }}
         </p>
       </div>
       <div class="saved-data-header-actions">

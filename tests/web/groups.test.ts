@@ -51,6 +51,9 @@ test('默认每分钟更新账户、每十分钟同步历史，后台标签页�
   })
   const timers = t.mock.method(globalThis, 'setInterval', () => 1)
   const paths: string[] = []
+  const first = { id: 't1', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'A', status: 'ready', checkedAt: 10 }
+  const second = { ...first, id: 't2', label: 'MT5-2', login: '102' }
+  let sources = [first]
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     const path = new URL(input).pathname
     paths.push(path)
@@ -60,7 +63,7 @@ test('默认每分钟更新账户、每十分钟同步历史，后台标签页�
     }
     return Response.json({
       bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1,
-      sources: [{ id: 't1', label: 'MT5', platform: 'mt5', login: '101', server: 'A', status: 'ready', checkedAt: 10 }],
+      sources,
     })
   })
   const storage = browserStorage()
@@ -74,15 +77,19 @@ test('默认每分钟更新账户、每十分钟同步历史，后台标签页�
   assert.ok(tick)
   assert.equal(interval, 60_000)
   paths.length = 0
+  sources = [second, first]
   tab.visibilityState = 'hidden'
   tick()
   historyTick()
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(paths, [])
+  assert.equal(w.savedGroups.value.length, 0)
   tab.visibilityState = 'visible'
   tick()
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(paths, ['/v1/sources'])
+  assert.deepEqual(w.savedGroups.value[0].accountIds, [first, second].map(terminalAccountId))
+  assert.equal(w.activeAccountId.value, terminalAccountId(first))
   historyTick()
   await new Promise<void>((resolve, reject) => {
     const deadline = Date.now() + 5000
@@ -161,7 +168,7 @@ test('连接首次获取至少两个不同账户时建组，自动组禁止手�
   assert.equal(w.savedAccounts.value.length, 2)
 })
 
-test('仅获取终端账户和更新成员会同步自动组，状态和交易刷新不会改变分组', async (t) => {
+test('账户刷新自动同步成员，保留手动组和历史，交易历史刷新不改变分组', async (t) => {
   const scope = effectScope()
   const previousFetch = globalThis.fetch
   t.after(() => { scope.stop(); globalThis.fetch = previousFetch })
@@ -190,9 +197,8 @@ test('仅获取终端账户和更新成员会同步自动组，状态和交易�
   assert.ok(await connect())
   const groupId = w.activeAccountId.value
   const ids = () => w.settingsGroups.value.find((g) => g.id === groupId)?.accountIds
-  sources = [b, c]
-  await w.checkTerminalStatus()
   await w.refreshTerminal()
+  sources = [b, c]
   await w.refreshTerminal(true)
   assert.deepEqual(ids(), [a, b].map(terminalAccountId))
   assert.equal(w.savedAccounts.value.length, 2)
@@ -201,32 +207,97 @@ test('仅获取终端账户和更新成员会同步自动组，状态和交易�
   paths.length = 0
   assert.equal(await w.refreshGroupMembers(manual.id), false)
   assert.deepEqual(paths, [])
-  assert.ok(await w.refreshGroupMembers(groupId))
+  await w.checkTerminalStatus()
   assert.deepEqual(paths, ['/v1/sources'])
   assert.deepEqual(ids(), [b, c].map(terminalAccountId))
   assert.match(w.notice.value, /新增 1 个，移出 1 个/)
   assert.equal(w.activeAccountId.value, manual.id)
   assert.deepEqual(w.activeGroup.value?.accountIds, [terminalAccountId(a)])
+  assert.equal(w.savedAccounts.value.find((account) => account.id === terminalAccountId(a))?.detached, true)
+  const previousNotice = w.notice.value
+  const write = t.mock.method(storage, 'setItem')
+  await w.checkTerminalStatus()
+  assert.equal(write.mock.callCount(), 0)
+  assert.equal(w.notice.value, previousNotice)
   assert.ok(await w.refreshGroupMembers(groupId))
   assert.match(w.notice.value, /成员无变化/)
   unavailable = true
+  await w.checkTerminalStatus()
+  assert.deepEqual(ids(), [b, c].map(terminalAccountId))
   assert.equal(await w.refreshGroupMembers(groupId), false)
   assert.ok(w.notice.value)
   assert.deepEqual(ids(), [b, c].map(terminalAccountId))
   unavailable = false
   sources = []
-  assert.ok(await w.refreshGroupMembers(groupId))
+  await w.checkTerminalStatus()
   assert.deepEqual(ids(), [])
   assert.ok(!w.accountOptions.value.some((o) => o.id === groupId))
   sources = [a, b]
-  assert.ok(await w.refreshGroupMembers(groupId))
+  await w.checkTerminalStatus()
   assert.deepEqual(ids(), [a, b].map(terminalAccountId))
+  sources = [a, c]
+  assert.ok(await w.refreshGroupMembers(groupId))
+  assert.deepEqual(ids(), [a, c].map(terminalAccountId))
   const reopened = open()
+  assert.deepEqual(reopened.settingsGroups.value.find((g) => g.id === groupId)?.accountIds, [a, c].map(terminalAccountId))
   paths.length = 0
   assert.equal(await reopened.refreshGroupMembers(groupId), false)
   assert.equal(reopened.terminalOpen.value, true)
   assert.equal(reopened.terminalPrefillAddress.value, bridgeA)
   assert.deepEqual(paths, [])
+})
+
+test('远程换号时放弃迟到的旧历史，切回原账号后恢复原历史，不把配对码写进账户库', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const original = { id: 'old', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'A', status: 'ready', checkedAt: 10 }
+  const replacement = { ...original, id: 'new', server: 'B' }
+  const second = { ...original, id: 'second', label: 'MT5-10', login: '102' }
+  let current = original
+  let finishRead!: (response: Response) => void
+  const late = new Promise<Response>((resolve) => { finishRead = resolve })
+  const reads: string[] = []
+  function history(balance: number, captured: number) {
+    return Response.json({ bridgeId: bridgeIdA, sourceId: original.id, platform: original.platform, captured,
+      snapshot: mt5Snapshot(original.login, original.server, balance) })
+  }
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const path = new URL(String(input)).pathname
+    if (path === '/v1/sources') {
+      return Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [second, current] })
+    }
+    reads.push(path)
+    return reads.length === 1 ? history(1000, 400) : late
+  })
+  const storage = browserStorage()
+  const w = scope.run(() => createTradeWorkspace({ storage }))!
+  await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: codeA, remember: true })
+  const groupId = w.activeAccountId.value
+  await w.switchAccount(terminalAccountId(original))
+  await w.refreshTerminal()
+  const pending = w.refreshTerminal()
+  await new Promise((resolve) => setImmediate(resolve))
+  current = replacement
+  await w.checkTerminalStatus()
+  finishRead(history(9000, 410))
+  await pending
+  const report = () => w.report.value
+  const binding = () => w.activeBridgeSource.value
+  assert.equal(report()?.balance, 1000)
+  assert.equal(binding(), undefined)
+  assert.deepEqual(w.savedGroups.value[0].accountIds, [replacement, second].map(terminalAccountId))
+  await w.switchAccount(terminalAccountId(replacement))
+  assert.equal(report(), null)
+  assert.equal(binding()?.sourceId, replacement.id)
+  current = original
+  await w.checkTerminalStatus()
+  assert.equal(w.savedGroups.value[0].id, groupId)
+  assert.deepEqual(w.savedGroups.value[0].accountIds, [original, second].map(terminalAccountId))
+  await w.switchAccount(terminalAccountId(original))
+  assert.equal(report()?.balance, 1000)
+  assert.equal(binding()?.sourceId, original.id)
+  assert.deepEqual(reads, ['/v1/sources/old/snapshot', '/v1/sources/old/snapshot'])
+  assert.equal(storage.getItem('metatrader-analyzer-accounts')!.includes(codeA), false)
 })
 
 test('更新成员后手动读取历史，409 显示失败环节，保留对应账户的历史并继续同步其他成员', async (t) => {
@@ -470,8 +541,12 @@ test('同一账户可在两个连接中共享一份数据，移出一个连接�
   assert.ok(await connect('vps2.example'))
   assert.equal(w.savedAccounts.value.length, 3)
   w = open()
+  await w.switchAccount(terminalAccountId(a))
+  assert.equal(w.activeBridgeSource.value?.address, bridgeB)
+  await w.checkTerminalStatus()
+  assert.equal(w.activeBridgeSource.value?.address, bridgeB)
   share = false
-  assert.ok(await connect('vps2.example'))
+  await w.checkTerminalStatus()
   assert.match(w.notice.value, /移出 1 个/)
   await w.switchAccount(terminalAccountId(a))
   assert.equal(w.activeBridgeSource.value?.address, bridgeA)

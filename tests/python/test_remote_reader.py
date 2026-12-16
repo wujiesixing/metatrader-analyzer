@@ -401,6 +401,19 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual([item["id"] for item in roster["sources"]], [self.b.id])
 
+    async def test_roster_retries_if_a_checked_account_changes_during_the_read(self):
+        new = replace(self.a, id="replacement", login="456")
+
+        def switch_account():
+            self.app.sources = index_sources([new, self.b])
+            return self.running.copy()
+
+        with patch.object(self.terminals, "processes", side_effect=switch_account):
+            status, _, roster = await self.request()
+        self.assertEqual(status, 200)
+        self.assertEqual([row["id"] for row in roster["sources"]], [new.id, self.b.id])
+        self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{self.a.id}/snapshot"))[0], 404)
+
     async def test_sdk_is_free_during_history_conversion(self):
         from bridge.mt5_history import snapshot_payload
 

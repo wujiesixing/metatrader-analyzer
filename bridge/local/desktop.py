@@ -91,6 +91,13 @@ def sources_from(entries, source_type):
     return sources
 
 
+def remote_source(bridge_id, path, details):
+    identity = json.dumps((bridge_id, os.path.normcase(details["terminal"]),
+                           os.path.normcase(details["data_path"]), details["login"], details["server"].strip().casefold()))
+    label = (path.parent.name or str(path.parent))[:80]
+    return Source(id=uuid5(NAMESPACE_URL, identity).hex, label=label, **details)
+
+
 def terminal_sort_key(path):
     name = path.parent.name or str(path.parent)
     parts = re.split(r"([0-9]+)", name.casefold())
@@ -447,17 +454,39 @@ class ReaderWindow(tk.Tk):
 
         def probe():
             by_id = {}
+            changed_accounts = {}
             try:
-                by_id = {row["id"]: row for row in self.terminals.roster(sources.values(), allow_stale=False)}
+                rows = self.terminals.roster(sources.values(), allow_stale=False, changed_accounts=changed_accounts)
+                by_id = {row["id"]: row for row in rows}
             except (OSError, ValueError):
                 pass
             finally:
-                self.events.put(("terminal-health", (sources, by_id)))
+                self.events.put(("terminal-health", (sources, by_id, changed_accounts)))
 
         self.health_worker = Thread(target=probe, daemon=True)
         self.health_worker.start()
 
-    def update_terminal_health(self, sources, by_id):
+    def follow_account_changes(self, latest, changed_accounts):
+        if self.local or (self.server and self.server.should_exit):
+            return
+        replacements = {}
+        for path, (source, row) in latest.items():
+            sample = changed_accounts.get(source.id)
+            if (not sample or row["status"] != "account_mismatch" or self.remote_sources.get(path) is not source
+                    or self.running.get(path) != sample.pid or sample.valid_until <= monotonic()
+                    or Path(sample.identity["terminal"]) != path or Path(sample.identity["data_path"]) != Path(source.data_path)):
+                continue
+            try:
+                replacements[path] = remote_source(self.bridge_id, path, sample.identity)
+            except ValueError:
+                continue
+        if replacements and self.save_sources({**self.remote_sources, **replacements}, False):
+            for path, source in replacements.items():
+                _, row = latest[path]
+                latest[path] = (source, {**row, "id": source.id, "login": source.login,
+                                         "server": source.server, "status": "ready"})
+
+    def update_terminal_health(self, sources, by_id, changed_accounts=None):
         self.health_worker = None
         self.next_health_check = monotonic() + ACCOUNT_CHECK_INTERVAL
         latest = {
@@ -465,6 +494,8 @@ class ReaderWindow(tk.Tk):
             if path in self.selected_terminals and source == (self.sources.get(path) or LocalSource.from_path(path))
             and source.id in by_id
         }
+        if changed_accounts:
+            self.follow_account_changes(latest, changed_accounts)
         # Continue a budget-limited scan promptly instead of waiting another
         # full monitoring interval for every batch of slow terminals.
         if any(row["status"] == "checking" for _, row in latest.values()):
@@ -853,11 +884,9 @@ class ReaderWindow(tk.Tk):
             master = "checked" if len(selected) == len(paths) or len(selected) >= MAX_SOURCES else "mixed"
         self.table.heading("#0", image=self.share_images[master])
         self.selection_count.configure(text=self.t("{count} selected", count=len(selected)))
-        if rows:
-            self.roster_hint.grid_remove()
-        else:
-            self.roster_hint.configure(text=self.t("No MT4/MT5 terminals found."))
-            self.roster_hint.grid()
+        hint = "Checked terminals also share accounts you switch to." if rows else "No MT4/MT5 terminals found."
+        self.roster_hint.configure(text=self.t(hint))
+        self.roster_hint.grid()
         self.update_details()
 
     def update_controls(self):
@@ -1121,10 +1150,7 @@ class ReaderWindow(tk.Tk):
                     break
                 try:
                     details = self.terminals.identify(path)
-                    identity = json.dumps((self.bridge_id, os.path.normcase(details["terminal"]),
-                                           os.path.normcase(details["data_path"]), details["login"], details["server"].casefold()))
-                    label = (path.parent.name or str(path.parent))[:80]
-                    additions[path] = Source(id=uuid5(NAMESPACE_URL, identity).hex, label=label, **details)
+                    additions[path] = remote_source(self.bridge_id, path, details)
                 except (OSError, ValueError):
                     # A selected terminal can still be starting or waiting for sign-in.
                     continue

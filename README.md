@@ -18,7 +18,7 @@ Review MT4 and MT5 trades and backtests in your browser. Compare performance by 
 ## Work with your data
 
 - Switch accounts and reports in **Analysis data**. Use **Refresh trade history** to load history immediately.
-- Under **Settings → Data & groups**, create manual groups across accounts and reports. Automatic groups update only through **Get terminal accounts** or **Update members**.
+- Selected terminals follow account switches. Account refresh updates automatic groups and leaves manual groups unchanged.
 - Trade data is processed and stored in your browser. [Export a backup](docs/USER_GUIDE.md#back-up-and-restore-data) before clearing site data or switching browsers.
 
 [Statistics](docs/USER_GUIDE.md#how-statistics-are-calculated) · [Developer guide](docs/DEVELOPMENT.md) · [Report an issue](https://github.com/wujiesixing/metatrader-analyzer/issues) · [MIT license](LICENSE)

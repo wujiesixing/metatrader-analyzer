@@ -140,7 +140,7 @@ async function forget() {
         <X :size="20" />
       </button>
       <h2 id="terminal-dialog-title">{{ translate('连接 MT4/MT5') }}</h2>
-      <p>{{ translate('在运行终端的电脑上打开 MetaTrader Analyzer Bridge，勾选要读取的终端，再启动桥接。') }}</p>
+      <p>{{ translate('在终端所在电脑打开 MetaTrader Analyzer Bridge，勾选终端并启动桥接。切换账号后会自动共享新账号。') }}</p>
       <p>{{ translate('桥接会自动安装 MT4 只读读取器。首次连接前，请在一张 MT4 图表上手动挂载读取器。') }}</p>
       <p v-if="pageAddress">{{ translate('桥接允许连接的网页地址填') }} <code>{{ pageAddress }}</code></p>
       <div class="terminal-downloads" :aria-label="translate('下载 MetaTrader Analyzer Bridge')">

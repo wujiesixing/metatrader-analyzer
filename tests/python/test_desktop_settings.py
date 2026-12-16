@@ -308,6 +308,71 @@ class DesktopLifecycleTests(unittest.TestCase):
         window.set_status = Mock()
         return window
 
+    def test_checked_terminals_follow_login_and_server_changes_in_one_save(self):
+        from time import monotonic
+        from bridge.local.desktop import remote_source
+        from bridge.remote.terminal_reader import ReadOnlyTerminals, TerminalHealth
+
+        window = self.selection_window()
+        window.email_config = None
+        terminals = ReadOnlyTerminals(Mock(), lambda: window.running.copy())
+        for pid, name in enumerate(("terminal.exe", "terminal64.exe"), 100):
+            path = Path.cwd() / name
+            window.running[path] = pid
+            details = dict(terminal=str(path), data_path=str(path.parent), login="123", server="Broker")
+            window.remote_sources[path] = remote_source(window.bridge_id, path, details)
+            changed = {**details, "login": "456"} if pid == 100 else {**details, "server": "Other"}
+            terminals.health[path] = TerminalHealth(pid, monotonic() + 25, 123, "ready", changed)
+
+        original = window.remote_sources.copy()
+        changes = {}
+        rows = terminals.roster(original.values(), allow_stale=False, changed_accounts=changes)
+        self.assertTrue(all(row["login"] == "123" and row["status"] == "account_mismatch" for row in rows))
+        window.update_terminal_health(original, {row["id"]: row for row in rows}, changes)
+        self.assertEqual(window.selected_terminals, set(original))
+        window.save_changes.assert_called_once()
+        self.assertEqual(len(window.save_changes.call_args.args[0]["remoteSources"]), 2)
+        for path, old in original.items():
+            source = window.remote_sources[path]
+            self.assertNotIn(old.id, window.server.config.app.sources)
+            self.assertIs(window.server.config.app.sources[source.id], source)
+            self.assertTrue(source.matches(terminals.health[path].identity))
+            self.assertEqual(window.terminal_health[path][1]["status"], "ready")
+        self.assertTrue(all(row["status"] == "ready" for row in terminals.roster(window.remote_sources.values())))
+
+    def test_account_change_never_revives_an_unchecked_or_unconfirmed_terminal(self):
+        from time import monotonic
+        from bridge.local.desktop import remote_source
+        from bridge.remote.terminal_reader import ReadOnlyTerminals, TerminalHealth
+
+        path = Path.cwd() / "terminal64.exe"
+        details = dict(terminal=str(path), data_path=str(path.parent), login="123", server="Broker")
+        for reason in ("uncheck", "restart", "new_folder", "disconnected", "save_failed"):
+            with self.subTest(reason=reason):
+                window = self.selection_window()
+                window.email_config = None
+                window.running[path] = 100
+                old = remote_source(window.bridge_id, path, details)
+                window.remote_sources[path] = old
+                original = window.remote_sources.copy()
+                terminals = ReadOnlyTerminals(Mock(), lambda: window.running.copy())
+                identity = {**details, "login": "456"}
+                if reason == "new_folder":
+                    identity["data_path"] = str(path.parent / "other")
+                status = "disconnected" if reason == "disconnected" else "ready"
+                terminals.health[path] = TerminalHealth(100, monotonic() + 25, 123, status, identity)
+                changes = {}
+                rows = terminals.roster([old], allow_stale=False, changed_accounts=changes)
+                if reason == "uncheck":
+                    window.remote_sources.clear()
+                elif reason == "restart":
+                    window.running[path] += 1
+                elif reason == "save_failed":
+                    window.save_changes.return_value = False
+                window.update_terminal_health(original, {row["id"]: row for row in rows}, changes)
+                self.assertEqual(window.remote_sources, {} if reason == "uncheck" else original)
+                self.assertEqual(window.save_changes.call_count, int(reason == "save_failed"))
+
     def test_checked_mt4_keeps_setup_visible_and_usable_with_mt5_highlighted(self):
         mt4 = Path.cwd() / "MT4 fixture" / "terminal.exe"
         mt5 = Path.cwd() / "MT5 fixture" / "terminal64.exe"

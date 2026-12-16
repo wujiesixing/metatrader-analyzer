@@ -30,7 +30,7 @@ interface BridgeSession {
   token: string
 }
 
-interface BridgeRoster {
+export interface BridgeRoster {
   bridgeVersion?: string
   sources: BridgeTerminal[]
   pending: BridgeTerminalHealth[]
@@ -366,24 +366,25 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
   }
 
   async function checkAllConnections(
-    onResult: (profile: BridgeProfile, result: BridgeRoster | string) => void,
+    onResult: (profile: BridgeProfile, result: BridgeRoster | string) => void | Promise<void>,
   ) {
-    await Promise.all(profiles.value.map(async (profile) => {
+    await Promise.all(profiles.value.map(async ({ address, bridgeId }) => {
+      const profile = { address, bridgeId }
       const session = sessionFor(profile.address)
       if (!session || session.bridgeId !== profile.bridgeId) {
         recordConnectionIssue(profile, 'bridge_pairing_required')
-        onResult(profile, 'bridge_pairing_required')
+        await onResult(profile, 'bridge_pairing_required')
         return
       }
       let result: BridgeRoster
       try {
         result = await roster(profile)
       } catch (error) {
-        onResult(profile, error instanceof BridgeError && error.code ? error.code : 'bridge_unavailable')
+        await onResult(profile, error instanceof BridgeError && error.code ? error.code : 'bridge_unavailable')
         return
       }
       const current = sessionFor(profile.address)
-      if (current?.bridgeId === profile.bridgeId && current.token === session.token) onResult(profile, result)
+      if (current?.bridgeId === profile.bridgeId && current.token === session.token) await onResult(profile, result)
     }))
   }
 

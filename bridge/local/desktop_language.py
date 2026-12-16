@@ -75,6 +75,7 @@ ZH = {
     "Offline": "未运行",
     "Checking…": "验证中…",
     "Awaiting account": "待绑定",
+    "Checked terminals also share accounts you switch to.": "已勾选的终端切换账号后，会自动共享新账号。",
     "Terminal selection": "终端选择",
     "No MT4/MT5 terminals found.": "未找到 MT4/MT5 终端。",
     "Choose an MT4 or MT5 terminal": "选择 MT4 或 MT5 终端",

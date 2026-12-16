@@ -114,15 +114,17 @@ If Windows Task Scheduler and MetaTrader Analyzer Bridge both start the same ter
 
 Accounts already identified by the bridge can appear while their terminals are offline. To discover a missing account, start its terminal, sign in, and get the accounts again. For MT4, first make sure the reader is attached to a chart.
 
-**Remember pairing code** is on by default. The browser stores codes per address and port after successful pairing. Clear the checkbox to erase the saved code and keep using it in the current page session, or select **Remove connection** to clear the saved connection. MetaTrader Analyzer Bridge reads the selected terminals and their history. Sign in and change accounts directly in the terminal. A remote terminal stays bound to the first verified account after selection. After changing accounts in that terminal, clear its checkbox and select it again to bind the new account.
+**Remember pairing code** is on by default. The browser stores codes per address and port after successful pairing. Clear the checkbox to erase the saved code and keep using it in the current page session, or select **Remove connection** to clear the saved connection. MetaTrader Analyzer Bridge reads the selected terminals and their history. Sign in and change accounts directly in the terminal.
+
+**A selected terminal automatically shares the next account you sign in to**, for both local and remote connections. Uncheck the terminal before switching if you want to keep the next account private. Once the bridge confirms the new login, it updates the binding. The previous account keeps its own history and rules.
 
 The website identifies each connected account by **platform (MT4 or MT5), broker server, and account number**. The same account on multiple terminals or bridges shares one history, display name, and set of strategy rules. Imported reports remain separate.
 
 Manage accounts and groups in **Settings → Data & groups**. Both types of groups can have their own rules under **Strategies**. These rules apply only in the group view.
 
-- **Automatic groups** follow a single connection. You cannot manually rename, edit or delete them. After changing terminal selections or rebinding an account, select **Get terminal accounts** in **Connect MT4/MT5** or **Update members** beside the group in **Settings → Data & groups**. Both actions show how many accounts were added or removed. Routine status, account and trade history refreshes leave membership unchanged. Removing a connection removes its automatic group and keeps account histories and manual groups.
+- **Automatic groups** follow one connection. Account refresh syncs membership with the accounts on selected terminals and reports additions and removals. A temporary disconnect or unreadable login preserves the previous member. To sync immediately, select **Get terminal accounts** or **Update members** in **Settings → Data & groups**. Trade history refresh leaves membership unchanged. You cannot rename, edit or delete automatic groups directly. Removing a connection dissolves its group.
 - **Manual groups** can combine accounts from different connections, statements and backtests. An account can belong to several groups. You can rename a manual group, change its members or delete the group while keeping the underlying data.
-- **Clear data** clears a linked account's history and keeps its connection, settings and strategy rules. If there is no history, **Remove local record** deletes the account's local settings and rules and removes it from groups after confirmation. The terminal selection stays unchanged. Getting terminal accounts again restores selected accounts to the list and their automatic group.
+- **Clear data** clears a linked account's history and keeps its connection, settings and strategy rules. If there is no history, **Remove local record** deletes the account's local settings and rules and removes it from groups after confirmation. The terminal selection stays unchanged. The next account refresh restores selected accounts to the list and their automatic group.
 - **Delete** removes an imported report or an account no longer shared by any connection, including its local data.
 
 ### How automatic HTTPS works
@@ -152,7 +154,7 @@ Both automatic updates are enabled by default. In **Settings → Auto-refresh & 
 
 | Update | Default interval | Minimum interval | Scope |
 | --- | --- | --- | --- |
-| Account data | 60 seconds | 30 seconds | All saved bridges and their selected terminals, including status, balance, equity, and floating P/L |
+| Account data | 60 seconds | 30 seconds | Automatic group membership, bridge and selected terminal status, balance, equity, and floating P/L |
 | Trade history | 10 minutes | 1 minute | The current linked account or linked members of the current group, including open positions |
 
 Scheduled updates pause while the tab is hidden or the connection or import dialog is open. Imported reports stay unchanged. The refresh icons at the top of the page work even when automatic updates are off.
@@ -167,7 +169,7 @@ Use the latest website, bridge and reader together. For MT4, update the reader t
 
 ## Terminal status and email alerts
 
-**In the desktop app**, MetaTrader Analyzer Bridge checks selected terminals while the app is open, including in the tray and while the bridge server is stopped. The terminal list shows whether each terminal is running, connected to its broker, signed in, and readable. A remote terminal also shows when its current account differs from the one registered with the bridge. If a running MT5 terminal has a read issue, check [the MT5 connection settings](#set-up-the-mt5-connection). For an inactive MT4 reader, use **MT4 reader setup**, then manually attach the current reader to one chart. Remove the older copy from the chart first if one is attached.
+**In the desktop app**, MetaTrader Analyzer Bridge checks selected terminals while the app is open, including in the tray and while the bridge server is stopped. The terminal list shows whether each terminal is running, connected to its broker, signed in, and readable. The “Account changed” status clears when the bridge confirms a new login. If a running MT5 terminal has a read issue, check [the MT5 connection settings](#set-up-the-mt5-connection). For an inactive MT4 reader, use **MT4 reader setup**, then manually attach the current reader to one chart. Remove the older copy from the chart first if one is attached.
 
 **In the browser**, **Get terminal accounts** can show an issue for a checked terminal before its account is available. When account auto-refresh is on and the tab is visible, the site checks all saved bridges and their selected terminals concurrently at the configured interval, displaying all bridge, terminal, and account warnings flat without hiding offline bridges. Warnings clear on recovery or when you uncheck the terminal in the bridge. Status checks and live account updates run separately from trade history refresh.
 

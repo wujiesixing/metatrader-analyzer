@@ -238,7 +238,7 @@ test('远程同号异服独立读取，连接时只拉取实时账号，历史�
     await workspace.switchAccount(terminalAccountId(a))
     accountA = { ...accountA, captured: 210, snapshot: snapshot(b, 500) }
     await workspace.refreshTerminal()
-    assert.match(workspace.activeRefreshError.value, /登记账户不同/)
+    assert.match(workspace.activeRefreshError.value, /账户已变化/)
     assert.equal(currentBalance(), 100)
     accountA = { ...accountA, captured: 190, snapshot: snapshot(a, 800) }
     await workspace.refreshTerminal()
@@ -432,10 +432,18 @@ test('轮询区分当前桥接账户异常，取消共享或恢复后清除提�
   sources = [b]
   await workspace.checkTerminalStatus()
   assert.equal(workspace.activeBridgeWarning.value, '')
-  assert.deepEqual(workspace.bridgeConnections.terminalIssues(workspace.activeBridgeSource.value), [])
+  const binding = () => workspace.activeBridgeSource.value
+  const report = () => workspace.report.value
+  assert.equal(binding(), undefined)
+  assert.equal(report()?.balance, 100)
   sources = [{ ...a, login: '456' }, b]
   await workspace.checkTerminalStatus()
-  assert.match(workspace.activeBridgeWarning.value, /账户已变化/)
+  const replacement = terminalAccountId(sources[0])
+  assert.deepEqual(workspace.savedGroups.value[0].accountIds, [replacement, terminalAccountId(b)])
+  assert.equal(workspace.activeIdentity.value?.login, a.login)
+  await workspace.switchAccount(replacement)
+  assert.equal(binding()?.sourceId, a.id)
+  assert.equal(report(), null)
 
   bridgeReachable = false
   await workspace.checkTerminalStatus()
@@ -446,6 +454,7 @@ test('轮询区分当前桥接账户异常，取消共享或恢复后清除提�
   assert.match(workspace.activeBridgeWarning.value, /无法连接桥接/)
   sources = [a, b]
   await workspace.checkTerminalStatus()
+  await workspace.switchAccount(terminalAccountId(a))
   assert.equal(workspace.activeBridgeWarning.value, '')
   assert.equal(workspace.activeIdentity.value?.login, a.login)
   assert.equal(workspace.activeBridgeSource.value?.captured, 240)
@@ -455,9 +464,12 @@ test('轮询区分当前桥接账户异常，取消共享或恢复后清除提�
   sources = [b]
   snapshotFailure = 'remote_source_not_found'
   await workspace.refreshTerminal()
-  await workspace.checkTerminalStatus()
   assert.match(workspace.activeRefreshError.value, /终端已从.*移除/)
+  await workspace.checkTerminalStatus()
+  assert.equal(workspace.activeRefreshError.value, '')
+  assert.equal(binding(), undefined)
   sources = [a, b]
+  await workspace.checkTerminalStatus()
 
   snapshotFailure = 'disconnected'
   await workspace.refreshTerminal()
@@ -523,7 +535,7 @@ test('远程未绑定终端和已绑定账户的异常同时保留，状态检�
   const checkFrom = paths.length
   sources = [{ ...a, status: 'account_mismatch' }, { ...b, status: 'disconnected' }]
   await workspace.checkTerminalStatus()
-  assert.match(workspace.activeBridgeWarning.value, /登记账户不同/)
+  assert.match(workspace.activeBridgeWarning.value, /账户已变化/)
   assert.deepEqual(workspace.bridgeConnections.terminalIssues(profile).map(({ status }) => status), [
     'account_mismatch', 'disconnected', 'mt5_ipc_unavailable',
   ])

@@ -259,6 +259,30 @@ class RemoteReader:
     def roster(self, sources):
         return self.terminals.roster(sources)
 
+    async def roster_response(self):
+        # A rebind can replace the selected account while the SDK is being queried.
+        # Never present an interrupted enumeration as an empty or partial selection.
+        for _ in range(2):
+            sources, pending = self.sources, self.pending_sources
+            selected = (*sources.values(), *pending.values())
+            listed = await asyncio.to_thread(self.roster, selected) if selected else []
+            if sources != self.sources or pending != self.pending_sources:
+                continue
+            data = {
+                "protocol": BRIDGE_PROTOCOL,
+                "version": 1,
+                "bridgeVersion": BRIDGE_VERSION,
+                "bridgeId": self.bridge_id,
+                "sources": [item for item in listed if item["id"] in sources],
+            }
+            if pending:
+                data["pending"] = [
+                    {key: item[key] for key in ("id", "label", "platform", "status", "checkedAt")}
+                    for item in listed if item["id"] in pending
+                ]
+            return 200, data
+        return 503, {"code": "bridge_unavailable", "bridgeVersion": BRIDGE_VERSION}
+
     async def snapshot_response(self, source_id, if_none_match=None, *, since=None):
         missing_source = (404, encode_json({"code": "remote_source_not_found", "bridgeVersion": BRIDGE_VERSION}), [])
         source = self.sources.get(source_id)
@@ -415,27 +439,7 @@ class RemoteReader:
             else:
                 self.auth_limiter.record_success(client_ip)
                 if path == BRIDGE_ROUTE:
-                    sources = self.sources
-                    pending = self.pending_sources
-                    selected = (*sources.values(), *pending.values())
-                    listed = await asyncio.to_thread(self.roster, selected) if selected else []
-                    current = self.sources
-                    data = {
-                        "protocol": BRIDGE_PROTOCOL,
-                        "version": 1,
-                        "bridgeVersion": BRIDGE_VERSION,
-                        "bridgeId": self.bridge_id,
-                        "sources": [item for item in listed if item["id"] in sources
-                                    and current.get(item["id"]) is sources[item["id"]]],
-                    }
-                    if pending:
-                        current_pending = self.pending_sources
-                        # A selected terminal can report problems before a remote account is bound.
-                        data["pending"] = [
-                            {key: item[key] for key in ("id", "label", "platform", "status", "checkedAt")}
-                            for item in listed
-                            if item["id"] in pending and current_pending.get(item["id"]) == pending[item["id"]]
-                        ]
+                    status, data = await self.roster_response()
                 else:
                     status, payload, extra_headers = await self.snapshot_response(
                         snapshot_match.group(1), headers.get(b"if-none-match"), since=since,
