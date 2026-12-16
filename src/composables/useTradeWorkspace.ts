@@ -40,7 +40,7 @@ import type { DimensionStatExportRow } from '../lib/reports/importer.ts'
 import { pageToPath, parsePageFromPath } from '../lib/router.ts'
 import type { AccountIdentity, LocalAccount, SavedBridgeSource } from '../lib/metatrader/localAccounts.ts'
 import { readAccountBackup, sanitizeAccountForBackup } from '../lib/metatrader/accountBackup.ts'
-import { bindRoute, reconcileRoster, withConnectionMembers } from '../lib/metatrader/bridgeRoster.ts'
+import { bindRoute, reconcileRoster, routes, withConnectionMembers } from '../lib/metatrader/bridgeRoster.ts'
 import {
   bridgeEndpoint,
   BridgeError,
@@ -48,7 +48,7 @@ import {
   type BridgeProfile,
   type BridgeTerminal,
 } from '../lib/metatrader/bridgeClient.ts'
-import { useBridgeConnections, type BridgeRoster, type FlatBridgeAlert } from './useBridgeConnections.ts'
+import { isConnectionFailure, useBridgeConnections, type BridgeRoster, type FlatBridgeAlert } from './useBridgeConnections.ts'
 import {
   accountLabel,
   savedAccountName,
@@ -327,9 +327,28 @@ export function createTradeWorkspace({
       : hasAccountData(library.active.value) || Boolean(activeLiveAccount.value),
   )
   const activeIdentity = computed(() => isGroupView.value ? undefined : library.active.value.identity)
+  // History failures belong to one account on one bridge. Transport failures
+  // are tracked by useBridgeConnections and apply to all accounts on that bridge.
+  const failedReads = reactive(new Set<string>())
+  const readKey = (id: string, route: BridgeProfile) => JSON.stringify([id, route.address, route.bridgeId])
+  function readRoutes(item: LocalAccount, onlyAddress?: string) {
+    const available = routes(item.bridgeSource)
+    if (onlyAddress) return available.filter((route) => route.address === onlyAddress)
+    const order = bridgeConnections.profiles.value.map(({ address }) => address)
+    function rank(route: typeof available[number]) {
+      const status = bridgeConnections.terminalStatus(route)
+      const failed = failedReads.has(readKey(item.id, route)) || (status && status !== 'ready' && status !== 'checking')
+      const position = order.indexOf(route.address)
+      return (failed ? order.length + 1 : 0) + (position < 0 ? order.length : position)
+    }
+    return available.sort((a, b) => rank(a) - rank(b))
+  }
+
   const activeBridgeSource = computed(() => {
-    const source = library.active.value.bridgeSource
-    return isGroupView.value || source?.detached ? undefined : source
+    if (isGroupView.value) return
+    const item = library.active.value
+    const first = readRoutes(item)[0]
+    return first && bindRoute(item.bridgeSource, first)
   })
   const hasActiveAccount = computed(() =>
     isGroupView.value ? Boolean(activeGroup.value) : canSelectAccount(library.active.value),
@@ -346,10 +365,10 @@ export function createTradeWorkspace({
   const connectedInTab = computed(() => {
     if (isGroupView.value) {
       return groupLinkedMembers.value.some((member) =>
-        member.bridgeSource && bridgeConnections.isConnected(member.bridgeSource),
+        readRoutes(member, activeGroup.value?.bridgeAddress).some(bridgeConnections.isConnected),
       )
     }
-    return !!activeBridgeSource.value && bridgeConnections.isConnected(activeBridgeSource.value)
+    return readRoutes(library.active.value).some(bridgeConnections.isConnected)
   })
   const refreshingTerminal = computed(() => {
     if (isGroupView.value) {
@@ -420,8 +439,8 @@ export function createTradeWorkspace({
       const isConn = code === 'bridge_unavailable' || code === 'bridge_pairing_required' ||
         code === 'remote_key_invalid' || code === 'bridge_identity_changed'
       const key = isConn ? `conn:${binding.address}` : `term:${binding.address}:${binding.sourceId}`
-      if (!seen.has(key)) {
-        seen.add(key)
+      // A combined account can already have one alert per affected terminal.
+      if (!seen.has(key) && !alerts.some((item) => item.address === binding.address && item.code === code)) {
         alerts.unshift({
           key,
           kind: isConn ? 'connection' : 'terminal',
@@ -470,9 +489,9 @@ export function createTradeWorkspace({
     refreshError.value = undefined
   }
 
-  function terminalStatusTone(accountItem: LocalAccount): TerminalStatusTone {
-    const binding = accountItem.bridgeSource
-    if (!binding || binding.detached) return 'none'
+  function terminalStatusTone(accountItem: LocalAccount, onlyAddress?: string): TerminalStatusTone {
+    const binding = readRoutes(accountItem, onlyAddress)[0]
+    if (!binding) return 'none'
     const status = bridgeConnections.terminalStatus(binding)
     if (status === 'ready') return 'ok'
     if (status === 'offline' || status === 'connection_error' || status === 'unauthenticated') return 'offline'
@@ -481,7 +500,8 @@ export function createTradeWorkspace({
   }
 
   function formatAccountDetail(item: LocalAccount, includeOrigin = false) {
-    const { workspace, identity, bridgeSource } = item
+    const { workspace, identity } = item
+    const bridgeSource = item.bridgeSource?.detached ? item.bridgeSource : readRoutes(item)[0]
     const hasData = hasAccountData(item)
     const backtest = backtestLabel(workspace.report)
     const platform = workspace.report?.platform ?? identity?.platform
@@ -489,7 +509,7 @@ export function createTradeWorkspace({
       includeOrigin && backtest,
       includeOrigin && !bridgeSource && translate('导入的报告'),
       !bridgeSource && !backtest && platform?.toUpperCase(),
-      bridgeSource?.detached ? translate('已移出连接') : bridgeSource?.terminalLabel,
+      item.bridgeSource?.detached ? translate('已移出连接') : bridgeSource?.terminalLabel,
       !backtest && (identity?.server ?? workspace.report?.server),
       bridgeSource && new URL(bridgeSource.address).host,
       !hasData && !liveAccounts.has(item.id) && translate('没有交易数据'),
@@ -539,7 +559,7 @@ export function createTradeWorkspace({
         .filter((item): item is LocalAccount => Boolean(item && canJoinGroup(item)))
       const linkedMembers = members.filter((m) => Boolean(m.bridgeSource))
       const reportCount = members.length - linkedMembers.length
-      const tones = linkedMembers.map(terminalStatusTone)
+      const tones = linkedMembers.map((member) => terminalStatusTone(member, group.bridgeAddress))
       let statusTone: TerminalStatusTone = 'none'
       if (tones.some((tone) => tone === 'offline')) statusTone = 'offline'
       else if (tones.some((tone) => tone === 'warn')) statusTone = 'warn'
@@ -706,7 +726,10 @@ export function createTradeWorkspace({
     function checkOnFocusOrSwitch() {
       if (!accountAutoRefreshEnabled.value || document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
       if (Date.now() - lastAutoCycleAt < 5_000) return
-      void runAutoRefreshCycle()
+      if (lastAutoCycleAt && canRefreshTerminal.value) {
+        lastAutoCycleAt = Date.now()
+        void refreshLiveAccount()
+      } else void runAutoRefreshCycle()
     }
     function onVisibilityChange() {
       if (!accountAutoRefreshEnabled.value || document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
@@ -843,7 +866,7 @@ export function createTradeWorkspace({
     cancelEditRule()
     currentPage.value = 1
   }
-  function applyRosterLiveAccounts(profile: BridgeProfile, sources: readonly BridgeTerminal[]) {
+  function applyRosterLiveAccounts(profile: BridgeProfile, sources: readonly BridgeTerminal[], winners?: Map<string, string>) {
     let updated = false
     for (const terminal of sources) {
       if (terminal.status !== 'ready' || !terminal.account) continue
@@ -853,10 +876,16 @@ export function createTradeWorkspace({
         platform: terminal.platform,
       })
       const saved = library.accounts.get(id)
-      const binding = saved?.bridgeSource
-      if (!binding || binding.detached || binding.address !== profile.address || binding.bridgeId !== profile.bridgeId || binding.sourceId !== terminal.id) {
-        continue
-      }
+      if (!saved) continue
+      const group = activeGroup.value
+      const choices = readRoutes(saved, group?.accountIds.includes(id) ? group.bridgeAddress : undefined)
+      const index = choices.findIndex((route) => route.address === profile.address &&
+        route.bridgeId === profile.bridgeId && route.sourceId === terminal.id)
+      if (index < 0) continue
+      // A slower response must not overwrite a preferred connection's successful result.
+      const chosen = winners?.get(id)
+      if (chosen && choices.slice(0, index).some((route) => route.address === chosen)) continue
+      winners?.set(id, profile.address)
       liveAccounts.set(id, terminal.account)
       updated = true
     }
@@ -1095,17 +1124,13 @@ export function createTradeWorkspace({
     { sources, pending }: Pick<BridgeRoster, 'sources' | 'pending'>,
     mode: 'connect' | 'group' | 'poll',
     reconnect = true,
+    winners?: Map<string, string>,
   ) {
     const poll = mode === 'poll'
     const fromGroup = mode === 'group'
     const { terminals, memberIds, previousIds, removed, added } =
       reconcileRoster(profile, sources, library.accounts.values())
-    const awaitingBinding = pending.some(({ status }) => status === 'checking' || status === 'ready')
-    const stillChecking = awaitingBinding || sources.some((terminal) => terminal.status === 'checking' && !terminal.login)
-    if (removed.length && awaitingBinding) {
-      if (!poll) terminalError.value = translate('桥接正在检查部分终端，确认后将在下次账户刷新时同步。')
-      return false
-    }
+    const stillChecking = pending.some(({ status }) => status === 'checking' || status === 'ready')
     if (!poll && !terminals.size && !removed.length && !(fromGroup && !sources.length && !pending.length)) {
       if (!sources.length && !pending.length) {
         terminalError.value = translate('暂无共享终端。请在 MetaTrader Analyzer Bridge 中勾选终端，再获取终端账户。')
@@ -1134,7 +1159,7 @@ export function createTradeWorkspace({
         platform,
         terminalLabel: terminal.label,
         terminalOrder: order,
-      }, !poll)
+      }, false)
       if (bridgeSource === previousSource) continue
       if (bridgeSource.address !== previousSource?.address || bridgeSource.bridgeId !== previousSource.bridgeId ||
           bridgeSource.sourceId !== previousSource.sourceId || previousSource.detached) invalidated.add(id)
@@ -1166,9 +1191,13 @@ export function createTradeWorkspace({
       } finally {
         if (poll) busy.value = false
       }
-      for (const id of invalidated) liveAccounts.delete(id)
+      // A different bridge may already have supplied fresh data in this poll.
+      for (const id of invalidated) {
+        if (!winners?.has(id)) liveAccounts.delete(id)
+      }
     }
-    applyRosterLiveAccounts(profile, sources)
+    for (const item of removed) failedReads.delete(readKey(item.id, profile))
+    applyRosterLiveAccounts(profile, sources, winners)
     if (mode === 'connect' || invalidated.has(activeId) || (groupChanged && activeId === autoGroup.id)) {
       refreshError.value = undefined
       statusIssue.value = undefined
@@ -1203,6 +1232,7 @@ export function createTradeWorkspace({
       const invalidated = removed.filter((item) => library.accounts.get(item.id)?.bridgeSource?.address === address)
       const activeId = library.activeId.value
       await library.put(removed, activeId, { metaOnly: true, removedGroupIds: groupIds })
+      for (const item of removed) failedReads.delete(readKey(item.id, profile))
       bridgeConnections.remove(address)
       for (const item of invalidated) liveAccounts.delete(item.id)
       for (const id of groupIds) viewPrefs.pruneEntity(id)
@@ -1220,11 +1250,11 @@ export function createTradeWorkspace({
     }
   }
 
-  async function applyTerminalStatus(profile: BridgeProfile, result: BridgeRoster | string) {
+  async function applyTerminalStatus(profile: BridgeProfile, result: BridgeRoster | string, winners: Map<string, string>) {
     const roster = typeof result === 'string' ? undefined : result
     if (roster) {
       if (busy.value || !bridgeConnections.isConnected(profile)) return
-      await applyBridgeRoster(profile, roster, 'poll')
+      await applyBridgeRoster(profile, roster, 'poll', true, winners)
     }
     const binding = activeBridgeSource.value
     const expected = activeIdentity.value
@@ -1253,19 +1283,43 @@ export function createTradeWorkspace({
     }
   }
 
-  /** One roster per bridge supplies membership, terminal health and live balances. */
-  async function checkTerminalStatus() {
+  // Scheduled checks always discover additions and removals on all saved connections.
+  // A user-initiated refresh targets just the selected group or account.
+  async function checkTerminalStatus(currentOnly = false) {
     if (!library.ready.value || busy.value || refreshingLive.value) return
     refreshingLive.value = true
-    try {
-      // Keep requests concurrent, but reconcile shared accounts against the last completed write.
-      let writes = Promise.resolve()
+    const winners = new Map<string, string>()
+    const requested = new Set<string>()
+    let writes = Promise.resolve()
+    async function poll(addresses?: Set<string>) {
       await bridgeConnections.checkAllConnections((profile, result) => {
-        writes = writes.then(() => applyTerminalStatus(profile, result)).catch(() => {
+        requested.add(profile.address)
+        writes = writes.then(() => applyTerminalStatus(profile, result, winners)).catch(() => {
           notify(translate('未能保存账户变化，将在下次刷新时重试。'))
         })
         return writes
-      })
+      }, addresses)
+    }
+    try {
+      const group = activeGroup.value
+      if (!currentOnly) await poll()
+      else if (group?.bridgeAddress) await poll(new Set([group.bridgeAddress]))
+      else {
+        const ids = group ? groupLinkedMembers.value.map((item) => item.id) : [library.activeId.value]
+        while (true) {
+          const addresses = new Set<string>()
+          for (const id of ids) {
+            const item = library.accounts.get(id)
+            if (!item || winners.has(id)) continue
+            const route = readRoutes(item).find((candidate) => !requested.has(candidate.address) &&
+              bridgeConnections.isConnected(candidate))
+            if (route) addresses.add(route.address)
+          }
+          if (!addresses.size) break
+          for (const address of addresses) requested.add(address)
+          await poll(addresses)
+        }
+      }
       lastStatusRefresh.value = new Date()
     } finally {
       refreshingLive.value = false
@@ -1273,25 +1327,68 @@ export function createTradeWorkspace({
   }
 
   async function refreshLiveAccount() {
-    await checkTerminalStatus()
+    await checkTerminalStatus(true)
+  }
+
+  // Group buckets can converge on a fallback. Keep history reads serial per bridge.
+  const historyQueue = new Map<string, Promise<void>>()
+  async function queuedHistory(item: LocalAccount, binding: SavedBridgeSource, automatic: boolean) {
+    const prior = historyQueue.get(binding.address)
+    let release!: () => void
+    const done = new Promise<void>((resolve) => { release = resolve })
+    historyQueue.set(binding.address, done)
+    try {
+      if (prior) await prior
+      if (library.accounts.get(item.id) !== item || !bridgeConnections.isConnected(binding)) return
+      return await bridgeAccount(item, binding, automatic)
+    } finally {
+      release()
+      if (historyQueue.get(binding.address) === done) historyQueue.delete(binding.address)
+    }
   }
 
   /** 分类 3（单账户刷新）：同步指定已连接账户的交易历史。 */
-  async function refreshAccountHistory(accountId: string, { silent = false, automatic = false } = {}) {
+  async function refreshAccountHistory(accountId: string, {
+    silent = false, automatic = false, onlyAddress,
+  }: { silent?: boolean; automatic?: boolean; onlyAddress?: string } = {}) {
     if (busy.value || !library.ready.value || refreshingHistoryIds.has(accountId)) return false
     const target = library.accounts.get(accountId)
     const identity = target?.identity
-    const binding = target?.bridgeSource
-    if (!target || !identity?.server || !binding || binding.detached) return false
-    if (!bridgeConnections.isConnected(binding)) {
-      if (!silent && !automatic) openTerminalConnection(binding.address)
+    const source = target?.bridgeSource
+    if (!target || !identity?.server || !source || source.detached) return false
+    const candidates = readRoutes(target, onlyAddress)
+    if (!candidates.some(bridgeConnections.isConnected)) {
+      if (!silent && !automatic) openTerminalConnection(onlyAddress ?? source.address)
       return false
     }
     refreshingHistoryIds.add(accountId)
     try {
-      const result = await bridgeAccount(target, binding, automatic)
-      // A clear, restore or rebind while the request was pending invalidates it.
-      if (!result || busy.value || library.accounts.get(accountId) !== target || !bridgeConnections.isConnected(binding)) return false
+      let result: Awaited<ReturnType<typeof bridgeAccount>>
+      let lastError: unknown
+      for (const route of candidates) {
+        if (busy.value || library.accounts.get(accountId) !== target) return false
+        if (!bridgeConnections.isConnected(route)) continue
+        const binding = bindRoute(source, route)
+        try {
+          result = await queuedHistory(target, binding, automatic)
+        } catch (error) {
+          lastError = error
+          if (library.accounts.get(accountId) !== target) return false
+          if (!isConnectionFailure(error)) failedReads.add(readKey(accountId, route))
+          continue
+        }
+        if (busy.value || library.accounts.get(accountId) !== target) return false
+        if (!result || !bridgeConnections.isConnected(route)) {
+          result = undefined
+          continue
+        }
+        failedReads.delete(readKey(accountId, route))
+        break
+      }
+      if (!result) {
+        if (lastError) throw lastError
+        return false
+      }
       await library.put([result.account], undefined, result.notModified
         ? { metaOnly: true }
         : { rawSnapshots: new Map([[accountId, result.rawSnapshot]]) })
@@ -1334,9 +1431,10 @@ export function createTradeWorkspace({
     const targets = groupLinkedMembers.value
     if (!targets.length) return
 
-    const authenticated = targets.filter((m) => m.bridgeSource && bridgeConnections.isConnected(m.bridgeSource))
+    const connectedRoutes = (item: LocalAccount) => readRoutes(item, group.bridgeAddress).filter(bridgeConnections.isConnected)
+    const authenticated = targets.filter((m) => connectedRoutes(m).length)
     if (!authenticated.length) {
-      if (!automatic) openTerminalConnection(targets[0].bridgeSource?.address)
+      if (!automatic) openTerminalConnection(group.bridgeAddress ?? targets[0].bridgeSource?.address)
       return
     }
 
@@ -1354,7 +1452,7 @@ export function createTradeWorkspace({
     // 按桥接地址分桶：跨桥接并发，同桥接内串行，避免争抢 MT5 单 IPC 锁。
     const buckets = new Map<string, LocalAccount[]>()
     for (const member of targets) {
-      const address = member.bridgeSource!.address
+      const address = connectedRoutes(member)[0]?.address ?? group.bridgeAddress ?? member.bridgeSource!.address
       const list = buckets.get(address) ?? []
       list.push(member)
       buckets.set(address, list)
@@ -1375,7 +1473,7 @@ export function createTradeWorkspace({
           const name = savedAccountName(member)
           progress.currentName = name
           groupRefreshProgress.value = { ...progress, failed: [...progress.failed] }
-          if (!member.bridgeSource || !bridgeConnections.isConnected(member.bridgeSource)) {
+          if (!connectedRoutes(member).length) {
             progress.failed.push({ id: member.id, name, message: bridgeStatus('bridge_pairing_required') })
             progress.completed++
             groupRefreshProgress.value = { ...progress, failed: [...progress.failed] }
@@ -1383,7 +1481,7 @@ export function createTradeWorkspace({
           }
           try {
             if (library.accounts.get(member.id) !== member ||
-                !await refreshAccountHistory(member.id, { silent: true, automatic })) {
+                !await refreshAccountHistory(member.id, { silent: true, automatic, onlyAddress: group.bridgeAddress })) {
               progress.failed.push({ id: member.id, name, message: translate('刷新失败。') })
             }
           } catch (err) {

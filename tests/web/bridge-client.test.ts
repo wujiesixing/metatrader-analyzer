@@ -19,7 +19,7 @@ test('终端列表按桥接界面的自然顺序排列，名称相同时保持�
     { id: 'mt5-1', label: 'MetaTrader 5-1', platform: 'mt5' },
     { id: 'mt4-1', label: 'MetaTrader 4-1', platform: 'mt4' },
     { id: 'mt5', label: 'MetaTrader 5', platform: 'mt5' },
-  ].map((source) => ({ ...source, login: '123', server: 'Broker', status: 'ready', checkedAt: null }))
+  ].map((source, i) => ({ ...source, login: String(123 + i), server: 'Broker', status: 'ready', checkedAt: null }))
   t.mock.method(globalThis, 'fetch', async () => Response.json({
     bridgeId: '03fd3881-7622-4f84-878c-6a5ebfad3510',
     protocol: 'metatrader-analyzer-bridge',
@@ -32,6 +32,19 @@ test('终端列表按桥接界面的自然顺序排列，名称相同时保持�
     'mt4-1', 'mt4-10', 'mt5', 'mt5-1', 'mt5-2-a', 'mt5-2-b', 'mt5-10',
   ])
   assert.deepEqual(result.pending, [])
+})
+
+test('桥接账户名册拒绝重复身份和不属于该账户的实时数据', async (t) => {
+  const first = { id: 'a', label: 'MT5-1', platform: 'mt5', status: 'ready', checkedAt: 1, login: '123', server: 'Broker' }
+  const sources: unknown[] = [first, { ...first, id: 'b', server: ' broker ' }]
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    bridgeId: '03fd3881-7622-4f84-878c-6a5ebfad3510', protocol: 'metatrader-analyzer-bridge', version: 1, sources,
+  }))
+  const read = () => listBridgeTerminals('https://bridge.example:8765', 'a'.repeat(43))
+  await assert.rejects(read(), /终端列表格式不正确/)
+  const account = { login: '456', server: first.server, company: '', currency: 'USD', balance: 1, equity: 1, profit: 0 }
+  sources.splice(0, 2, { ...first, account })
+  await assert.rejects(read(), /终端列表格式不正确/)
 })
 
 test('未绑定终端可以独立报告异常，并且与已绑定终端的标识不重复', async (t) => {

@@ -17,7 +17,7 @@ from uuid import UUID
 
 from bridge.branding import BRIDGE_VERSION
 from bridge.mt5_history import HistoryReadError
-from bridge.remote.terminal_reader import SOURCE_ID
+from bridge.remote.terminal_reader import SOURCE_ID, Source
 
 
 BRIDGE_PROTOCOL = "metatrader-analyzer-bridge"
@@ -228,6 +228,22 @@ class SnapshotParts:
         return b"".join((self.prefix, memoryview(self.stable_json)[:-1], self.suffix))
 
 
+def account_source_id(source):
+    """Stable across terminal moves. The bridge ID scopes each request separately."""
+    key = (source.platform, source.server.strip().lower(), source.login.strip())
+    return hashlib.sha256(encode_json(key)).hexdigest()[:32]
+
+
+def terminal_order(label):
+    return tuple(int(part) if index % 2 else part
+                 for index, part in enumerate(re.split(r"([0-9]+)", label.casefold())))
+
+
+def terminal_health(row):
+    return {key: row[key] for key in ("id", "label", "platform", "status", "checkedAt",
+                                     "readerVersion", "readerOutdated") if key in row}
+
+
 class RemoteReader:
     """Expose registered MetaTrader accounts and history behind an origin and key check."""
 
@@ -245,6 +261,11 @@ class RemoteReader:
         self.terminals = terminals
         self.read_slots = asyncio.Semaphore(4)
         self.pending_snapshots = {}
+        self.local_accounts = {}
+        self.terminal_status = {}
+        self.failed_terminals = set()
+        self.last_reader = {}
+        self.roster_lock = asyncio.Lock()
         self.auth_limiter = AuthRateLimiter()
 
     def authorized(self, headers):
@@ -256,44 +277,109 @@ class RemoteReader:
         except (ValueError, UnicodeError):
             return False
 
-    def roster(self, sources):
-        return self.terminals.roster(sources)
+    def bound_source(self, selected):
+        if isinstance(selected, Source):
+            return selected
+        original, confirmed = self.local_accounts.get(selected.id, (None, None))
+        return confirmed if original is selected else None
+
+    def account_roster(self, sources, listed, verified):
+        # Preserve the last confirmed local login during an outage, never after a deselection.
+        self.local_accounts = {
+            key: (selected, verified.get(key) or self.bound_source(selected))
+            for key, selected in sources.items() if not isinstance(selected, Source)
+        }
+        self.terminal_status = {row["id"]: row["status"] for row in listed}
+        pending, groups = [], {}
+        for row in sorted(listed, key=lambda item: terminal_order(item["label"])):
+            selected = sources.get(row["id"])
+            bound = self.bound_source(selected) if selected else None
+            if not bound:
+                pending.append(terminal_health(row))
+                continue
+            groups.setdefault(account_source_id(bound), []).append(
+                {**row, "login": bound.login, "server": bound.server})
+        accounts = []
+        for key, rows in groups.items():
+            best = next((row for row in rows if row["status"] == "ready"), rows[0])
+            account = {**best, "id": key, "label": ", ".join(row["label"] for row in rows)}
+            if len(rows) > 1:
+                # Individual warnings are transient. Only the account can be queried.
+                account["terminals"] = [terminal_health(row) for row in rows]
+            accounts.append(account)
+        self.last_reader = {k: v for k, v in self.last_reader.items() if k in groups}
+        self.failed_terminals.intersection_update(
+            (key, row["id"]) for key, rows in groups.items() for row in rows)
+        return {
+            "protocol": BRIDGE_PROTOCOL, "version": 1,
+            "bridgeVersion": BRIDGE_VERSION, "bridgeId": self.bridge_id,
+            "sources": accounts, **({"pending": pending} if pending else {}),
+        }
 
     async def roster_response(self):
-        # A rebind can replace the selected account while the SDK is being queried.
-        # Never present an interrupted enumeration as an empty or partial selection.
-        for _ in range(2):
-            sources, pending = self.sources, self.pending_sources
-            selected = (*sources.values(), *pending.values())
-            listed = await asyncio.to_thread(self.roster, selected) if selected else []
-            if sources != self.sources or pending != self.pending_sources:
-                continue
-            data = {
-                "protocol": BRIDGE_PROTOCOL,
-                "version": 1,
-                "bridgeVersion": BRIDGE_VERSION,
-                "bridgeId": self.bridge_id,
-                "sources": [item for item in listed if item["id"] in sources],
-            }
-            if pending:
-                data["pending"] = [
-                    {key: item[key] for key in ("id", "label", "platform", "status", "checkedAt")}
-                    for item in listed if item["id"] in pending
-                ]
-            return 200, data
-        return 503, {"code": "bridge_unavailable", "bridgeVersion": BRIDGE_VERSION}
+        async with self.roster_lock:
+            for _ in range(2):
+                sources, pending = self.sources, self.pending_sources
+                selected = (*sources.values(), *pending.values())
+                verified = {}
+                listed = await asyncio.to_thread(
+                    self.terminals.roster, selected, verified_local=verified) if selected else []
+                if sources != self.sources or pending != self.pending_sources:
+                    continue
+                return 200, self.account_roster(sources, listed, verified)
+            return 503, {"code": "bridge_unavailable", "bridgeVersion": BRIDGE_VERSION}
+
+    def candidates(self, account_id):
+        result = []
+        for selected in self.sources.values():
+            source = self.bound_source(selected)
+            if source and account_source_id(source) == account_id:
+                result.append((selected, source))
+        return sorted(result, key=lambda pair: (
+            self.terminal_status.get(pair[0].id, "ready") != "ready",
+            (account_id, pair[0].id) in self.failed_terminals,
+            terminal_order(pair[0].label),
+        ))
+
+    def still_selected(self, selected, source):
+        return self.sources.get(selected.id) is selected and self.bound_source(selected) == source
 
     async def snapshot_response(self, source_id, if_none_match=None, *, since=None):
-        missing_source = (404, encode_json({"code": "remote_source_not_found", "bridgeVersion": BRIDGE_VERSION}), [])
-        source = self.sources.get(source_id)
-        if source is None:
-            return missing_source
+        candidates = self.candidates(source_id)
+        if not candidates and self.scheme == "http" and any(not self.bound_source(s) for s in self.sources.values()):
+            await self.roster_response()
+            candidates = self.candidates(source_id)
+        missing = (404, encode_json({"code": "remote_source_not_found", "bridgeVersion": BRIDGE_VERSION}), [])
+        failure = missing
+        for selected, source in candidates:
+            # A different terminal may have a shorter local history. Read it in full
+            # so the browser can check coverage before replacing the saved history.
+            previous = self.last_reader.get(source_id)
+            cursor = since if previous == selected.id or (previous is None and len(candidates) == 1) else None
+            status, payload, headers = await self.read_candidate(selected, source, source_id, cursor)
+            if not self.still_selected(selected, source):
+                continue
+            if status != 200:
+                failure = status, payload, headers
+                self.failed_terminals.add((source_id, selected.id))
+                since = None
+                continue
+            self.failed_terminals.discard((source_id, selected.id))
+            self.last_reader[source_id] = selected.id
+            if matches_etag(if_none_match, payload.etag):
+                return 304, b"", headers
+            body = await asyncio.to_thread(payload.body)
+            if self.still_selected(selected, source):
+                return 200, body, headers
+        return failure
+
+    async def read_candidate(self, selected, source, account_id, since):
         # Share only work in flight. Later reads must revalidate the running
         # terminal and account, even when balance and trade counts are unchanged.
-        key = (id(source), since)
+        key = (id(selected), account_id, since)
         task = self.pending_snapshots.get(key)
         if task is None or task.done():
-            task = asyncio.create_task(self._read_snapshot(source, since))
+            task = asyncio.create_task(self._read_snapshot(selected, source, account_id, since))
             self.pending_snapshots[key] = task
 
             def discard(done):
@@ -301,20 +387,11 @@ class RemoteReader:
                     del self.pending_snapshots[key]
 
             task.add_done_callback(discard)
-        status, payload, extra_headers = await asyncio.shield(task)
-        if self.sources.get(source_id) is not source:
-            return missing_source
-        if status == 200:
-            if matches_etag(if_none_match, payload.etag):
-                return 304, b"", extra_headers
-            payload = await asyncio.to_thread(payload.body)
-            if self.sources.get(source_id) is not source:
-                return missing_source
-        return status, payload, extra_headers
+        return await asyncio.shield(task)
 
-    async def _read_snapshot(self, source, since):
+    async def _read_snapshot(self, selected, source, account_id, since):
         async with self.read_slots:
-            if self.sources.get(source.id) is not source:
+            if not self.still_selected(selected, source):
                 return 404, b"", []
             try:
                 state, snapshot = await asyncio.to_thread(self.terminals.snapshot, source, since=since)
@@ -337,14 +414,14 @@ class RemoteReader:
                     stable_items = {k: v for k, v in snap.items() if k != "capturedAt"}
                     # Encode the large history payload once and reuse those bytes for both ETag and response body.
                     stable_json = encode_json(stable_items)
-                    digest = hashlib.sha256(f"{self.bridge_id}:{source.id}:{source.platform}:{since or 0}:".encode("ascii"))
+                    digest = hashlib.sha256(f"{self.bridge_id}:{account_id}:{source.id}:{source.platform}:{since or 0}:".encode("ascii"))
                     digest.update(stable_json)
                     etag = '"' + digest.hexdigest()[:32] + '"'
                     suffix = b',"capturedAt":' + encode_json(captured_at) + b"}}"
                     prefix = encode_json({
                         "bridgeVersion": BRIDGE_VERSION,
                         "bridgeId": self.bridge_id,
-                        "sourceId": source.id,
+                        "sourceId": account_id,
                         "platform": source.platform,
                         "captured": snapshot["captured"],
                     })

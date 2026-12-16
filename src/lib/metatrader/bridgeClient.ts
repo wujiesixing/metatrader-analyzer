@@ -34,6 +34,7 @@ export interface BridgeTerminalHealth {
 
 export type BridgeTerminal = BridgeTerminalHealth & AccountIdentity & {
   account?: LiveAccountSnapshot
+  terminals?: BridgeTerminalHealth[]
 }
 
 export const defaultBridgeHost = '127.0.0.1'
@@ -192,18 +193,20 @@ function readBridgeBinding(value: unknown): BridgeBinding | undefined {
   return { ...source, captured: value.captured }
 }
 
-function isTerminalHealth(value: unknown): value is BridgeTerminalHealth {
+function isTerminalHealth(value: unknown, maxLabelLength = 80): value is BridgeTerminalHealth {
   return isRecord(value) && isMetaTraderPlatform(value.platform) && typeof value.id === 'string' && sourceId.test(value.id) &&
-    typeof value.label === 'string' && value.label.length <= 80 &&
+    typeof value.label === 'string' && value.label.length <= maxLabelLength &&
     terminalStatuses.some((status) => status === value.status) &&
     (value.checkedAt === null || (typeof value.checkedAt === 'number' && Number.isSafeInteger(value.checkedAt)))
 }
 
-function isTerminal(value: unknown, local: boolean): value is BridgeTerminal {
-  return isRecord(value) && isTerminalHealth(value) &&
-    ((typeof value.login === 'string' && /^[1-9][0-9]{0,18}$/.test(value.login) &&
-      typeof value.server === 'string' && !!value.server.trim() && value.server.length <= 255) ||
-      (local && value.status !== 'ready' && value.login === '' && value.server === ''))
+function isTerminal(value: unknown): value is BridgeTerminal {
+  if (!isRecord(value) || !isTerminalHealth(value, 8200)) return false
+  const { terminals } = value
+  return typeof value.login === 'string' && /^[1-9][0-9]{0,18}$/.test(value.login) &&
+    typeof value.server === 'string' && !!value.server.trim() && value.server.length <= 255 &&
+    (terminals === undefined || (Array.isArray(terminals) && terminals.length >= 2 && terminals.length <= 100 &&
+      terminals.every((row) => isTerminalHealth(row) && row.platform === value.platform)))
 }
 
 function compareTerminalLabels(left: BridgeTerminalHealth, right: BridgeTerminalHealth) {
@@ -325,7 +328,8 @@ async function bridgeRequest(
   if (!response.ok) {
     const code = isRecord(data) && typeof data.code === 'string' ? data.code : undefined
     if (code === 'history_unavailable' && isRecord(data)) throw new BridgeError(historyFailure(data), code)
-    throw new BridgeError(translate(code && Object.hasOwn(errors, code) ? errors[code] : '连接桥接失败。'), code)
+    throw new BridgeError(translate(code && Object.hasOwn(errors, code) ? errors[code] : '连接桥接失败。'),
+      code ?? (response.status >= 500 ? 'bridge_unavailable' : undefined))
   }
   return { status: response.status, headers: response.headers, data, bridgeVersion }
 }
@@ -390,11 +394,14 @@ export async function listBridgeTerminals(address: string, token: string) {
   if (!isRecord(value) || value.protocol !== 'metatrader-analyzer-bridge' ||
       value.version !== 1 || typeof value.bridgeId !== 'string' || !bridgeId.test(value.bridgeId) ||
       !Array.isArray(value.sources) || value.sources.length > 100 ||
-      !value.sources.every((item): item is BridgeTerminal => isTerminal(item, local))) {
+      !value.sources.every(isTerminal)) {
     throw new BridgeError(bridgeStatus('bridge_response_invalid'), 'bridge_response_invalid')
   }
   const pending = value.pending === undefined ? [] : value.pending
-  if (!Array.isArray(pending) || pending.length + value.sources.length > 100 || !pending.every(isTerminalHealth) ||
+  const terminalCount = value.sources.reduce((count, item) => count + (item.terminals?.length ?? 1), 0)
+  const identities = new Set(value.sources.map((item) => JSON.stringify([item.platform, item.server.trim().toLowerCase(), item.login])))
+  if (!Array.isArray(pending) || pending.length + terminalCount > 100 || identities.size !== value.sources.length ||
+    !pending.every((item) => isTerminalHealth(item)) ||
     new Set([...value.sources, ...pending].map(({ id }) => id)).size !== value.sources.length + pending.length) {
     throw new BridgeError(bridgeStatus('bridge_response_invalid'), 'bridge_response_invalid')
   }
@@ -403,6 +410,9 @@ export async function listBridgeTerminals(address: string, token: string) {
     const checkedAt = typeof item.checkedAt === 'number' && item.checkedAt > 0
       ? item.checkedAt : Math.floor(Date.now() / 1000)
     const live = raw.status === 'ready' ? readLiveAccount(item.account, checkedAt, item.watermark) : undefined
+    if (live && (live.login !== raw.login || live.server.toLowerCase() !== raw.server.trim().toLowerCase())) {
+      throw new BridgeError(bridgeStatus('bridge_response_invalid'), 'bridge_response_invalid')
+    }
     return {
       id: raw.id,
       label: raw.label,
@@ -411,6 +421,7 @@ export async function listBridgeTerminals(address: string, token: string) {
       server: raw.server,
       status: raw.status,
       checkedAt: raw.checkedAt,
+      ...(raw.terminals ? { terminals: raw.terminals } : {}),
       ...(typeof item.readerVersion === 'string' ? { readerVersion: item.readerVersion } : {}),
       ...(item.readerOutdated === true ? { readerOutdated: true } : {}),
       ...(live ? { account: live } : {}),
@@ -419,7 +430,7 @@ export async function listBridgeTerminals(address: string, token: string) {
   return {
     bridgeId: value.bridgeId,
     bridgeVersion,
-    sources: normalizedSources.sort(compareTerminalLabels),
+    sources: normalizedSources.sort((a, b) => compareTerminalLabels(a.terminals?.[0] ?? a, b.terminals?.[0] ?? b)),
     pending: pending.sort(compareTerminalLabels),
   }
 }

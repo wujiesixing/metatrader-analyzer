@@ -120,6 +120,8 @@ Accounts already identified by the bridge can appear while their terminals are o
 
 The website identifies each connected account by **platform (MT4 or MT5), broker server, and account number**. The same account on multiple terminals or bridges shares one history, display name, and set of strategy rules. Imported reports remain separate.
 
+If several selected terminals on one bridge use the same account, it appears once with the terminal names separated by commas. The bridge checks each terminal independently. If a history read fails, it tries another selected terminal for the same account.
+
 Manage accounts and groups in **Settings → Data & groups**. Both types of groups can have their own rules under **Strategies**. These rules apply only in the group view.
 
 - **Automatic groups** follow one connection. Account refresh syncs membership with the accounts on selected terminals and reports additions and removals. A temporary disconnect or unreadable login preserves the previous member. To sync immediately, select **Get terminal accounts** or **Update members** in **Settings → Data & groups**. Trade history refresh leaves membership unchanged. You cannot rename, edit or delete automatic groups directly. Removing a connection dissolves its group.
@@ -160,6 +162,8 @@ Both automatic updates are enabled by default. In **Settings → Auto-refresh & 
 Scheduled updates pause while the tab is hidden or the connection or import dialog is open. Imported reports stay unchanged. The refresh icons at the top of the page work even when automatic updates are off.
 
 Getting accounts reads live metrics only. Switching accounts or groups shows saved history. Different bridges can sync in parallel. Each bridge processes group members one at a time.
+
+Scheduled account checks monitor all saved connections for status and membership changes. Refreshing an automatic group or one of its members reads only from its own bridge. For a single account or manual group, the website tries connections in saved order until one succeeds. A connection failure moves the bridge to the end of the list. A failed history read affects only that account. Successful reads restore the original priority. Switching bridges triggers a full history check.
 
 - **Manual refresh** reads all available trade history. Hover over the history refresh icon to see the last sync and last full sync.
 - **Automatic refresh** reads the full history on the first sync and on the first scheduled sync at least 24 hours after the last full read. Between full reads, it rechecks the 24 hours before the latest saved history event, reads newer records and replaces open positions. Older corrections that leave totals and balances unchanged may only appear after a full read.

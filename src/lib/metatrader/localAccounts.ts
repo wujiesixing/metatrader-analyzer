@@ -123,7 +123,7 @@ function readBridgeRoute(value: unknown): BridgeRoute | undefined {
   const { terminalLabel, terminalOrder } = value
   return {
     ...source,
-    ...(typeof terminalLabel === 'string' && terminalLabel.length <= 80 ? { terminalLabel } : {}),
+    ...(typeof terminalLabel === 'string' && terminalLabel.length <= 8200 ? { terminalLabel } : {}),
     ...(typeof terminalOrder === 'number' && Number.isInteger(terminalOrder) && terminalOrder >= 0 && terminalOrder < 100
       ? { terminalOrder } : {}),
   }

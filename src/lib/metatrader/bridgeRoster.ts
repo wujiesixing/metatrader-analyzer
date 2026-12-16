@@ -6,7 +6,7 @@ import {
 } from './localAccounts.ts'
 
 // An account owns its history. A route only identifies where to fetch it.
-function routes(source: SavedBridgeSource | undefined): BridgeRoute[] {
+export function routes(source: SavedBridgeSource | undefined): BridgeRoute[] {
   if (!source || source.detached) return []
   return [source, ...(source.otherRoutes ?? [])].map(copyBridgeRoute)
 }
@@ -52,21 +52,13 @@ export function reconcileRoster(
   accounts: Iterable<LocalAccount>,
 ) {
   const terminals = new Map<string, { terminal: BridgeTerminal; order: number }>()
-  const unidentified = new Map<string, number>()
+  // The bridge resolves terminal selection, including offline members and duplicate logins.
   sources.forEach((terminal, order) => {
-    if (!terminal.login || !terminal.server.trim()) {
-      unidentified.set(terminal.id, order)
-      return
-    }
     const id = terminalAccountId(terminal)
-    const first = terminals.get(id)
-    if (!first || (first.terminal.status !== 'ready' && terminal.status === 'ready')) {
-      terminals.set(id, { terminal, order: first?.order ?? order })
-    }
+    terminals.set(id, { terminal, order })
   })
 
   const previousIds = new Set<string>()
-  const unresolved: { id: string; order: number }[] = []
   const removed: LocalAccount[] = []
   for (const item of accounts) {
     const source = item.bridgeSource
@@ -76,12 +68,6 @@ export function reconcileRoster(
     if (!old) continue
     previousIds.add(item.id)
     if (terminals.has(item.id)) continue
-    // An offline local terminal may temporarily omit its login. It is still checked.
-    const order = unidentified.get(old.sourceId)
-    if (old.bridgeId === profile.bridgeId && order !== undefined) {
-      unresolved.push({ id: item.id, order })
-      continue
-    }
     const [next, ...others] = active.filter((route) => route.address !== profile.address)
     const bridgeSource: SavedBridgeSource = next
       ? {
@@ -91,8 +77,7 @@ export function reconcileRoster(
       : { ...old, terminalOrder: undefined, detached: true, captured: source.captured }
     removed.push({ ...item, bridgeSource })
   }
-  const memberIds = [...terminals].map(([id, { order }]) => ({ id, order }))
-    .concat(unresolved).sort((a, b) => a.order - b.order).map(({ id }) => id)
+  const memberIds = [...terminals.keys()]
   const added = memberIds.filter((id) => !previousIds.has(id)).length
   return { terminals, memberIds, previousIds, removed, added }
 }

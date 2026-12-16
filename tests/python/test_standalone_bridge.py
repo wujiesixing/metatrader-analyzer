@@ -4,14 +4,13 @@ import tempfile
 import unittest
 from base64 import b64encode
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
 from bridge.local import standalone
-from bridge.remote.remote_reader import BRIDGE_PROTOCOL, BRIDGE_ROUTE, LocalReader, token_digest
+from bridge.remote.remote_reader import BRIDGE_PROTOCOL, BRIDGE_ROUTE, LocalReader, account_source_id, token_digest
 from bridge.remote.terminal_reader import LocalSource, ReadOnlyTerminals, Source
 from tests.python.test_remote_reader import QueryAPI
 
@@ -100,30 +99,45 @@ class LocalReaderTests(unittest.IsolatedAsyncioTestCase):
                          [("123", "Broker A"), ("123", "Broker B")])
 
         self.api.accounts[self.first.terminal].login = 345
-        first = await self.request(f"{BRIDGE_ROUTE}/{self.sources[0].id}/snapshot")
-        self.assertEqual(first[0], 200)
-        self.assertEqual(first[2]["snapshot"]["account"]["login"], "345")
+        first = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.first)}/snapshot")
+        self.assertEqual((first[0], first[2]["code"]), (409, "account_mismatch"))
 
-        samples = self.reader.terminals.health
-        samples[self.paths[0]] = replace(samples[self.paths[0]], valid_until=0)
+        self.assertNotIn(self.paths[0], self.reader.terminals.health)
         _, _, after_change = await self.request()
         self.assertEqual(after_change["sources"][0]["login"], "345")
+        new_id = after_change["sources"][0]["id"]
+        self.assertNotEqual(new_id, account_source_id(self.first))
+        self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.first)}/snapshot"))[0], 404)
+        self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{new_id}/snapshot"))[2]["snapshot"]["account"]["login"], "345")
         self.assertEqual(after_change["sources"][1]["login"], "123")
-        second = await self.request(f"{BRIDGE_ROUTE}/{self.sources[1].id}/snapshot")
+        second = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.second)}/snapshot")
         self.assertEqual(second[0], 200)
         self.assertEqual(second[2]["snapshot"]["account"]["server"], "Broker B")
 
     async def test_local_snapshot_rejects_account_changes_during_a_read(self):
         self.api.after_orders = lambda: setattr(self.api.accounts[self.first.terminal], "login", 987)
-        status, _, body = await self.request(f"{BRIDGE_ROUTE}/{self.sources[0].id}/snapshot")
+        status, _, body = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.first)}/snapshot")
         self.assertEqual(status, 409)
         self.assertEqual(body["code"], "account_mismatch")
 
+    async def test_local_duplicate_survives_one_deselection_and_an_offline_peer(self):
+        self.api.accounts[self.second.terminal].server = self.first.server
+        _, _, roster = await self.request()
+        self.assertEqual(len(roster["sources"]), 1)
+        self.reader.sources = {self.sources[1].id: self.sources[1]}
+        self.running.pop(self.paths[1])
+        _, _, after = await self.request()
+        self.assertEqual(after["sources"][0]["id"], roster["sources"][0]["id"])
+        self.assertEqual(after["sources"][0]["status"], "offline")
+        self.assertEqual(after["sources"][0]["label"], self.sources[1].label)
+
     async def test_stopped_terminal_stays_listed_without_sdk_connection(self):
+        await self.request()
+        self.api.connections.clear()
         self.running.pop(self.paths[0])
         _, _, roster = await self.request()
-        self.assertEqual((roster["sources"][0]["status"], roster["sources"][0]["login"]), ("offline", ""))
-        status, _, body = await self.request(f"{BRIDGE_ROUTE}/{self.sources[0].id}/snapshot")
+        self.assertEqual((roster["sources"][0]["status"], roster["sources"][0]["login"]), ("offline", "123"))
+        status, _, body = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.first)}/snapshot")
         self.assertEqual(status, 409)
         self.assertEqual(body["code"], "offline")
         self.assertTrue(all(path == self.second.terminal for path, _ in self.api.connections))

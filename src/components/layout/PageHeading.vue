@@ -19,7 +19,7 @@ const {
   refreshingTerminal,
   refreshingLive,
   hasNewActivity,
-  checkTerminalStatus,
+  refreshLiveAccount,
   refreshTerminal,
   groupRefreshProgress,
   cancelGroupRefresh,
@@ -90,7 +90,7 @@ const showStatusPanel = computed(() =>
         :disabled="busy || refreshingLive"
         :title="translate('更新账户数据')"
         :aria-label="translate('更新账户数据')"
-        @click="checkTerminalStatus()"
+        @click="refreshLiveAccount()"
       >
         <RefreshCw :size="13" :class="{ spin: refreshingLive }" />
       </button>

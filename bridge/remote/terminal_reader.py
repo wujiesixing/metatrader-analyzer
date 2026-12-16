@@ -128,7 +128,7 @@ class Source:
 
     def matches(self, account):
         return (account is not None and account["login"] == self.login
-                and account["server"].strip().casefold() == self.server.strip().casefold())
+                and account["server"].strip().lower() == self.server.strip().lower())
 
 
 class TerminalError(ValueError):
@@ -536,7 +536,7 @@ class ReadOnlyTerminals:
                 status = "account_mismatch"
         return status
 
-    def roster(self, sources, *, allow_stale=True, changed_accounts=None):
+    def roster(self, sources, *, allow_stale=True, changed_accounts=None, verified_local=None):
         """Inspect terminal/account health and lightweight live balance without blocking concurrent readers."""
         sources = tuple(sources)
         try:
@@ -623,6 +623,8 @@ class ReadOnlyTerminals:
                     identity = sample.identity
                     checked_at = sample.checked_at
                     if status == "ready":
+                        if verified_local is not None and isinstance(source, LocalSource) and identity:
+                            verified_local[source.id] = Source(id=source.id, label=source.label, **identity)
                         account = sample.account
                         watermark = sample.watermark
                     reader_version = sample.reader_version

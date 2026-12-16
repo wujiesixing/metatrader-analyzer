@@ -63,13 +63,20 @@ export interface OutdatedBridgeNotice {
   latestVersion: string
 }
 
+export function isConnectionFailure(error: unknown): error is BridgeError & { code: string } {
+  return error instanceof BridgeError && [
+    'bridge_unavailable', 'bridge_timeout', 'bridge_identity_changed', 'bridge_pairing_required',
+    'remote_key_invalid', 'remote_rate_limited', 'remote_origin_forbidden',
+  ].includes(error.code ?? '')
+}
+
 const storageKey = 'metatrader-analyzer-bridge-connections'
 
 export function useBridgeConnections(storage?: StorageAdapter | null) {
   const profiles = ref(readProfiles() ?? [])
   const sessions = reactive(new Map<string, BridgeSession>())
   const terminalProblems = reactive(new Map<string, { bridgeId: string; terminals: BridgeTerminalHealth[] }>())
-  const terminalHealthMap = reactive(new Map<string, { bridgeId: string; byId: Map<string, BridgeTerminalHealth> }>())
+  const terminalHealthMap = reactive(new Map<string, { bridgeId: string; byId: Map<string, BridgeTerminalStatus> }>())
   const connectionIssues = reactive(new Map<string, ConnectionIssue>())
   const bridgeVersions = reactive(new Map<string, { bridgeId: string; version: string }>())
   const pendingRosters = new Map<string, { session: BridgeSession; request: Promise<BridgeRoster> }>()
@@ -132,7 +139,7 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     const profile = update(previous)
     if (profile === previous) return
     const next = current.filter((item) => item.address !== address)
-    if (profile) next.push(profile)
+    if (profile) next.splice(previous ? current.indexOf(previous) : next.length, 0, profile)
     profiles.value = next
     try { storage?.setItem(storageKey, JSON.stringify(next)) } catch {}
   }
@@ -167,14 +174,14 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
   function saveTerminalIssues({ address, bridgeId }: BridgeProfile, { sources, pending }: Pick<BridgeRoster, 'sources' | 'pending'>) {
     connectionIssues.delete(address)
     const previous = terminalProblems.get(address)
-    const byId = new Map<string, BridgeTerminalHealth>()
-    const terminals = [...sources, ...pending].flatMap(({ id, label, platform, status, checkedAt, readerVersion, readerOutdated }) => {
+    const byId = new Map(sources.map((source) => [source.id, source.status]))
+    const selected = sources.flatMap((source) => source.terminals ?? [source])
+    const terminals = [...selected, ...pending].flatMap(({ id, label, platform, status, checkedAt, readerVersion, readerOutdated }) => {
       const health: BridgeTerminalHealth = {
         id, label, platform, status, checkedAt,
         ...(readerVersion !== undefined ? { readerVersion } : {}),
         ...(readerOutdated ? { readerOutdated } : {}),
       }
-      byId.set(id, health)
       if (status === 'ready') return []
       if (status === 'checking') {
         const lastIssue = previous?.bridgeId === bridgeId && previous.terminals.find((terminal) => terminal.id === id)
@@ -262,7 +269,7 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     const conn = connectionIssues.get(binding.address)
     if (conn && conn.bridgeId === binding.bridgeId) return 'connection_error'
     const health = terminalHealthMap.get(binding.address)
-    if (health?.bridgeId === binding.bridgeId) return health.byId.get(binding.sourceId)?.status
+    if (health?.bridgeId === binding.bridgeId) return health.byId.get(binding.sourceId)
     return undefined
   }
 
@@ -367,8 +374,10 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
 
   async function checkAllConnections(
     onResult: (profile: BridgeProfile, result: BridgeRoster | string) => void | Promise<void>,
+    addresses?: ReadonlySet<string>,
   ) {
     await Promise.all(profiles.value.map(async ({ address, bridgeId }) => {
+      if (addresses && !addresses.has(address)) return
       const profile = { address, bridgeId }
       const session = sessionFor(profile.address)
       if (!session || session.bridgeId !== profile.bridgeId) {
@@ -399,11 +408,15 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     }
     try {
       const result = await readBridgeSnapshot(profile, sourceId, session.token, options)
-      recordBridgeVersion(profile, result.bridgeVersion)
+      if (sessionFor(profile.address)?.token === session.token) {
+        connectionIssues.delete(profile.address)
+        recordBridgeVersion(profile, result.bridgeVersion)
+      }
       return result
     } catch (error) {
-      if (error instanceof BridgeError && error.code === 'remote_key_invalid') {
-        discardCode(profile.address, session)
+      if (sessionFor(profile.address)?.token === session.token && isConnectionFailure(error)) {
+        recordConnectionIssue(profile, error.code, error.message)
+        if (error.code === 'remote_key_invalid') discardCode(profile.address, session)
       }
       throw error
     }

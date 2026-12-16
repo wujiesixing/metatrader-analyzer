@@ -19,6 +19,7 @@ const {
   compactCount,
   isGroupView,
   groupAggregation,
+  activeGroup,
   activeLiveAccount,
   activeLiveTimestamp,
   switchAccount,
@@ -75,7 +76,7 @@ const subtitleText = computed(() => {
 
 async function syncMember(id: string) {
   try {
-    await refreshAccountHistory(id)
+    await refreshAccountHistory(id, { onlyAddress: activeGroup.value?.bridgeAddress })
   } catch {}
 }
 </script>

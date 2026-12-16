@@ -282,7 +282,8 @@ test('首账户暂不可读时保留全部可识别账户，重开后仍按终�
     paths.push(path)
     if (path === '/v1/sources') return Response.json({
       bridgeId, bridgeVersion: '1.4.0', protocol: 'metatrader-analyzer-bridge', version: 1,
-      sources: [{ ...last, account: liveAccount(last, 200) }, duplicate, first, blank],
+      sources: [{ ...last, label: duplicate.label + ', ' + last.label, terminals: [duplicate, last], account: liveAccount(last, 200) }, first],
+      pending: [blank],
     })
     if (path === '/v1/sources/a/snapshot') {
       const registered = JSON.parse(items.get(key)!)
@@ -318,6 +319,27 @@ test('首账户暂不可读时保留全部可识别账户，重开后仍按终�
   await workspace.switchAccount(terminalAccountId(last))
   await workspace.refreshTerminal()
   assert.equal(workspace.report.value?.balance, 200)
+})
+
+test('同一账户的异常按终端显示，合并行不重复报警，恢复后只清除对应预警', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const left = { ...a, id: 't1', label: 'MT5-1', status: 'offline' }
+  const right = { ...a, id: 't2', label: 'MT5-2', status: 'disconnected' }
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
+    sources: [{ ...a, label: 'MT5-1, MT5-2', status: left.status, terminals: [left, right] }],
+  }))
+  const w = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
+  assert.ok(await w.loadBridgeAccounts({ ...localConnection, pairingCode: 'a'.repeat(43) }))
+  await w.checkTerminalStatus()
+  assert.equal(w.savedAccounts.value.length, 1)
+  assert.equal(w.savedGroups.value.length, 0)
+  assert.deepEqual(w.flatBridgeAlerts.value.map((item) => item.terminalLabel), ['MT5-1', 'MT5-2'])
+  left.status = 'ready'
+  await w.checkTerminalStatus()
+  assert.equal(w.activeBridgeWarning.value, '')
+  assert.deepEqual(w.flatBridgeAlerts.value.map((item) => item.terminalLabel), ['MT5-2'])
 })
 
 test('本机多终端只读，手动切换后旧账户刷新不覆盖历史', async () => {
@@ -425,7 +447,7 @@ test('轮询区分当前桥接账户异常，取消共享或恢复后清除提�
     ['terminal_unavailable', /暂时无法读取终端/],
     ['mt5_ipc_unavailable', /工具 → 选项 → 社区.*与 Python 集成/],
   ] as const) {
-    sources = [{ ...a, status, login: '', server: '' }, b]
+    sources = [{ ...a, status }, b]
     await workspace.checkTerminalStatus()
     assert.match(workspace.activeBridgeWarning.value, warning)
   }
@@ -449,7 +471,7 @@ test('轮询区分当前桥接账户异常，取消共享或恢复后清除提�
   await workspace.checkTerminalStatus()
   assert.match(workspace.activeBridgeWarning.value, /无法连接桥接/)
   bridgeReachable = true
-  sources = [{ ...a, status: 'checking', checkedAt: 0, login: '', server: '' }, b]
+  sources = [{ ...a, status: 'checking', checkedAt: 0, login: '456' }, b]
   await workspace.checkTerminalStatus()
   assert.match(workspace.activeBridgeWarning.value, /无法连接桥接/)
   sources = [a, b]

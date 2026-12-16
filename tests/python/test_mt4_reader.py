@@ -1,4 +1,5 @@
 import asyncio
+from bridge.remote.remote_reader import account_source_id
 import json
 import os
 import tempfile
@@ -45,6 +46,8 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
         self.cashflow = dict(self.trade, ticket="201", type=6, closeTime="", symbol="", volume=0,
                              openPrice=0, closePrice=0, profit=1000, commission=0, magic="", comment="deposit")
         self.publish("account.json", self.envelope)
+        self.account_id = account_source_id(Source(id=self.source.id, label=self.source.label,
+                                                   **self.terminals.identify(self.executable)))
 
     def publish(self, filename, value):
         draft = self.directory / (filename + ".tmp")
@@ -64,7 +67,7 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
 
     async def pending_snapshot(self, source=None, query=b""):
         source = source or self.source
-        pending = asyncio.create_task(self.request(f"{BRIDGE_ROUTE}/{source.id}/snapshot", query=query))
+        pending = asyncio.create_task(self.request(f"{BRIDGE_ROUTE}/{self.account_id}/snapshot", query=query))
         try:
             async with asyncio.timeout(2):
                 request_file = self.directory / "request.txt"
@@ -107,10 +110,10 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_heartbeat_from_before_terminal_launch_cannot_register_an_account(self):
         self.started.return_value = time.time() + 1
         _, roster = await self.request()
-        row = roster["sources"][0]
-        self.assertEqual((row["status"], row["login"], row["server"]), ("mt4_indicator_required", "", ""))
-        status, reply = await self.request(f"{BRIDGE_ROUTE}/{self.source.id}/snapshot")
-        self.assertEqual((status, reply["code"]), (409, "mt4_indicator_required"))
+        self.assertEqual(roster["sources"], [])
+        self.assertEqual(roster["pending"][0]["status"], "mt4_indicator_required")
+        status, reply = await self.request(f"{BRIDGE_ROUTE}/{self.account_id}/snapshot")
+        self.assertEqual((status, reply["code"]), (404, "remote_source_not_found"))
         self.assertFalse((self.directory / "request.txt").exists())
 
     async def test_disconnection_without_snapshot_reports_broker_status(self):
@@ -122,14 +125,15 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.directory / "request.txt").exists())
 
     async def test_live_mt4_heartbeat_distinguishes_connection_and_sign_in(self):
+        await self.request()
         for connected, expected in ((False, "disconnected"), (True, "not_signed_in")):
             with self.subTest(connected=connected):
                 self.terminals.health.clear()
                 self.publish("account.json", dict(self.envelope, connected=connected, account=None))
                 _, roster = await self.request()
                 row = roster["sources"][0]
-                self.assertEqual((row["status"], row["login"], row["server"]), (expected, "", ""))
-                status, reply = await self.request(f"{BRIDGE_ROUTE}/{self.source.id}/snapshot")
+                self.assertEqual((row["status"], row["login"], row["server"]), (expected, self.account["login"], self.account["server"]))
+                status, reply = await self.request(f"{BRIDGE_ROUTE}/{self.account_id}/snapshot")
                 self.assertEqual((status, reply["code"]), (409, expected))
                 self.assertFalse((self.directory / "request.txt").exists())
 
@@ -156,7 +160,7 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
         _, roster = await self.request()
         self.assertEqual(roster["sources"][0]["status"], "account_mismatch")
         self.assertEqual(roster["sources"][0]["server"], "Fixture-Demo")
-        status, reply = await self.request(f"{BRIDGE_ROUTE}/{fixed.id}/snapshot")
+        status, reply = await self.request(f"{BRIDGE_ROUTE}/{self.account_id}/snapshot")
         self.assertEqual((status, reply["code"]), (409, "account_mismatch"))
         self.assertFalse((self.directory / "request.txt").exists())
 
@@ -181,7 +185,7 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
               patch("bridge.remote.terminal_reader.MT4_HISTORY_TIMEOUT", 0)):
             _, roster = await self.request()
             self.assertEqual(roster["sources"][0]["status"], "terminal_mismatch")
-            status, reply = await self.request(f"{BRIDGE_ROUTE}/{fixed.id}/snapshot")
+            status, reply = await self.request(f"{BRIDGE_ROUTE}/{self.account_id}/snapshot")
         self.assertEqual((status, reply["code"]), (409, "terminal_mismatch"))
 
     def test_selected_executable_redirect_is_rejected_before_request(self):
@@ -219,7 +223,7 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_mt4_delta_snapshot_passes_since_cursor_and_returns_history_total(self):
         since_ts = 1_765_000_000
         self.publish("account.json", dict(self.envelope, readerVersion="1.30"))
-        status, reply = await self.request(f"{BRIDGE_ROUTE}/{self.source.id}/snapshot", query=f"since={since_ts}".encode("ascii"))
+        status, reply = await self.request(f"{BRIDGE_ROUTE}/{self.account_id}/snapshot", query=f"since={since_ts}".encode("ascii"))
         self.assertEqual((status, reply["code"]), (409, "mt4_reader_outdated"))
         self.assertFalse((self.directory / "request.txt").exists())
 
@@ -256,6 +260,9 @@ class MT4ReaderTests(unittest.IsolatedAsyncioTestCase):
         self.publish("account.json", self.envelope)
         self.publish("snapshot.json", dict(self.envelope, nonce=nonce, orders=[self.trade]))
         self.assertEqual((await pending)[1]["code"], "account_mismatch")
+        _, roster = await self.request()
+        self.assertEqual(roster["sources"][0]["login"], "933")
+        self.account_id = roster["sources"][0]["id"]
         pending, nonce = await self.pending_snapshot()
         self.running[self.executable] = 109
         self.publish("snapshot.json", dict(self.envelope, nonce=nonce, orders=[self.trade]))

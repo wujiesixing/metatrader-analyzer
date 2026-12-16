@@ -230,8 +230,8 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       bridgeId: linked.bridgeSource.bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
       sources: [
         { id: 'a', label: 'MT5-1', platform: 'mt5', status: 'disconnected', login: '123', server: 'Example-Live', checkedAt: 3 },
-        { id: 'b', label: 'MT5-2', platform: 'mt5', status: 'mt5_ipc_unavailable', login: '', server: '', checkedAt: 3 },
       ],
+      pending: [{ id: 'b', label: 'MT5-2', platform: 'mt5', status: 'mt5_ipc_unavailable', checkedAt: 3 }],
     })
     try {
       const profiles = JSON.stringify([{ ...linked.bridgeSource, rememberPairingCode: true, pairingCode: 'f'.repeat(43) }])

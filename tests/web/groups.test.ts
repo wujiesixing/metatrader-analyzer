@@ -492,20 +492,21 @@ test('重连按平台、服务器和账号对比，换号、换终端、缩组�
   assert.ok(w.activeRefreshError.value)
   assert.equal(w.report.value?.balance, 1234)
   historyUnavailable = false
-  sources = [{ ...a, status: 'offline' }, { ...a, id: 'dup', label: 'MT5-10' }]
+  sources = [{ ...a, id: 'dup', label: 'MT5-1, MT5-10' }]
   assert.ok(await connect())
   assert.doesNotMatch(w.notice.value, /账户已变化/)
   assert.deepEqual(members(group), [idA])
   await w.switchAccount(idA)
   assert.equal(w.activeBridgeSource.value?.sourceId, 'dup')
+  assert.equal(w.activeBridgeSource.value?.terminalLabel, 'MT5-1, MT5-10')
   sources = []
   checking = true
-  assert.equal(await connect(), false)
-  assert.match(w.terminalError.value, /正在检查/)
-  assert.deepEqual(members(group), [idA])
-  checking = false
   assert.ok(await connect())
   assert.match(w.notice.value, /移出 1 个/)
+  assert.equal(members(group), undefined)
+  checking = false
+  assert.equal(await connect(), false)
+  assert.match(w.terminalError.value, /暂无共享终端/)
   assert.equal(members(group), undefined)
   assert.deepEqual(members(custom!.id), [idA, idB])
   await w.switchAccount(custom!.id)
@@ -542,9 +543,9 @@ test('同一账户可在两个连接中共享一份数据，移出一个连接�
   assert.equal(w.savedAccounts.value.length, 3)
   w = open()
   await w.switchAccount(terminalAccountId(a))
-  assert.equal(w.activeBridgeSource.value?.address, bridgeB)
+  assert.equal(w.activeBridgeSource.value?.address, bridgeA)
   await w.checkTerminalStatus()
-  assert.equal(w.activeBridgeSource.value?.address, bridgeB)
+  assert.equal(w.activeBridgeSource.value?.address, bridgeA)
   share = false
   await w.checkTerminalStatus()
   assert.match(w.notice.value, /移出 1 个/)
@@ -554,6 +555,148 @@ test('同一账户可在两个连接中共享一份数据，移出一个连接�
   assert.ok(await connect('vps1.example'))
   assert.doesNotMatch(w.notice.value, /账户已变化/)
   assert.deepEqual(w.savedGroups.value.find((g) => g.name === 'vps2.example')?.accountIds, [terminalAccountId(c)])
+})
+
+test('自动组限定连接，手动组与单账户依次重试并分别记住单账号和整条连接的异常', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const a = { id: 'a', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'Broker', status: 'ready', checkedAt: 10 }
+  const b = { ...a, id: 'b', label: 'MT5-2', login: '102' }
+  const ids = [terminalAccountId(a), terminalAccountId(b)]
+  const reads: string[] = []
+  const failures = new Set<string>()
+  const validators = new Map<string, string | null>()
+  let unreachable = false
+  let shorter = false
+  let disconnected = false
+  let delayA = false
+  let removeA = false
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input))
+    const first = url.origin === bridgeA
+    const bridgeId = first ? bridgeIdA : bridgeIdB
+    const connection = first ? 'A' : 'B'
+    const balance = first ? 100 : 200
+    const terminal = [a, b].find((item) => url.pathname === '/v1/sources/' + item.id + '/snapshot')
+    const key = connection + (terminal?.id ?? '')
+    reads.push(key)
+    if (!terminal) {
+      assert.equal(url.pathname, '/v1/sources')
+      if (first && delayA) await new Promise((resolve) => setTimeout(resolve, 15))
+      const sources = (first && removeA ? [b] : [a, b]).map((item) => ({
+        ...item, status: first && disconnected && item === a ? 'disconnected' : 'ready',
+        account: mt5Snapshot(item.login, item.server, balance).account,
+      }))
+      return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources })
+    }
+    validators.set(key, new Headers(init?.headers).get('If-None-Match'))
+    if (first && unreachable) return Response.json({ code: 'bridge_unavailable' }, { status: 503 })
+    if (failures.has(key)) return Response.json({ code: 'history_unavailable' }, { status: 409 })
+    const rows = !first && shorter ? [] : [
+      ['1', '1', '1', '2026.02.05 09:00:00', 0, 'EURUSD', 'buy', 'in', 0.1, 1.1, 0, 0, 0, 0, '', ''],
+      ['2', '1', '1', '2026.02.05 10:00:00', 0, 'EURUSD', 'sell', 'out', 0.1, 1.2, 10, 0, 0, 0, '', ''],
+    ]
+    return Response.json({
+      bridgeId, sourceId: terminal.id, platform: 'mt5', captured: 400,
+      snapshot: mt5Snapshot(terminal.login, terminal.server, balance, rows),
+    }, { headers: { ETag: '"' + key + '"' } })
+  })
+  const w = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
+  assert.ok(await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: codeA, remember: true }))
+  const groupA = w.activeAccountId.value
+  assert.ok(await w.loadBridgeAccounts({ host: 'vps2.example', port: '8443', pairingCode: codeB, remember: true }))
+  const groupB = w.activeAccountId.value
+  assert.deepEqual(reads.splice(0), ['A', 'B'])
+  assert.equal(w.savedAccounts.value.length, 2)
+  await w.refreshLiveAccount()
+  await w.refreshTerminal()
+  assert.deepEqual(reads.splice(0), ['B', 'Ba', 'Bb'])
+  await w.switchAccount(groupA)
+  failures.add('Aa')
+  await w.refreshLiveAccount()
+  await w.refreshTerminal()
+  assert.deepEqual(reads.splice(0), ['A', 'Aa', 'Ab'])
+  assert.ok(w.activeRefreshError.value)
+  await w.switchAccount(ids[0])
+  await w.refreshTerminal()
+  assert.deepEqual(reads.splice(0), ['Ba'])
+  assert.equal(w.report.value?.balance, 200)
+  await w.switchAccount(ids[1])
+  await w.refreshTerminal()
+  assert.deepEqual(reads.splice(0), ['Ab'])
+  failures.clear()
+  await w.switchAccount(groupA)
+  await w.refreshTerminal()
+  assert.deepEqual(reads.splice(0), ['Aa', 'Ab'])
+  assert.equal(validators.get('Aa'), null)
+  assert.equal(w.activeRefreshError.value, '')
+
+  const manual = await w.createGroup({ name: '跨连接', accountIds: ids, selectAfter: true })
+  assert.ok(manual)
+  failures.add('Aa')
+  await w.refreshTerminal()
+  assert.deepEqual(reads.splice(0), ['Aa', 'Ba', 'Ab'])
+  assert.equal(w.activeRefreshError.value, '')
+  assert.equal(validators.get('Ba'), null)
+  await w.switchAccount(ids[0])
+  failures.add('Ba')
+  await w.refreshTerminal()
+  assert.deepEqual(reads.splice(0), ['Ba', 'Aa'])
+  assert.ok(w.activeRefreshError.value)
+  assert.equal(w.report.value?.balance, 200)
+  failures.clear()
+  await w.refreshTerminal()
+  assert.deepEqual(reads.splice(0), ['Aa'])
+  assert.equal(w.report.value?.balance, 100)
+  await w.switchAccount(groupB)
+  shorter = true
+  await w.refreshTerminal()
+  assert.deepEqual(reads.splice(0), ['Ba', 'Bb'])
+  assert.match(w.activeRefreshError.value, /历史范围缩小/)
+  await w.switchAccount(ids[0])
+  assert.equal(w.report.value?.balance, 100)
+  assert.equal(w.trades.value.length, 1)
+  shorter = false
+  await w.switchAccount(groupB)
+  await w.refreshTerminal()
+  reads.length = 0
+
+  await w.switchAccount(ids[0])
+  unreachable = true
+  await w.refreshTerminal()
+  assert.deepEqual(reads.splice(0), ['Aa', 'Ba'])
+  await w.switchAccount(ids[1])
+  await w.refreshTerminal()
+  assert.deepEqual(reads.splice(0), ['Bb'])
+  unreachable = false
+  delayA = true
+  await w.checkTerminalStatus()
+  assert.deepEqual(reads.splice(0).sort(), ['A', 'B'])
+  assert.equal(w.activeLiveAccount.value?.balance, 100)
+  await w.refreshTerminal()
+  assert.deepEqual(reads.splice(0), ['Ab'])
+  await w.switchAccount(ids[0])
+  disconnected = true
+  await w.refreshLiveAccount()
+  assert.deepEqual(reads.splice(0), ['A', 'B'])
+  assert.equal(w.activeLiveAccount.value?.balance, 200)
+  await w.refreshLiveAccount()
+  assert.deepEqual(reads.splice(0), ['B'])
+  await w.switchAccount(groupA)
+  await w.refreshLiveAccount()
+  assert.deepEqual(reads.splice(0), ['A'])
+
+  // The slow connection drops this member after the other has supplied a fresh balance.
+  disconnected = false
+  await w.refreshLiveAccount()
+  await w.switchAccount(ids[0])
+  assert.equal(w.activeLiveAccount.value?.balance, 100)
+  removeA = true
+  await w.checkTerminalStatus()
+  assert.equal(w.activeLiveAccount.value?.balance, 200)
+  assert.equal(w.activeBridgeSource.value?.address, bridgeB)
+  assert.deepEqual(w.savedGroups.value.find((g) => g.id === groupA)?.accountIds, [ids[1]])
+  assert.deepEqual(w.savedGroups.value.find((g) => g.id === manual.id)?.accountIds, ids)
 })
 
 test('支持同一账户加入多个组、导入历史与回测报告自由进组、跨组自定义后保留成员并支持 v4 备份恢复', async (t) => {
