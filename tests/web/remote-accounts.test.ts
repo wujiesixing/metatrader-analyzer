@@ -540,6 +540,33 @@ test('远程未绑定终端和已绑定账户的异常同时保留，状态检�
   assert.deepEqual(paths.slice(checkFrom), Array(3).fill('/v1/sources'))
 })
 
+test('重新获取终端账户不复用更改勾选前发出的状态轮询', async (t) => {
+  const scope = effectScope()
+  const fetchBefore = globalThis.fetch
+  t.after(() => { scope.stop(); globalThis.fetch = fetchBefore })
+  let finishPoll!: () => void
+  const poll = new Promise<void>((resolve) => { finishPoll = resolve })
+  let requests = 0
+  globalThis.fetch = async () => {
+    const request = ++requests
+    if (request === 2) await poll
+    return Response.json({
+      bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
+      sources: request <= 2 ? [a, b] : [b],
+    })
+  }
+  const w = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
+  await w.loadBridgeAccounts({ ...remoteConnection, pairingCode: 'a'.repeat(43) })
+  const checking = w.checkTerminalStatus()
+  const reconnect = w.loadBridgeAccounts({ ...remoteConnection, pairingCode: '' })
+  finishPoll()
+  await checking
+  assert.ok(await reconnect)
+  assert.equal(requests, 3)
+  assert.deepEqual(w.savedGroups.value[0].accountIds, [terminalAccountId(b)])
+  assert.match(w.notice.value, /移出 1 个/)
+})
+
 test('合并并发终端状态请求，忽略已切走账户的迟到响应', async (t) => {
   const scope = effectScope()
   const fetchBefore = globalThis.fetch

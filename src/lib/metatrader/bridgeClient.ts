@@ -69,7 +69,7 @@ const errors: Record<string, string> = {
   mt4_reader_outdated: '请更新 MT4 读取器，移除图表上的旧指标并手动挂载新版。',
   mt4_indicator_required: '请确认 MT4 已登录，并在图表上加载只读读取器，再获取账户。',
   mt5_ipc_unavailable: '无法初始化 MT5 的 Python 接口。请在该 MT5 终端打开「工具 → 选项 → 社区」，检查「与 Python 集成」是否已启用，再重试。',
-  account_mismatch: '终端的账户与登记账户不同。',
+  account_mismatch: '终端的账户与登记账户不同。远程换号后，请在桥接中取消勾选再重新勾选该终端，然后重新获取终端账户。',
   terminal_mismatch: '终端的安装或数据目录与登记信息不同。请在 MetaTrader Analyzer Bridge 重新绑定。',
   history_unavailable: '终端未能完整返回历史或持仓。请重新读取。',
 }

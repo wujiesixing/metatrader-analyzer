@@ -40,6 +40,7 @@ import type { DimensionStatExportRow } from '../lib/reports/importer.ts'
 import { pageToPath, parsePageFromPath } from '../lib/router.ts'
 import type { AccountIdentity, LocalAccount, SavedBridgeSource } from '../lib/metatrader/localAccounts.ts'
 import { readAccountBackup, sanitizeAccountForBackup } from '../lib/metatrader/accountBackup.ts'
+import { bindRoute, reconcileRoster } from '../lib/metatrader/bridgeRoster.ts'
 import {
   bridgeEndpoint,
   BridgeError,
@@ -326,7 +327,10 @@ export function createTradeWorkspace({
       : hasAccountData(library.active.value) || Boolean(activeLiveAccount.value),
   )
   const activeIdentity = computed(() => isGroupView.value ? undefined : library.active.value.identity)
-  const activeBridgeSource = computed(() => isGroupView.value ? undefined : library.active.value.bridgeSource)
+  const activeBridgeSource = computed(() => {
+    const source = library.active.value.bridgeSource
+    return isGroupView.value || source?.detached ? undefined : source
+  })
   const hasActiveAccount = computed(() =>
     isGroupView.value ? Boolean(activeGroup.value) : canSelectAccount(library.active.value),
   )
@@ -335,7 +339,7 @@ export function createTradeWorkspace({
   )
   const usesHttps = computed(() => activeBridgeSource.value?.address.startsWith('https:'))
   const groupLinkedMembers = computed(() =>
-    activeGroupMembers.value.filter((member) => Boolean(member.bridgeSource)),
+    activeGroupMembers.value.filter((member) => member.bridgeSource && !member.bridgeSource.detached),
   )
   const canRefreshTerminal = computed(() =>
     isGroupView.value ? groupLinkedMembers.value.length > 0 : Boolean(activeBridgeSource.value),
@@ -472,7 +476,7 @@ export function createTradeWorkspace({
 
   function terminalStatusTone(accountItem: LocalAccount): TerminalStatusTone {
     const binding = accountItem.bridgeSource
-    if (!binding) return 'none'
+    if (!binding || binding.detached) return 'none'
     const status = bridgeConnections.terminalStatus(binding)
     if (status === 'ready') return 'ok'
     if (status === 'offline' || status === 'connection_error' || status === 'unauthenticated') return 'offline'
@@ -489,7 +493,7 @@ export function createTradeWorkspace({
       includeOrigin && backtest,
       includeOrigin && !bridgeSource && translate('导入的报告'),
       !bridgeSource && !backtest && platform?.toUpperCase(),
-      bridgeSource?.terminalLabel,
+      bridgeSource?.detached ? translate('已移出连接') : bridgeSource?.terminalLabel,
       !backtest && (identity?.server ?? workspace.report?.server),
       bridgeSource && new URL(bridgeSource.address).host,
       !hasData && !liveAccounts.has(item.id) && translate('没有交易数据'),
@@ -519,6 +523,7 @@ export function createTradeWorkspace({
           backtest,
           hasData,
           linked: Boolean(bridgeSource),
+          detached: Boolean(bridgeSource?.detached),
           joinable: canJoinGroup(item),
           groupNames: groupsByAccount.get(item.id) ?? [],
           currency: liveAccounts.get(item.id)?.currency || workspace.report?.currency || workspace.currency,
@@ -850,7 +855,7 @@ export function createTradeWorkspace({
       })
       const saved = library.accounts.get(id)
       const binding = saved?.bridgeSource
-      if (!binding || binding.address !== profile.address || binding.bridgeId !== profile.bridgeId || binding.sourceId !== terminal.id) {
+      if (!binding || binding.detached || binding.address !== profile.address || binding.bridgeId !== profile.bridgeId || binding.sourceId !== terminal.id) {
         continue
       }
       liveAccounts.set(id, terminal.account)
@@ -1023,23 +1028,20 @@ export function createTradeWorkspace({
       : { ...previous, id }
   }
 
-  function resolveBridgeAutoGroup(profile: BridgeProfile, registered: readonly LocalAccount[]): AccountGroup | undefined {
-    // 只有获取到 ≥ 2 个终端时才自动建组。
-    if (registered.length < 2) return undefined
-    const memberIds = registered.map((item) => item.id)
+  function resolveBridgeAutoGroup(profile: BridgeProfile, memberIds: string[], previousIds: ReadonlySet<string>): AccountGroup | undefined {
     const existing = [...library.groups.values()].find((group) => group.bridgeAddress === profile.address)
     const now = Date.now()
     if (existing) {
-      const nextIds = existing.autoSyncMembers === false
-        ? [...new Set([...existing.accountIds, ...memberIds])]
-        : memberIds
+      // Preserve manually added reports and accounts from other connections.
+      const extras = existing.autoSyncMembers === false
+        ? existing.accountIds.filter((id) => !previousIds.has(id)) : []
       return {
         ...existing,
-        accountIds: nextIds,
+        accountIds: [...new Set([...memberIds, ...extras])],
         updatedAt: now,
       }
     }
-    if (library.dismissedBridgeGroups.has(profile.address)) return undefined
+    if (memberIds.length < 2 || library.dismissedBridgeGroups.has(profile.address)) return undefined
     const hostname = new URL(profile.address).hostname.replace(/^\[|\]$/g, '')
     return {
       id: groupIdPrefix + crypto.randomUUID(),
@@ -1062,19 +1064,18 @@ export function createTradeWorkspace({
     busy.value = true
     terminalError.value = ''
     try {
-      const { profile, sources, pending } = await bridgeConnections.connect(bridgeEndpoint(host, port), pairingCode, remember)
-      const terminals = new Map<string, { terminal: BridgeTerminal; order: number }>()
-      sources.forEach((terminal, terminalOrder) => {
-        if (!terminal.login || !terminal.server) return
-        const id = terminalAccountId(terminal)
-        const first = terminals.get(id)
-        if (!first || (first.terminal.status !== 'ready' && terminal.status === 'ready')) {
-          terminals.set(id, { terminal, order: first?.order ?? terminalOrder })
-        }
-      })
-      const stillChecking = sources.some((terminal) => terminal.status === 'checking' && !terminal.login) ||
-        pending.some(({ status }) => status === 'checking' || status === 'ready')
-      if (!terminals.size) {
+      const endpoint = bridgeEndpoint(host, port)
+      const reconnect = bridgeConnections.profiles.value.some((item) => item.address === endpoint)
+      const { profile, sources, pending } = await bridgeConnections.connect(endpoint, pairingCode, remember)
+      const { terminals, memberIds, previousIds, removed, added } =
+        reconcileRoster(profile, sources, library.accounts.values())
+      const awaitingBinding = pending.some(({ status }) => status === 'checking' || status === 'ready')
+      const stillChecking = awaitingBinding || sources.some((terminal) => terminal.status === 'checking' && !terminal.login)
+      if (removed.length && awaitingBinding) {
+        terminalError.value = translate('桥接正在检查部分终端。请稍后重新获取终端账户。')
+        return false
+      }
+      if (!terminals.size && !removed.length) {
         if (!sources.length && !pending.length) {
           terminalError.value = translate('暂无共享终端。请在 MetaTrader Analyzer Bridge 中勾选终端，再获取终端账户。')
         } else if (bridgeConnections.terminalIssues(profile).length) {
@@ -1087,33 +1088,23 @@ export function createTradeWorkspace({
         return false
       }
       const reports: LocalAccount[] = []
-      const resetRaw = new Map<string, null>()
       const registered = [...terminals].map(([id, { terminal, order }]): LocalAccount => {
         const { login, server, platform } = terminal
         const identity = { login, server, platform }
         const previous = library.accounts.get(id)
         const previousSource = previous?.bridgeSource
-        const sameTerminal = previousSource?.bridgeId === profile.bridgeId && previousSource.address === profile.address &&
-          previousSource.sourceId === terminal.id && previousSource.platform === platform
-        if (!sameTerminal) resetRaw.set(id, null)
-        const captured = sameTerminal ? previousSource.captured : undefined
         const reportItem = legacyReportBeforeLink(id)
         if (reportItem) reports.push(reportItem)
         return {
           id,
           identity,
-          bridgeSource: {
+          bridgeSource: bindRoute(previousSource, {
             ...profile,
             sourceId: terminal.id,
             platform,
-            captured,
             terminalLabel: terminal.label,
             terminalOrder: order,
-            ...(sameTerminal ? {
-              snapshotEtag: previousSource.snapshotEtag, historyCount: previousSource.historyCount,
-              lastFullSync: previousSource.lastFullSync, snapshotSince: previousSource.snapshotSince,
-            } : {}),
-          },
+          }),
           workspace: previousSource && previous ? previous.workspace : {
             ...emptyWorkspace(),
             account: previous?.workspace.account || accountReference(identity),
@@ -1122,26 +1113,26 @@ export function createTradeWorkspace({
           },
         }
       })
-      const previousAccounts = [...library.accounts.values()].flatMap((item) => {
-        const source = item.bridgeSource
-        return source?.address === profile.address && source.terminalOrder !== undefined && !terminals.has(item.id)
-          ? [{ ...item, bridgeSource: { ...source, terminalOrder: undefined } }] : []
+      const autoGroup = resolveBridgeAutoGroup(profile, memberIds, previousIds)
+      const selectedId = autoGroup?.id ?? memberIds[0] ?? library.activeId.value
+      const invalidated = removed.filter((item) => library.accounts.get(item.id)?.bridgeSource?.address === profile.address)
+      await library.put([...reports, ...removed, ...registered], selectedId, {
+        metaOnly: !reports.length,
+        groups: autoGroup ? [autoGroup] : [],
       })
-      const autoGroup = resolveBridgeAutoGroup(profile, registered)
-      const selectedId = autoGroup ? autoGroup.id : registered[0].id
-      await library.put(
-        [...reports, ...previousAccounts, ...registered],
-        selectedId,
-        { rawSnapshots: resetRaw, ...(autoGroup ? { groups: [autoGroup] } : {}) },
-      )
+      for (const item of [...invalidated, ...registered]) liveAccounts.delete(item.id)
       applyRosterLiveAccounts(profile, sources)
       refreshError.value = undefined
       statusIssue.value = undefined
       resetAccountView()
       terminalOpen.value = false
-      const summary = autoGroup
-        ? translate('已获取 {count} 个终端账户，并归入分组「{group}」。', { count: registered.length, group: autoGroup.name })
-        : translate('已获取 {count} 个终端账户。', { count: registered.length })
+      const summary = (reconnect || previousIds.size) && (added || removed.length)
+        ? translate('连接「{host}」的账户已变化，新增 {added} 个，移出 {removed} 个。已保存的历史仍可查看。', {
+            host: new URL(profile.address).host, added, removed: removed.length,
+          })
+        : autoGroup
+          ? translate('已获取 {count} 个终端账户，并归入分组「{group}」。', { count: registered.length, group: autoGroup.name })
+          : translate('已获取 {count} 个终端账户。', { count: registered.length })
       notify(stillChecking ? summary + ' ' + translate('桥接正在检查部分终端。请稍后重新获取终端账户。') : summary)
     } catch (err) {
       terminalError.value = err instanceof Error ? err.message : translate('连接桥接失败。')
@@ -1203,7 +1194,7 @@ export function createTradeWorkspace({
     const target = library.accounts.get(accountId)
     const identity = target?.identity
     const binding = target?.bridgeSource
-    if (!target || !identity?.server || !binding) return false
+    if (!target || !identity?.server || !binding || binding.detached) return false
     if (!bridgeConnections.isConnected(binding)) {
       if (!silent && !automatic) openTerminalConnection(binding.address)
       return false
@@ -1319,6 +1310,7 @@ export function createTradeWorkspace({
         }
       }))
 
+      if (library.groups.get(group.id) !== group) return
       if (progress.failed.length) {
         const first = progress.failed[0]
         refreshError.value = { accountId: group.id, message: first.name + ' · ' + first.message, failedAt: performance.now() }
@@ -1639,7 +1631,7 @@ export function createTradeWorkspace({
       const deleted: string[] = [], cleared: LocalAccount[] = []
       for (const id of ids) {
         const item = library.accounts.get(id)
-        if (!item?.bridgeSource) deleted.push(id)
+        if (!item?.bridgeSource || item.bridgeSource.detached) deleted.push(id)
         else {
           const { snapshotEtag: _etag, snapshotSince: _since, lastFullSync: _full, captured: _time, historyCount: _hc, ...restSource } = item.bridgeSource
           cleared.push({
@@ -1665,15 +1657,18 @@ export function createTradeWorkspace({
   }
   function removeAccount(id: string) {
     const item = savedAccounts.value.find((entry) => entry.id === id)
-    if (!item || (item.linked && !item.hasData)) return
+    if (!item || (item.linked && !item.detached && !item.hasData)) return
+    if (item.detached) {
+      return removeAccounts([id], translate('删除已移出连接的账户「{name}」及其历史和策略规则？', { name: item.name }))
+    }
     const message = item.linked
       ? '清除「{name}」的交易数据？账户连接、设置和策略规则会保留。'
       : '删除报告「{name}」？该条目及其交易数据和策略规则会从浏览器删除。'
     return removeAccounts([id], translate(message, { name: item.name }))
   }
   function removeAllAccounts() {
-    const ids = savedAccounts.value.filter((item) => !item.linked || item.hasData).map((item) => item.id)
-    return removeAccounts(ids, translate('清除全部数据？报告条目会删除，已连接账户仅清除交易数据。'))
+    const ids = savedAccounts.value.filter((item) => !item.linked || item.detached || item.hasData).map((item) => item.id)
+    return removeAccounts(ids, translate('清除全部数据？报告和已移出连接的账户会删除，已连接账户仅清除交易数据。'))
   }
   async function removeAccountRules(id: string) {
     const saved = library.accounts.get(id)

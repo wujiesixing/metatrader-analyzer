@@ -19,6 +19,7 @@ export interface GroupMemberSummary {
   name: string
   detail: string
   linked: boolean
+  detached: boolean
   hasHistory: boolean
   platform?: MetaTraderPlatform
   currency: string
@@ -216,7 +217,7 @@ export function aggregateAccountGroup(
     const live = liveAccounts.get(member.id)
     const hasHistory = report !== null || workspace.trades.length > 0
     if (hasHistory) historySyncedCount++
-    if (bridgeSource) linkedCount++
+    if (bridgeSource && !bridgeSource.detached) linkedCount++
     if (live) liveCount++
     if (workspace.sourceMode === 'deals') dealMode = true
 
@@ -296,6 +297,7 @@ export function aggregateAccountGroup(
       name,
       detail,
       linked: Boolean(bridgeSource),
+      detached: Boolean(bridgeSource?.detached),
       hasHistory,
       platform,
       currency: memberCurrency,

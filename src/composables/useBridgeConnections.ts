@@ -200,6 +200,9 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
 
   async function connect(input: string, pairingCode: string, rememberPairingCode = true) {
     const address = bridgeAddress(input)
+    // A poll started before the user changed the selection cannot confirm the new roster.
+    const poll = pendingRosters.get(address)
+    if (poll) await poll.request.catch(() => undefined)
     const previous = sessionFor(address)
     const entered = pairingCode.trim()
     const token = entered || previous?.token || ''

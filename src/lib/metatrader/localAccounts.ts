@@ -25,10 +25,15 @@ export interface LocalAccount {
   workspace: SavedWorkspace
 }
 
-export interface SavedBridgeSource extends BridgeSource {
-  captured?: number
+export interface BridgeRoute extends BridgeSource {
   terminalLabel?: string
   terminalOrder?: number
+}
+
+export interface SavedBridgeSource extends BridgeRoute {
+  detached?: true
+  otherRoutes?: BridgeRoute[]
+  captured?: number
   lastFullSync?: number
   snapshotSince?: number
   snapshotEtag?: string
@@ -102,17 +107,39 @@ function restoreBacktestReport(workspace: SavedWorkspace): SavedWorkspace {
   return platform ? { ...workspace, report: { ...report, platform, kind: 'backtest' } } : workspace
 }
 
-function readSavedBridgeSource(value: unknown): SavedBridgeSource | undefined {
+// Copy only routing fields. In particular, an alternate route must not carry
+// nested routes, snapshot validators or pairing credentials.
+export function copyBridgeRoute({ address, bridgeId, sourceId, platform, terminalLabel, terminalOrder }: BridgeRoute): BridgeRoute {
+  return {
+    address, bridgeId, sourceId, platform,
+    ...(terminalLabel !== undefined ? { terminalLabel } : {}),
+    ...(terminalOrder !== undefined ? { terminalOrder } : {}),
+  }
+}
+
+function readBridgeRoute(value: unknown): BridgeRoute | undefined {
   const source = readBridgeSource(value)
   if (!source || !isRecord(value)) return
-  const { captured, terminalLabel, terminalOrder, snapshotEtag, historyCount, lastFullSync, snapshotSince } = value
-  if (captured !== undefined && (typeof captured !== 'number' || !Number.isSafeInteger(captured) || captured <= 0)) return
+  const { terminalLabel, terminalOrder } = value
   return {
     ...source,
-    ...(captured !== undefined ? { captured } : {}),
     ...(typeof terminalLabel === 'string' && terminalLabel.length <= 80 ? { terminalLabel } : {}),
     ...(typeof terminalOrder === 'number' && Number.isInteger(terminalOrder) && terminalOrder >= 0 && terminalOrder < 100
       ? { terminalOrder } : {}),
+  }
+}
+
+function readSavedBridgeSource(value: unknown): SavedBridgeSource | undefined {
+  const source = readBridgeRoute(value)
+  if (!source || !isRecord(value)) return
+  const { captured, snapshotEtag, historyCount, lastFullSync, snapshotSince } = value
+  if (captured !== undefined && (typeof captured !== 'number' || !Number.isSafeInteger(captured) || captured <= 0)) return
+  const otherRoutes = Array.isArray(value.otherRoutes) ? value.otherRoutes.map(readBridgeRoute)
+    .filter((route): route is BridgeRoute => route?.platform === source.platform && route.address !== source.address) : []
+  return {
+    ...source,
+    ...(value.detached === true ? { detached: true } : otherRoutes.length ? { otherRoutes } : {}),
+    ...(captured !== undefined ? { captured } : {}),
     ...(typeof lastFullSync === 'number' && Number.isSafeInteger(lastFullSync) && lastFullSync > 0 ? { lastFullSync } : {}),
     ...(typeof snapshotSince === 'number' && Number.isSafeInteger(snapshotSince) && snapshotSince > 0 ? { snapshotSince } : {}),
     ...(typeof snapshotEtag === 'string' && snapshotEtag.length > 0 && snapshotEtag.length <= 128 ? { snapshotEtag } : {}),

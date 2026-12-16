@@ -145,11 +145,12 @@ async function syncMember(id: string) {
                   @click="switchAccount(member.id)"
                 >
                   <span
-                    v-if="member.linked"
+                    v-if="member.linked && !member.detached"
                     :class="['picker-status-dot', member.live ? 'ok' : 'offline']"
                     aria-hidden="true"
                   />
                   <b>{{ member.name }}</b>
+                  <span v-if="member.detached" class="tag">{{ translate('已移出连接') }}</span>
                   <span v-if="!member.linked" class="tag">{{ translate('报告') }}</span>
                   <span v-if="member.hasNewActivity" class="activity-dot inline-dot" :title="translate('有新交易')" />
                 </button>
@@ -205,7 +206,7 @@ async function syncMember(id: string) {
               <td class="table-actions-cell">
                 <div class="table-actions-group">
                   <button
-                    v-if="member.linked"
+                    v-if="member.linked && !member.detached"
                     type="button"
                     class="table-action-btn"
                     :title="translate('刷新该账户交易历史')"

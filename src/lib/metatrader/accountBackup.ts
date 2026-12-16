@@ -1,6 +1,6 @@
 import type { AccountGroup, StrategyRule } from '../../types/trading.ts'
 import { isRecord, isRule } from '../workspaceValidation.ts'
-import { readAccount, readGroup, type LocalAccount } from './localAccounts.ts'
+import { copyBridgeRoute, readAccount, readGroup, type LocalAccount } from './localAccounts.ts'
 
 export interface AccountBackup {
   accounts: LocalAccount[]
@@ -18,13 +18,10 @@ export function sanitizeAccountForBackup(account: LocalAccount): LocalAccount {
     ...(bridgeSource
       ? {
           bridgeSource: {
-            address: bridgeSource.address,
-            bridgeId: bridgeSource.bridgeId,
-            sourceId: bridgeSource.sourceId,
-            platform: bridgeSource.platform,
+            ...copyBridgeRoute(bridgeSource),
+            ...(bridgeSource.detached ? { detached: true } : {}),
+            ...(bridgeSource.otherRoutes ? { otherRoutes: bridgeSource.otherRoutes.map(copyBridgeRoute) } : {}),
             ...(bridgeSource.captured !== undefined ? { captured: bridgeSource.captured } : {}),
-            ...(bridgeSource.terminalLabel !== undefined ? { terminalLabel: bridgeSource.terminalLabel } : {}),
-            ...(bridgeSource.terminalOrder !== undefined ? { terminalOrder: bridgeSource.terminalOrder } : {}),
           },
         }
       : {}),

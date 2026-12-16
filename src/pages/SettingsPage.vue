@@ -51,7 +51,7 @@ function restoreFromInput(event: Event) {
   input.value = ''
   if (file) void restoreBackup(file)
 }
-const clearableCount = computed(() => savedAccounts.value.filter((item) => !item.linked || item.hasData).length)
+const clearableCount = computed(() => savedAccounts.value.filter((item) => !item.linked || item.detached || item.hasData).length)
 const currencyOptions = computed(() =>
   [...new Set(['USD', 'EUR', 'CNY', 'GBP', 'JPY', currency.value, report.value?.currency])]
     .filter(isCurrency)
@@ -363,7 +363,7 @@ function commitNumberInput(event: KeyboardEvent) {
             <td class="saved-data-name">
               <div class="archived-account-cell">
                 <b>{{ item.name }}</b>
-                <span class="tag">{{ translate(item.linked ? '连接账户' : '导入的报告') }}</span>
+                <span v-if="!item.detached" class="tag">{{ translate(item.linked ? '连接账户' : '导入的报告') }}</span>
                 <span v-if="item.backtest" class="tag">{{ item.backtest }}</span>
                 <span v-if="item.current" class="tag">{{ translate('当前') }}</span>
                 <span v-for="gName in item.groupNames" :key="gName" class="tag group-badge">
@@ -381,9 +381,9 @@ function commitNumberInput(event: KeyboardEvent) {
                 <button
                   type="button"
                   class="table-action-btn danger"
-                  :title="translate(item.linked ? '清除数据' : '删除')"
-                  :aria-label="translate(item.linked ? '清除 {name} 的数据' : '删除 {name}', { name: item.name })"
-                  :disabled="busy || (item.linked && !item.hasData)"
+                  :title="translate(item.linked && !item.detached ? '清除数据' : '删除')"
+                  :aria-label="translate(item.linked && !item.detached ? '清除 {name} 的数据' : '删除 {name}', { name: item.name })"
+                  :disabled="busy || (item.linked && !item.detached && !item.hasData)"
                   @click="removeAccount(item.id)"
                 >
                   <Trash2 :size="15" aria-hidden="true" />

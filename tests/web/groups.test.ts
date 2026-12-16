@@ -151,6 +151,133 @@ test('获取 1 个终端不自动建组；获取 >= 2 个终端自动建组，�
   assert.equal(w.isGroupView.value, false)
 })
 
+test('重连按平台、服务器和账号对比，换号、换终端、缩组和清空均保留历史与独立分组', async (t) => {
+  const scope = effectScope()
+  const previousFetch = globalThis.fetch
+  t.after(() => { scope.stop(); globalThis.fetch = previousFetch })
+  const a = { id: 'a', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'Broker-A', status: 'ready', checkedAt: 10 }
+  const b = { ...a, id: 'b', label: 'MT5-2', login: '102' }
+  const c = { ...a, server: 'Broker-B' }
+  const idA = terminalAccountId(a), idB = terminalAccountId(b), idC = terminalAccountId(c)
+  let sources = [a, b]
+  let checking = false
+  let historyUnavailable = false
+  const reads: string[] = []
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input))
+    if (url.pathname === '/v1/sources') {
+      const pending = checking ? [{ ...a, id: 'pending', status: 'checking' }] : []
+      return Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources, pending })
+    }
+    reads.push(url.pathname)
+    if (historyUnavailable) return Response.json({ code: 'history_unavailable' }, { status: 409 })
+    assert.equal(new Headers(init?.headers).has('If-None-Match'), false)
+    assert.equal(url.search, '')
+    const terminal = sources.find((s) => url.pathname === '/v1/sources/' + s.id + '/snapshot')!
+    return Response.json({
+      bridgeId: bridgeIdA, sourceId: terminal.id, platform: terminal.platform, captured: 400,
+      snapshot: mt5Snapshot(terminal.login, terminal.server, 1234),
+    }, { headers: { ETag: '"abc"' } })
+  }
+  const storage = browserStorage()
+  const open = () => scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
+  let w = open()
+  const connect = () => w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: codeA, remember: true })
+  assert.ok(await connect())
+  const group = w.savedGroups.value[0].id
+  const custom = await w.createGroup({ name: '保留组', accountIds: [idA, idB] })
+  await w.updateGroup(group, { name: '主组', accountIds: [idA, idB] })
+  await w.switchAccount(idA)
+  await w.refreshTerminal()
+  assert.equal(w.report.value?.balance, 1234)
+  sources = [c, b]
+  assert.ok(await connect())
+  assert.match(w.notice.value, /新增 1 个，移出 1 个/)
+  const members = (id: string) => w.savedGroups.value.find((item) => item.id === id)?.accountIds
+  assert.deepEqual(members(group), [idC, idB])
+  assert.deepEqual(members(custom!.id), [idA, idB])
+  await w.switchAccount(idC)
+  assert.equal(w.report.value, null)
+  w = open()
+  await w.switchAccount(idA)
+  assert.equal(w.report.value?.balance, 1234)
+  assert.equal(w.canRefreshTerminal.value, false)
+  await w.refreshTerminal()
+  assert.equal(reads.length, 1)
+  sources = [{ ...a, id: 'new', server: 'broker-a' }]
+  assert.ok(await connect())
+  assert.deepEqual(members(group), [idA])
+  assert.equal(w.savedGroups.value.find((item) => item.id === group)?.name, '主组')
+  await w.switchAccount(idA)
+  assert.equal(w.report.value?.balance, 1234)
+  assert.equal(w.activeBridgeSource.value?.snapshotEtag, undefined)
+  await w.refreshTerminal()
+  assert.deepEqual(reads, ['/v1/sources/a/snapshot', '/v1/sources/new/snapshot'])
+  historyUnavailable = true
+  await w.refreshTerminal()
+  assert.ok(w.activeRefreshError.value)
+  assert.equal(w.report.value?.balance, 1234)
+  historyUnavailable = false
+  sources = [{ ...a, status: 'offline' }, { ...a, id: 'dup', label: 'MT5-10' }]
+  assert.ok(await connect())
+  assert.doesNotMatch(w.notice.value, /账户已变化/)
+  assert.deepEqual(members(group), [idA])
+  await w.switchAccount(idA)
+  assert.equal(w.activeBridgeSource.value?.sourceId, 'dup')
+  sources = []
+  checking = true
+  assert.equal(await connect(), false)
+  assert.match(w.terminalError.value, /正在检查/)
+  assert.deepEqual(members(group), [idA])
+  checking = false
+  assert.ok(await connect())
+  assert.match(w.notice.value, /移出 1 个/)
+  assert.equal(members(group), undefined)
+  assert.deepEqual(members(custom!.id), [idA, idB])
+  await w.switchAccount(custom!.id)
+  assert.equal(w.canRefreshTerminal.value, false)
+  const count = reads.length
+  await w.refreshTerminal()
+  assert.equal(reads.length, count)
+  sources = [a, b]
+  assert.ok(await connect())
+  assert.deepEqual(members(group), [idA, idB])
+})
+
+test('同一账户可在两个连接中共享一份数据，移出一个连接后仍能使用另一条路由', async (t) => {
+  const scope = effectScope()
+  const previousFetch = globalThis.fetch
+  t.after(() => { scope.stop(); globalThis.fetch = previousFetch })
+  const a = { id: 'a', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'Broker', status: 'ready', checkedAt: 10 }
+  const b = { ...a, id: 'b', label: 'MT5-2', login: '102' }
+  const c = { ...a, id: 'c', label: 'MT4-1', platform: 'mt4' as const }
+  let share = true
+  globalThis.fetch = async (input) => {
+    const first = new URL(String(input)).origin === bridgeA
+    return Response.json({
+      bridgeId: first ? bridgeIdA : bridgeIdB, protocol: 'metatrader-analyzer-bridge', version: 1,
+      sources: first ? [a, b] : share ? [c, { ...a, id: 'other' }] : [c],
+    })
+  }
+  const storage = browserStorage()
+  const open = () => scope.run(() => createTradeWorkspace({ storage }))!
+  let w = open()
+  const connect = (host: string) => w.loadBridgeAccounts({ host, port: '8443', pairingCode: codeA, remember: true })
+  assert.ok(await connect('vps1.example'))
+  assert.ok(await connect('vps2.example'))
+  assert.equal(w.savedAccounts.value.length, 3)
+  w = open()
+  share = false
+  assert.ok(await connect('vps2.example'))
+  assert.match(w.notice.value, /移出 1 个/)
+  await w.switchAccount(terminalAccountId(a))
+  assert.equal(w.activeBridgeSource.value?.address, bridgeA)
+  assert.equal(w.activeBridgeSource.value?.sourceId, a.id)
+  assert.ok(await connect('vps1.example'))
+  assert.doesNotMatch(w.notice.value, /账户已变化/)
+  assert.deepEqual(w.savedGroups.value.find((g) => g.name === 'vps2.example')?.accountIds, [terminalAccountId(c)])
+})
+
 test('支持同一账户加入多个组、导入历史与回测报告自由进组、跨组自定义后保留成员并支持 v4 备份恢复', async (t) => {
   const scope = effectScope()
   const storage = browserStorage()

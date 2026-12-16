@@ -109,14 +109,16 @@ If Windows Task Scheduler and MetaTrader Analyzer Bridge both start the same ter
 ### Read accounts in the browser
 
 1. Open **Connect MT4/MT5**. Enter the bridge's **Domain / IP** and **Port** in the corresponding fields. For the same computer, the form starts at `127.0.0.1` and `8765`. If the browser asks for permission to access the local network, allow it for this site. [Chrome local network access](https://developer.chrome.com/blog/local-network-access)
-2. Copy the bridge's **Pairing code** into the website and select **Get terminal accounts**. The browser saves the account list in terminal order and automatically creates a default group whenever **2 or more terminals** are returned. Only lightweight live account metrics are fetched immediately so switching stays fast.
+2. Copy the bridge's **Pairing code** into the website and select **Get terminal accounts**. The browser saves accounts in terminal order and creates a default group for **two or more distinct accounts**. This step fetches live metrics only. It does not download trade history.
 3. Use **Analysis data** in the sidebar to switch between account groups, linked accounts, and imported reports (imported reports always stay below linked accounts). Manage custom groups under **Settings → Data & groups** — an account can belong to multiple groups, imported history reports can be included, and deleting a group keeps all member data intact. Groups can also define their own strategy rules under **Strategies** (taking precedence over member rules inside the group view only). To add accounts from another bridge, repeat these steps with its address.
 
 Accounts already identified by the bridge can appear while their terminals are offline. To discover a missing account, start its terminal, sign in, and get the accounts again. For MT4, first make sure the reader is attached to a chart.
 
 **Remember pairing code** is on by default. The browser stores codes per address and port after successful pairing. Clear the checkbox to erase the saved code and keep using it in the current page session, or select **Remove connection** to clear the saved connection. MetaTrader Analyzer Bridge reads the selected terminals and their history. Sign in and change accounts directly in the terminal. A remote terminal stays bound to the first verified account after selection. After changing accounts in that terminal, clear its checkbox and select it again to bind the new account.
 
-You can select or deselect terminals while MetaTrader Analyzer Bridge starts or runs. Deselecting a terminal blocks further reads from it. Reopen **Connect MT4/MT5** and select **Get terminal accounts** to discover changes. Histories already saved in the browser remain available for analysis.
+The website identifies each connected account by **platform (MT4 or MT5), broker server, and account number**. The same account on multiple terminals or bridges shares one history, display name, and set of strategy rules. Imported reports remain separate.
+
+After changing terminal selections or rebinding an account, reopen **Connect MT4/MT5** and select **Get terminal accounts**. The website shows how many accounts were added or removed and updates the connection's default group. Manually added accounts from other connections, reports, and separate custom groups are left intact. When the last connection stops sharing an account, syncing stops and saved history remains available. Share the same account again to resume syncing.
 
 ### How automatic HTTPS works
 
