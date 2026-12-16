@@ -292,6 +292,28 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       const groupHtml = await renderToString(groupApp)
       assert.ok(groupHtml.length > 50, `Group view ${name} rendered content`)
       assert.deepEqual(warnings, [], `Group view ${name} rendered without warnings`)
+      if (name === 'SettingsPage') {
+        assert.match(groupHtml, /手动组/)
+        assert.match(groupHtml, /aria-label="编辑分组 测试分组"/)
+        assert.match(groupHtml, /aria-label="删除分组 测试分组"/)
+        const data = JSON.parse(groupData)
+        data.groups[0].bridgeAddress = linked.bridgeSource.address
+        const autoHtml = await renderToString(createSSRApp({
+          setup() {
+            provideTradeWorkspace(createTradeWorkspace({ storage: {
+              getItem: (key) => key === 'metatrader-analyzer-accounts' ? JSON.stringify(data) : null,
+              setItem() {},
+            } }))
+            return () => h(Page)
+          },
+        }))
+        assert.match(autoHtml, /自动组/)
+        assert.match(autoHtml, /aria-label="管理连接 127.0.0.1:8765"/)
+        assert.doesNotMatch(autoHtml, /当前分组设置|删除当前分组|编辑分组 测试分组|删除分组 测试分组/)
+        const remove = autoHtml.match(/<button\b[^>]*aria-label="移除 Example linked account 的本地记录"[^>]*>/)?.[0]
+        assert.ok(remove)
+        assert.doesNotMatch(remove, /\bdisabled\b/)
+      }
     }
   } finally {
     await server.close()

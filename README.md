@@ -109,8 +109,8 @@ If Windows Task Scheduler and MetaTrader Analyzer Bridge both start the same ter
 ### Read accounts in the browser
 
 1. Open **Connect MT4/MT5**. Enter the bridge's **Domain / IP** and **Port** in the corresponding fields. For the same computer, the form starts at `127.0.0.1` and `8765`. If the browser asks for permission to access the local network, allow it for this site. [Chrome local network access](https://developer.chrome.com/blog/local-network-access)
-2. Copy the bridge's **Pairing code** into the website and select **Get terminal accounts**. The browser saves accounts in terminal order and creates a default group for **two or more distinct accounts**. This step fetches live metrics only. It does not download trade history.
-3. Use **Analysis data** in the sidebar to switch between account groups, linked accounts, and imported reports (imported reports always stay below linked accounts). Manage custom groups under **Settings → Data & groups** — an account can belong to multiple groups, imported history reports can be included, and deleting a group keeps all member data intact. Groups can also define their own strategy rules under **Strategies** (taking precedence over member rules inside the group view only). To add accounts from another bridge, repeat these steps with its address.
+2. Copy the bridge's **Pairing code** into the website and select **Get terminal accounts**. The browser saves accounts in terminal order and creates an automatic group for a connection with **two or more distinct accounts**. This step fetches live metrics only. It does not download trade history.
+3. Use **Analysis data** in the sidebar to switch between groups, accounts, and reports. To add accounts from another bridge, repeat these steps with its address and pairing code.
 
 Accounts already identified by the bridge can appear while their terminals are offline. To discover a missing account, start its terminal, sign in, and get the accounts again. For MT4, first make sure the reader is attached to a chart.
 
@@ -118,7 +118,12 @@ Accounts already identified by the bridge can appear while their terminals are o
 
 The website identifies each connected account by **platform (MT4 or MT5), broker server, and account number**. The same account on multiple terminals or bridges shares one history, display name, and set of strategy rules. Imported reports remain separate.
 
-After changing terminal selections or rebinding an account, reopen **Connect MT4/MT5** and select **Get terminal accounts**. The website shows how many accounts were added or removed and updates the connection's default group. Manually added accounts from other connections, reports, and separate custom groups are left intact. When the last connection stops sharing an account, syncing stops and saved history remains available. Share the same account again to resume syncing.
+Manage accounts and groups in **Settings → Data & groups**. Both types of groups can have their own rules under **Strategies**. These rules apply only in the group view.
+
+- **Automatic groups** follow a single connection. You cannot manually rename, edit or delete them. After changing terminal selections or rebinding an account, select **Get terminal accounts** to update membership and see how many accounts were added or removed. Removing a connection removes its automatic group and keeps account histories and manual groups.
+- **Manual groups** can combine accounts from different connections, statements and backtests. An account can belong to several groups. You can rename a manual group, change its members or delete the group while keeping the underlying data.
+- **Clear data** clears a linked account's history and keeps its connection, settings and strategy rules. If there is no history, **Remove local record** deletes the account's local settings and rules and removes it from groups after confirmation. The terminal selection stays unchanged. Getting terminal accounts again restores selected accounts to the list and their automatic group.
+- **Delete** removes an imported report or an account no longer shared by any connection, including its local data.
 
 ### How automatic HTTPS works
 

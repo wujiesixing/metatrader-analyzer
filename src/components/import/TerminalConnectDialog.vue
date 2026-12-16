@@ -21,6 +21,7 @@ const {
   accountsReady,
   bridgeConnections,
   loadBridgeAccounts,
+  removeBridgeConnection,
 } = useTradeWorkspace()
 const downloadBase = import.meta.env.BASE_URL + 'bridge-downloads/'
 const downloadOptions = [
@@ -122,9 +123,9 @@ async function connect() {
   }
 }
 
-function forget() {
+async function forget() {
   if (!saved.value || busy.value) return
-  bridgeConnections.remove(saved.value.address)
+  if (!await removeBridgeConnection(saved.value)) return
   setEndpoint()
   pairingCode.value = ''
   rememberCode.value = true

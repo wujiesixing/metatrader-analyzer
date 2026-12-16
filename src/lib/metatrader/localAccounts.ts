@@ -181,7 +181,6 @@ export function readGroup(value: unknown): AccountGroup | null {
     accountIds,
     ...(rules ? { rules } : {}),
     ...(address ? { bridgeAddress: address } : {}),
-    ...(typeof value.autoSyncMembers === 'boolean' ? { autoSyncMembers: value.autoSyncMembers } : {}),
     createdAt,
     updatedAt,
   }
@@ -249,7 +248,6 @@ export interface StorageSaveOptions {
   metaOnly?: boolean
   groups?: AccountGroup[]
   removedGroupIds?: readonly string[]
-  dismissedBridgeGroups?: readonly string[]
   globalRules?: StrategyRule[]
   rawSnapshots?: ReadonlyMap<string, RawBridgeSnapshot | null>
 }
@@ -325,12 +323,11 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
     const database = await open()
     const transaction = database.transaction(['accounts', 'accountHistory', 'groups', 'settings'])
     const settings = transaction.objectStore('settings')
-    const [rows, histories, groupRows, activeId, dismissed, storedGlobalRules] = await Promise.all([
+    const [rows, histories, groupRows, activeId, storedGlobalRules] = await Promise.all([
       requestResult(transaction.objectStore('accounts').getAll()),
       requestResult(transaction.objectStore('accountHistory').getAll()),
       requestResult(transaction.objectStore('groups').getAll()),
       requestResult(settings.get('activeAccount')),
-      requestResult(settings.get('dismissedBridgeGroups')),
       requestResult(settings.get('globalRules')),
     ])
     const historyById = new Map<string, AccountHistoryRecord>()
@@ -358,9 +355,6 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
         },
       }
     })
-    const dismissedBridgeGroups = Array.isArray(dismissed)
-      ? dismissed.filter((item): item is string => typeof item === 'string')
-      : []
     const globalRules: StrategyRule[] = Array.isArray(storedGlobalRules)
       ? storedGlobalRules.filter(isRule).map((rule) => ({ name: rule.name, prefixes: [...rule.prefixes] }))
       : []
@@ -368,7 +362,6 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
       accounts: merged.map(readAccount).filter((row): row is LocalAccount => row !== null),
       groups: groupRows.map(readGroup).filter((row): row is AccountGroup => row !== null),
       activeId: typeof activeId === 'string' ? activeId : undefined,
-      dismissedBridgeGroups,
       globalRules,
       rawSnapshots,
     }
@@ -380,7 +373,7 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
     removedIds: readonly string[] = [],
     options: StorageSaveOptions = {},
   ) {
-    const { metaOnly = false, groups = [], removedGroupIds = [], dismissedBridgeGroups, globalRules, rawSnapshots } = options
+    const { metaOnly = false, groups = [], removedGroupIds = [], globalRules, rawSnapshots } = options
     const metaRecords: StoredAccountMeta[] = accounts.map((account) => {
       const rawAccount = toRaw(account)
       const { trades: _trades, report: _report, ...metaWorkspace } = toRaw(rawAccount.workspace)
@@ -421,7 +414,6 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
       for (const group of groupRecords) groupStore.put(group)
       for (const id of removedGroupIds) groupStore.delete(id)
       if (activeId !== undefined) settingsStore.put(activeId, 'activeAccount')
-      if (dismissedBridgeGroups !== undefined) settingsStore.put([...dismissedBridgeGroups], 'dismissedBridgeGroups')
       if (globalRules !== undefined) settingsStore.put(stripProxies(globalRules), 'globalRules')
     } catch (e) {
       transaction.abort()

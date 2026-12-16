@@ -1,4 +1,5 @@
 import type { BridgeProfile, BridgeTerminal } from './bridgeClient.ts'
+import type { AccountGroup } from '../../types/trading.ts'
 import {
   copyBridgeRoute, terminalAccountId,
   type BridgeRoute, type LocalAccount, type SavedBridgeSource,
@@ -8,6 +9,18 @@ import {
 function routes(source: SavedBridgeSource | undefined): BridgeRoute[] {
   if (!source || source.detached) return []
   return [source, ...(source.otherRoutes ?? [])].map(copyBridgeRoute)
+}
+
+/** Rebuild read-only membership from account routes when opening storage or restoring a backup. */
+export function withConnectionMembers(group: AccountGroup, accounts: Iterable<LocalAccount>): AccountGroup {
+  if (!group.bridgeAddress) return group
+  const members: { id: string; order: number }[] = []
+  for (const account of accounts) {
+    const route = routes(account.bridgeSource).find((item) => item.address === group.bridgeAddress)
+    if (route) members.push({ id: account.id, order: route.terminalOrder ?? Number.MAX_SAFE_INTEGER })
+  }
+  members.sort((a, b) => a.order - b.order)
+  return { ...group, accountIds: members.map(({ id }) => id) }
 }
 
 export function bindRoute(previous: SavedBridgeSource | undefined, route: BridgeRoute): SavedBridgeSource {

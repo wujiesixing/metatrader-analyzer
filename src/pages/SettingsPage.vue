@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { translate } from "../i18n.ts"
 
-import { computed, ref } from 'vue'
-import { Upload, Download, Trash2, Plus, Pencil, Check, Layers3 } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { Upload, Download, Trash2, Plus, Pencil, Check, Layers3, Cable, Eraser } from 'lucide-vue-next'
 import AppSelect from '../components/AppSelect.vue'
 import CompactValue from '../components/CompactValue.vue'
 import {
@@ -27,6 +27,7 @@ const {
   groupEligibleAccounts,
   isGroupView,
   activeGroup,
+  openTerminalConnection,
   createGroup,
   updateGroup,
   deleteGroup,
@@ -51,7 +52,7 @@ function restoreFromInput(event: Event) {
   input.value = ''
   if (file) void restoreBackup(file)
 }
-const clearableCount = computed(() => savedAccounts.value.filter((item) => !item.linked || item.detached || item.hasData).length)
+const clearableCount = computed(() => savedAccounts.value.filter((item) => item.action !== 'forget').length)
 const currencyOptions = computed(() =>
   [...new Set(['USD', 'EUR', 'CNY', 'GBP', 'JPY', currency.value, report.value?.currency])]
     .filter(isCurrency)
@@ -77,6 +78,7 @@ function startCreateGroup() {
 }
 
 function startEditGroup(group: (typeof savedGroups.value)[number]) {
+  if (group.bridgeAddress) return
   groupEditorMode.value = 'edit'
   editingGroupId.value = group.id
   groupFormName.value = group.name
@@ -89,6 +91,16 @@ function cancelGroupEditor() {
   groupFormName.value = ''
   groupFormMemberIds.value = []
 }
+
+watch([savedGroups, groupEligibleAccounts], ([groups, accounts]) => {
+  if (!isSelectingGroup.value) return
+  if (!accounts.length || (editingGroupId.value && !groups.some((group) => group.id === editingGroupId.value && !group.bridgeAddress))) {
+    cancelGroupEditor()
+    return
+  }
+  const valid = new Set(accounts.map(({ id }) => id))
+  groupFormMemberIds.value = groupFormMemberIds.value.filter((id) => valid.has(id))
+})
 
 function toggleGroupMember(id: string, joinable: boolean) {
   if (!joinable) return
@@ -174,7 +186,7 @@ function commitNumberInput(event: KeyboardEvent) {
     </div>
   </section>
 
-  <section v-else-if="isGroupView && activeGroup" class="panel form-panel">
+  <section v-else-if="isGroupView && activeGroup && !activeGroup.bridgeAddress" class="panel form-panel">
     <h2>{{ translate('当前分组设置') }}</h2>
     <p>{{ translate('汇总数据由组内成员实时计算，删除分组不会删除成员账户及其交易历史。') }}</p>
     <div class="inline-form">
@@ -203,7 +215,7 @@ function commitNumberInput(event: KeyboardEvent) {
       <div>
         <h2 id="saved-data-heading">{{ translate('数据与分组') }}</h2>
         <p class="panel-lead">
-          {{ translate('同一条数据可加入多个分组，支持将连接账户、导入的历史报告与回测报告自由组合；删除分组不会删除成员数据。') }}
+          {{ translate('自动组随连接同步。手动组可自由组合账户和报告，删除分组不会删除数据。') }}
         </p>
       </div>
       <div class="saved-data-header-actions">
@@ -250,6 +262,7 @@ function commitNumberInput(event: KeyboardEvent) {
                   <Layers3 :size="14" aria-hidden="true" />
                   <b>{{ group.name }}</b>
                 </button>
+                <span class="tag">{{ translate(group.bridgeAddress ? '自动组' : '手动组') }}</span>
                 <span v-if="group.current" class="tag">{{ translate('当前') }}</span>
               </div>
               <div v-if="group.bridgeAddress" class="subtle saved-data-detail">
@@ -258,14 +271,26 @@ function commitNumberInput(event: KeyboardEvent) {
             </td>
             <td class="rule-remarks-cell">
               <div class="rule-remarks-wrap">
-                <span v-for="memberName in group.memberNames" :key="memberName" class="tag rule-remark-chip">
+                <span v-for="(memberName, index) in group.memberNames" :key="group.accountIds[index]" class="tag rule-remark-chip">
                   {{ memberName }}
                 </span>
               </div>
             </td>
             <td class="saved-data-count">{{ group.memberCount }}</td>
             <td class="table-actions-cell">
-              <div class="table-actions-group">
+              <div v-if="group.bridgeAddress" class="table-actions-group">
+                <button
+                  type="button"
+                  class="table-action-btn"
+                  :title="translate('管理连接')"
+                  :aria-label="translate('管理连接 {host}', { host: endpointHost(group.bridgeAddress) })"
+                  :disabled="busy"
+                  @click="openTerminalConnection(group.bridgeAddress)"
+                >
+                  <Cable :size="15" />
+                </button>
+              </div>
+              <div v-else class="table-actions-group">
                 <button
                   type="button"
                   class="table-action-btn"
@@ -381,12 +406,13 @@ function commitNumberInput(event: KeyboardEvent) {
                 <button
                   type="button"
                   class="table-action-btn danger"
-                  :title="translate(item.linked && !item.detached ? '清除数据' : '删除')"
-                  :aria-label="translate(item.linked && !item.detached ? '清除 {name} 的数据' : '删除 {name}', { name: item.name })"
-                  :disabled="busy || (item.linked && !item.detached && !item.hasData)"
+                  :title="translate(item.action === 'clear' ? '清除数据' : item.action === 'forget' ? '移除本地记录' : '删除')"
+                  :aria-label="translate(item.action === 'clear' ? '清除 {name} 的数据' : item.action === 'forget' ? '移除 {name} 的本地记录' : '删除 {name}', { name: item.name })"
+                  :disabled="busy"
                   @click="removeAccount(item.id)"
                 >
-                  <Trash2 :size="15" aria-hidden="true" />
+                  <Eraser v-if="item.action === 'clear'" :size="15" aria-hidden="true" />
+                  <Trash2 v-else :size="15" aria-hidden="true" />
                 </button>
               </div>
             </td>

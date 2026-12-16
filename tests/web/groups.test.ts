@@ -96,7 +96,7 @@ test('默认每分钟更新账户、每十分钟同步历史，后台标签页�
   assert.deepEqual(paths, ['/v1/sources', '/v1/sources/t1/snapshot'])
 })
 
-test('获取 1 个终端不自动建组；获取 >= 2 个终端自动建组，删除默认组后不自动复活', async (t) => {
+test('连接首次获取至少两个不同账户时建组，自动组禁止手动改名、编辑成员和删除', async (t) => {
   const scope = effectScope()
   const fetchBefore = globalThis.fetch
   t.after(() => { scope.stop(); globalThis.fetch = fetchBefore })
@@ -140,15 +140,109 @@ test('获取 1 个终端不自动建组；获取 >= 2 个终端自动建组，�
   assert.equal(w.savedGroups.value[0].name, 'vps1.example')
   assert.equal(w.report.value?.balance, 2500)
 
-  // 删除默认组：不删除成员账户，且再次获取该桥接时不自动复活默认组。
-  assert.equal(await w.deleteGroup(autoGroupId), true)
-  assert.equal(w.savedGroups.value.length, 0)
-  assert.equal(w.savedAccounts.value.length, 2)
-  assert.equal(w.isGroupView.value, false)
+  const ids = terminals.map(terminalAccountId)
+  assert.equal(w.savedGroups.value[0].bridgeAddress, bridgeA)
+  w.account.value = '不能改名'
+  assert.equal(await w.updateGroup(autoGroupId, { name: '改名', accountIds: [ids[0]] }), null)
+  assert.equal(await w.deleteGroup(autoGroupId), false)
+  assert.equal(w.account.value, 'vps1.example')
+  assert.deepEqual(w.savedGroups.value[0].accountIds, ids)
+  const manual = await w.createGroup({ name: '我的组合', accountIds: ids })
+  assert.ok(manual && !manual.bridgeAddress)
+  const edited = await w.updateGroup(manual.id, { name: '自选', accountIds: [ids[1]] })
+  assert.equal(edited?.name, '自选')
+  assert.deepEqual(edited?.accountIds, [ids[1]])
 
   await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: '', remember: true })
-  assert.equal(w.savedGroups.value.length, 0)
-  assert.equal(w.isGroupView.value, false)
+  assert.equal(w.activeAccountId.value, autoGroupId)
+  assert.deepEqual(w.savedGroups.value.find((g) => g.id === manual.id)?.accountIds, [ids[1]])
+  assert.equal(await w.deleteGroup(manual.id), true)
+  assert.deepEqual(w.savedGroups.value.map((g) => g.id), [autoGroupId])
+  assert.equal(w.savedAccounts.value.length, 2)
+})
+
+test('移除空账户需确认，保留连接，重新获取后恢复。移除连接只解散自动组', async (t) => {
+  const scope = effectScope()
+  const previousFetch = globalThis.fetch
+  t.after(() => { scope.stop(); globalThis.fetch = previousFetch })
+  const a = { id: 'a', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'Broker', status: 'ready', checkedAt: 10 }
+  const b = { ...a, id: 'b', label: 'MT5-2', login: '102' }
+  const idA = terminalAccountId(a), idB = terminalAccountId(b)
+  globalThis.fetch = async (input) => new URL(String(input)).pathname === '/v1/sources'
+    ? Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [a, b] })
+    : Response.json({ bridgeId: bridgeIdA, sourceId: b.id, platform: b.platform, captured: 400,
+        snapshot: mt5Snapshot(b.login, b.server, 1500) })
+  let approved = false
+  const storage = browserStorage()
+  const open = () => scope.run(() => createTradeWorkspace({ storage, confirm: () => approved }))!
+  let w = open()
+  const connect = () => w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: codeA, remember: true })
+  assert.ok(await connect())
+  const auto = w.activeAccountId.value
+  const manual = await w.createGroup({ name: '我的组合', accountIds: [idA, idB] })
+  assert.ok(manual)
+  const members = (id: string) => w.savedGroups.value.find((g) => g.id === id)?.accountIds
+  assert.equal(w.savedAccounts.value.find((account) => account.id === idA)?.action, 'forget')
+  await w.removeAccount(idA)
+  assert.deepEqual(members(auto), [idA, idB])
+  approved = true
+  await w.removeAccount(idA)
+  w = open()
+  assert.deepEqual(members(auto), [idB])
+  assert.deepEqual(members(manual.id), [idB])
+  assert.equal(w.savedAccounts.value.length, 1)
+  assert.ok(w.bridgeConnections.hasPairingCode(bridgeA))
+  assert.ok(await connect())
+  assert.deepEqual(members(auto), [idA, idB])
+  assert.deepEqual(members(manual.id), [idB])
+  await w.switchAccount(idB)
+  await w.refreshTerminal()
+  assert.equal(w.savedAccounts.value.find((account) => account.id === idB)?.action, 'clear')
+  await w.switchAccount(auto)
+  const [profile] = w.bridgeConnections.profiles.value
+  approved = false
+  assert.equal(await w.removeBridgeConnection(profile), false)
+  assert.ok(w.bridgeConnections.hasPairingCode(bridgeA))
+  approved = true
+  assert.ok(await w.removeBridgeConnection(profile))
+  w = open()
+  assert.equal(w.bridgeConnections.profiles.value.length, 0)
+  assert.deepEqual(w.savedGroups.value.map((g) => g.id), [manual.id])
+  assert.notEqual(w.activeAccountId.value, auto)
+  assert.deepEqual(members(manual.id), [idB])
+  await w.switchAccount(idB)
+  assert.equal(w.report.value?.balance, 1500)
+  assert.equal(w.canRefreshTerminal.value, false)
+  assert.equal(w.savedAccounts.value.find((account) => account.id === idB)?.action, 'delete')
+})
+
+test('跨浏览器恢复按连接合并自动组，成员取自实际账户绑定，手动组保持独立', async (t) => {
+  const scope = effectScope()
+  const fetchBefore = globalThis.fetch
+  t.after(() => { scope.stop(); globalThis.fetch = fetchBefore })
+  const a = { id: 'a', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'Broker', status: 'ready', checkedAt: 10 }
+  const b = { ...a, id: 'b', label: 'MT5-2', login: '102' }
+  const c = { ...a, id: 'c', label: 'MT5-3', login: '103' }
+  globalThis.fetch = async () => Response.json({
+    bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [a, b, c],
+  })
+  const items = new Map<string, string>()
+  const open = () => scope.run(() => createTradeWorkspace({ storage: browserStorage(items), confirm: () => true }))!
+  const w = open()
+  assert.ok(await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: codeA, remember: true }))
+  const autoId = w.activeAccountId.value
+  const saved = JSON.parse(items.get('metatrader-analyzer-accounts')!)
+  const account = saved.accounts.find((item: LocalAccount) => item.id === terminalAccountId(a))
+  const auto = { ...saved.groups[0], id: 'group:another-browser', accountIds: [account.id] }
+  const manual = { id: 'group:manual', name: 'Manual', accountIds: [account.id] }
+  assert.ok(await w.restoreBackup(new Blob([JSON.stringify({
+    version: 4, activeId: auto.id, accounts: [account], groups: [auto, manual],
+  })])))
+  const restored = open()
+  assert.equal(restored.activeAccountId.value, autoId)
+  assert.equal(restored.savedGroups.value.length, 2)
+  assert.deepEqual(restored.savedGroups.value.find((group) => group.id === autoId)?.accountIds, [a, b, c].map(terminalAccountId))
+  assert.deepEqual(restored.savedGroups.value.find((group) => group.id === manual.id)?.accountIds, [account.id])
 })
 
 test('重连按平台、服务器和账号对比，换号、换终端、缩组和清空均保留历史与独立分组', async (t) => {
@@ -186,7 +280,6 @@ test('重连按平台、服务器和账号对比，换号、换终端、缩组�
   assert.ok(await connect())
   const group = w.savedGroups.value[0].id
   const custom = await w.createGroup({ name: '保留组', accountIds: [idA, idB] })
-  await w.updateGroup(group, { name: '主组', accountIds: [idA, idB] })
   await w.switchAccount(idA)
   await w.refreshTerminal()
   assert.equal(w.report.value?.balance, 1234)
@@ -207,7 +300,7 @@ test('重连按平台、服务器和账号对比，换号、换终端、缩组�
   sources = [{ ...a, id: 'new', server: 'broker-a' }]
   assert.ok(await connect())
   assert.deepEqual(members(group), [idA])
-  assert.equal(w.savedGroups.value.find((item) => item.id === group)?.name, '主组')
+  assert.equal(w.savedGroups.value.find((item) => item.id === group)?.name, 'vps1.example')
   await w.switchAccount(idA)
   assert.equal(w.report.value?.balance, 1234)
   assert.equal(w.activeBridgeSource.value?.snapshotEtag, undefined)

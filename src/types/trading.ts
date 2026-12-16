@@ -177,8 +177,8 @@ export interface AccountGroup {
   name: string
   accountIds: string[]
   rules?: StrategyRule[]
+  /** Only automatic groups have an address. Their membership follows that connection. */
   bridgeAddress?: string
-  autoSyncMembers?: boolean
   createdAt: number
   updatedAt: number
 }

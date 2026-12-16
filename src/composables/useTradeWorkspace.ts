@@ -40,7 +40,7 @@ import type { DimensionStatExportRow } from '../lib/reports/importer.ts'
 import { pageToPath, parsePageFromPath } from '../lib/router.ts'
 import type { AccountIdentity, LocalAccount, SavedBridgeSource } from '../lib/metatrader/localAccounts.ts'
 import { readAccountBackup, sanitizeAccountForBackup } from '../lib/metatrader/accountBackup.ts'
-import { bindRoute, reconcileRoster } from '../lib/metatrader/bridgeRoster.ts'
+import { bindRoute, reconcileRoster, withConnectionMembers } from '../lib/metatrader/bridgeRoster.ts'
 import {
   bridgeEndpoint,
   BridgeError,
@@ -515,6 +515,7 @@ export function createTradeWorkspace({
       .map((item) => {
         const { workspace, bridgeSource } = item
         const hasData = hasAccountData(item)
+        const action = !bridgeSource || bridgeSource.detached ? 'delete' : hasData ? 'clear' : 'forget'
         const backtest = backtestLabel(workspace.report)
         return {
           id: item.id,
@@ -522,6 +523,7 @@ export function createTradeWorkspace({
           detail: formatAccountDetail(item, false),
           backtest,
           hasData,
+          action,
           linked: Boolean(bridgeSource),
           detached: Boolean(bridgeSource?.detached),
           joinable: canJoinGroup(item),
@@ -547,6 +549,7 @@ export function createTradeWorkspace({
       else if (tones.some((tone) => tone === 'warn')) statusTone = 'warn'
       else if (tones.some((tone) => tone === 'ok')) statusTone = 'ok'
       const detail = [
+        translate(group.bridgeAddress ? '自动组' : '手动组'),
         linkedMembers.length > 0 && translate('{count} 个账户', { count: linkedMembers.length }),
         reportCount > 0 && translate('{count} 份报告', { count: reportCount }),
         group.bridgeAddress && new URL(group.bridgeAddress).host,
@@ -558,7 +561,6 @@ export function createTradeWorkspace({
         memberNames: members.map(savedAccountName),
         memberCount: members.length,
         bridgeAddress: group.bridgeAddress,
-        autoSyncMembers: group.autoSyncMembers,
         detail,
         statusTone,
         count: members.reduce((sum, m) => sum + m.workspace.trades.length, 0),
@@ -1028,27 +1030,17 @@ export function createTradeWorkspace({
       : { ...previous, id }
   }
 
-  function resolveBridgeAutoGroup(profile: BridgeProfile, memberIds: string[], previousIds: ReadonlySet<string>): AccountGroup | undefined {
+  function resolveBridgeAutoGroup(profile: BridgeProfile, memberIds: string[]): AccountGroup | undefined {
     const existing = [...library.groups.values()].find((group) => group.bridgeAddress === profile.address)
     const now = Date.now()
-    if (existing) {
-      // Preserve manually added reports and accounts from other connections.
-      const extras = existing.autoSyncMembers === false
-        ? existing.accountIds.filter((id) => !previousIds.has(id)) : []
-      return {
-        ...existing,
-        accountIds: [...new Set([...memberIds, ...extras])],
-        updatedAt: now,
-      }
-    }
-    if (memberIds.length < 2 || library.dismissedBridgeGroups.has(profile.address)) return undefined
+    if (existing) return { ...existing, accountIds: memberIds, updatedAt: now }
+    if (memberIds.length < 2) return undefined
     const hostname = new URL(profile.address).hostname.replace(/^\[|\]$/g, '')
     return {
       id: groupIdPrefix + crypto.randomUUID(),
       name: hostname,
       accountIds: memberIds,
       bridgeAddress: profile.address,
-      autoSyncMembers: true,
       createdAt: now,
       updatedAt: now,
     }
@@ -1113,7 +1105,7 @@ export function createTradeWorkspace({
           },
         }
       })
-      const autoGroup = resolveBridgeAutoGroup(profile, memberIds, previousIds)
+      const autoGroup = resolveBridgeAutoGroup(profile, memberIds)
       const selectedId = autoGroup?.id ?? memberIds[0] ?? library.activeId.value
       const invalidated = removed.filter((item) => library.accounts.get(item.id)?.bridgeSource?.address === profile.address)
       await library.put([...reports, ...removed, ...registered], selectedId, {
@@ -1141,6 +1133,34 @@ export function createTradeWorkspace({
       busy.value = false
     }
     return true
+  }
+
+  async function removeBridgeConnection(profile: BridgeProfile) {
+    if (busy.value || !library.ready.value) return false
+    const { address } = profile
+    if (!confirm(translate('移除连接「{host}」及其自动组？账户历史和手动组会保留。', { host: new URL(address).host }))) return false
+    busy.value = true
+    try {
+      const { removed } = reconcileRoster(profile, [], library.accounts.values())
+      const groupIds = [...library.groups.values()].filter((group) => group.bridgeAddress === address).map((group) => group.id)
+      const invalidated = removed.filter((item) => library.accounts.get(item.id)?.bridgeSource?.address === address)
+      const activeId = library.activeId.value
+      await library.put(removed, activeId, { metaOnly: true, removedGroupIds: groupIds })
+      bridgeConnections.remove(address)
+      for (const item of invalidated) liveAccounts.delete(item.id)
+      for (const id of groupIds) viewPrefs.pruneEntity(id)
+      if (groupIds.includes(activeId) || invalidated.some((item) => item.id === activeId)) {
+        refreshError.value = undefined
+        statusIssue.value = undefined
+        resetAccountView()
+      }
+      return true
+    } catch {
+      terminalError.value = translate('未能移除连接。')
+      return false
+    } finally {
+      busy.value = false
+    }
   }
 
   /** 分类 1 + 分类 2 合并刷新：每台桥接 1 次 GET /v1/sources，同时同步所有连接状态、版本号与全部实时账号数据。 */
@@ -1362,16 +1382,13 @@ export function createTradeWorkspace({
   async function createGroup({
     name,
     accountIds,
-    bridgeAddress,
-    autoSyncMembers = false,
     selectAfter = false,
   }: {
     name: string
     accountIds: readonly string[]
-    bridgeAddress?: string
-    autoSyncMembers?: boolean
     selectAfter?: boolean
   }) {
+    if (busy.value) return null
     const trimmed = name.trim()
     const validIds = [...new Set(accountIds.filter((id) => {
       const item = library.accounts.get(id)
@@ -1383,12 +1400,10 @@ export function createTradeWorkspace({
       id: groupIdPrefix + crypto.randomUUID(),
       name: trimmed.slice(0, 60),
       accountIds: validIds,
-      ...(bridgeAddress ? { bridgeAddress } : {}),
-      autoSyncMembers,
       createdAt: now,
       updatedAt: now,
     }
-    await library.saveGroup(group, selectAfter, Boolean(bridgeAddress))
+    await library.saveGroup(group, selectAfter)
     notify(translate('已创建分组「{name}」。', { name: group.name }))
     if (selectAfter) {
       resetAccountView()
@@ -1398,7 +1413,7 @@ export function createTradeWorkspace({
 
   async function updateGroup(id: string, changes: { name?: string; accountIds?: readonly string[] }) {
     const current = library.groups.get(id)
-    if (!current) return null
+    if (!current || current.bridgeAddress || busy.value) return null
     const nextName = changes.name !== undefined ? changes.name.trim().slice(0, 60) : current.name
     if (!nextName) return null
     const membersEdited = changes.accountIds !== undefined
@@ -1413,7 +1428,6 @@ export function createTradeWorkspace({
       ...current,
       name: nextName,
       accountIds: nextIds,
-      autoSyncMembers: membersEdited ? false : current.autoSyncMembers,
       updatedAt: Date.now(),
     }
     await library.saveGroup(updated, false)
@@ -1423,14 +1437,14 @@ export function createTradeWorkspace({
 
   async function deleteGroup(id: string) {
     const target = library.groups.get(id)
-    if (!target || busy.value) return false
+    if (!target || target.bridgeAddress || busy.value) return false
     if (!confirm(translate('删除分组「{name}」？仅删除分组本身，组内账户和交易数据都会保留。', { name: target.name }))) {
       return false
     }
     busy.value = true
     try {
       const wasActive = library.activeId.value === id
-      await library.deleteGroup(id, true)
+      await library.deleteGroup(id)
       viewPrefs.pruneEntity(id)
       if (wasActive) {
         resetAccountView()
@@ -1576,14 +1590,30 @@ export function createTradeWorkspace({
         return reportItem
       })
       const incomingIds = new Set(restored.map((item) => item.id))
-      const restoredGroups = backup.groups
-        .map((group) => ({
-          ...group,
-          accountIds: [...new Set(group.accountIds.map((id) => idMap.get(id) ?? id))]
-            .filter((id) => incomingIds.has(id) || library.accounts.has(id)),
-        }))
-        .filter((group) => group.accountIds.length > 0)
-      if (isGroupId(activeId) && !restoredGroups.some((group) => group.id === activeId)) {
+      const mergedAccounts = new Map(library.accounts)
+      for (const item of restored) mergedAccounts.set(item.id, item)
+      const autoGroups = new Map<string, AccountGroup>()
+      for (const group of library.groups.values()) {
+        if (group.bridgeAddress) autoGroups.set(group.bridgeAddress, group)
+      }
+      const restoredGroups: AccountGroup[] = []
+      for (const group of backup.groups) {
+        if (group.bridgeAddress) {
+          // The same connection may have different group IDs in two browsers.
+          const previous = autoGroups.get(group.bridgeAddress)
+          const id = previous?.id ?? group.id
+          if (activeId === group.id) activeId = id
+          autoGroups.set(group.bridgeAddress, { ...group, id })
+        } else {
+          const accountIds = [...new Set(group.accountIds.map((id) => idMap.get(id) ?? id))]
+            .filter((id) => mergedAccounts.has(id))
+          if (accountIds.length) restoredGroups.push({ ...group, accountIds })
+        }
+      }
+      for (const group of autoGroups.values()) {
+        restoredGroups.push(withConnectionMembers(group, mergedAccounts.values()))
+      }
+      if (isGroupId(activeId) && !restoredGroups.some((group) => group.id === activeId && group.accountIds.length)) {
         activeId = restored[0].id
       }
 
@@ -1631,7 +1661,7 @@ export function createTradeWorkspace({
       const deleted: string[] = [], cleared: LocalAccount[] = []
       for (const id of ids) {
         const item = library.accounts.get(id)
-        if (!item?.bridgeSource || item.bridgeSource.detached) deleted.push(id)
+        if (!item?.bridgeSource || item.bridgeSource.detached || !hasAccountData(item)) deleted.push(id)
         else {
           const { snapshotEtag: _etag, snapshotSince: _since, lastFullSync: _full, captured: _time, historyCount: _hc, ...restSource } = item.bridgeSource
           cleared.push({
@@ -1657,7 +1687,10 @@ export function createTradeWorkspace({
   }
   function removeAccount(id: string) {
     const item = savedAccounts.value.find((entry) => entry.id === id)
-    if (!item || (item.linked && !item.detached && !item.hasData)) return
+    if (!item) return
+    if (item.action === 'forget') {
+      return removeAccounts([id], translate('移除「{name}」的本地记录、设置和策略规则？桥接连接会保留。再次获取终端账户时，仍勾选的账户会重新出现。', { name: item.name }))
+    }
     if (item.detached) {
       return removeAccounts([id], translate('删除已移出连接的账户「{name}」及其历史和策略规则？', { name: item.name }))
     }
@@ -1667,7 +1700,7 @@ export function createTradeWorkspace({
     return removeAccounts([id], translate(message, { name: item.name }))
   }
   function removeAllAccounts() {
-    const ids = savedAccounts.value.filter((item) => !item.linked || item.detached || item.hasData).map((item) => item.id)
+    const ids = savedAccounts.value.filter((item) => item.action !== 'forget').map((item) => item.id)
     return removeAccounts(ids, translate('清除全部数据？报告和已移出连接的账户会删除，已连接账户仅清除交易数据。'))
   }
   async function removeAccountRules(id: string) {
@@ -1749,6 +1782,7 @@ export function createTradeWorkspace({
     resetCorrelationSettings,
     loadFile,
     loadBridgeAccounts,
+    removeBridgeConnection,
     bridgeConnections,
     activeBridgeSource,
     activeBridgeEndpoint,
