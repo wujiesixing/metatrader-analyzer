@@ -4,12 +4,19 @@
 
 ## Contents
 
+- [Version compatibility](#version-compatibility)
 - [Develop the website](#develop-the-website)
 - [Build MetaTrader Analyzer Bridge](#build-metatrader-analyzer-bridge)
 - [Verify the MT4 reader](#verify-the-mt4-reader)
 - [Publish to GitHub Pages](#publish-to-github-pages)
 - [Publish a MetaTrader Analyzer Bridge release](#publish-a-metatrader-analyzer-bridge-release)
 - [Project layout](#project-layout)
+
+## Version compatibility
+
+Develop, test, and release against the latest versions of the website, MetaTrader Analyzer Bridge, and the MT4 reader. Only this combination is supported. There is no requirement to support older code or applications.
+
+When changing an API or data format, update the affected components, tests, and documentation together. Remove obsolete implementations and avoid compatibility branches or fallbacks for older versions.
 
 ## Develop the website
 

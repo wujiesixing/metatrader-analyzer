@@ -4,12 +4,19 @@
 
 ## 目录
 
+- [版本兼容策略](#版本兼容策略)
 - [开发网站](#开发网站)
 - [构建 MetaTrader Analyzer Bridge](#构建-metatrader-analyzer-bridge)
 - [验收 MT4 读取器](#验收-mt4-读取器)
 - [发布到 GitHub Pages](#发布到-github-pages)
 - [发布 MetaTrader Analyzer Bridge Release](#发布-metatrader-analyzer-bridge-release)
 - [项目目录](#项目目录)
+
+## 版本兼容策略
+
+开发、测试和发布时，默认网站、MetaTrader Analyzer Bridge 和 MT4 读取器都使用各自的最新版本。仅支持这一组合，无需兼容旧版代码或程序。
+
+修改接口或数据格式时，同步更新相关组件、测试和文档。移除已废弃的实现，不为旧版本保留兼容分支或回退逻辑。
 
 ## 开发网站
 
