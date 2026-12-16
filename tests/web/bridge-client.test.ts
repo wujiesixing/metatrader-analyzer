@@ -10,7 +10,7 @@ import {
   minHistoryRefreshMinutes,
 } from '../../src/composables/useTradeWorkspace.ts'
 
-test('终端列表按桥接界面的自然顺序排列，名称相同时保持返回顺序', async (t) => {
+test('网页沿用桥接返回的账户顺序，忽略终端目录名且无需提供目录名', async (t) => {
   const sources = [
     { id: 'mt5-10', label: 'MetaTrader 5-10', platform: 'mt5' },
     { id: 'mt5-2-a', label: 'MetaTrader 5-2', platform: 'mt5' },
@@ -18,7 +18,7 @@ test('终端列表按桥接界面的自然顺序排列，名称相同时保持�
     { id: 'mt5-2-b', label: 'METATRADER 5-2', platform: 'mt5' },
     { id: 'mt5-1', label: 'MetaTrader 5-1', platform: 'mt5' },
     { id: 'mt4-1', label: 'MetaTrader 4-1', platform: 'mt4' },
-    { id: 'mt5', label: 'MetaTrader 5', platform: 'mt5' },
+    { id: 'mt5', platform: 'mt5' },
   ].map((source, i) => ({ ...source, login: String(123 + i), server: 'Broker', status: 'ready', checkedAt: null }))
   t.mock.method(globalThis, 'fetch', async () => Response.json({
     bridgeId: '03fd3881-7622-4f84-878c-6a5ebfad3510',
@@ -28,9 +28,8 @@ test('终端列表按桥接界面的自然顺序排列，名称相同时保持�
   }))
 
   const result = await listBridgeTerminals('https://bridge.example:8765', 'a'.repeat(43))
-  assert.deepEqual(result.sources.map(({ id }) => id), [
-    'mt4-1', 'mt4-10', 'mt5', 'mt5-1', 'mt5-2-a', 'mt5-2-b', 'mt5-10',
-  ])
+  assert.deepEqual(result.sources.map(({ id }) => id), sources.map(({ id }) => id))
+  assert.ok(result.sources.every((source) => !('label' in source)))
   assert.deepEqual(result.pending, [])
 })
 
@@ -55,7 +54,8 @@ test('未绑定终端可以独立报告异常，并且与已绑定终端的标�
   t.mock.method(globalThis, 'fetch', async () => Response.json(response))
   const address = 'https://bridge.example:8765'
   const code = 'a'.repeat(43)
-  assert.deepEqual((await listBridgeTerminals(address, code)).pending, [pending])
+  const { label: _folder, ...health } = pending
+  assert.deepEqual((await listBridgeTerminals(address, code)).pending, [health])
   sources.push({ ...pending, status: 'ready', login: '123', server: 'Broker' })
   await assert.rejects(listBridgeTerminals(address, code), /终端列表格式不正确/)
 })

@@ -26,7 +26,6 @@ export interface LocalAccount {
 }
 
 export interface BridgeRoute extends BridgeSource {
-  terminalLabel?: string
   terminalOrder?: number
 }
 
@@ -71,6 +70,17 @@ export function accountReference({ login, platform }: AccountIdentity) {
   return platform ? `${platform.toUpperCase()} #${login}` : `#${login}`
 }
 
+export function accountDisplay(identity: AccountIdentity) {
+  return [accountReference(identity), identity.server].filter(Boolean).join(' · ')
+}
+
+/** The default name already includes platform and login. Keep both visible after a rename. */
+export function accountDetail(item: LocalAccount) {
+  const { identity, workspace } = item
+  if (!identity) return workspace.report?.server
+  return savedAccountName(item) === accountReference(identity) ? identity.server : accountDisplay(identity)
+}
+
 export function backtestLabel(report: AccountReport | null) {
   return report?.kind === 'backtest' && report.platform
     ? translate('{platform} 回测', { platform: report.platform.toUpperCase() })
@@ -109,10 +119,9 @@ function restoreBacktestReport(workspace: SavedWorkspace): SavedWorkspace {
 
 // Copy only routing fields. In particular, an alternate route must not carry
 // nested routes, snapshot validators or pairing credentials.
-export function copyBridgeRoute({ address, bridgeId, sourceId, platform, terminalLabel, terminalOrder }: BridgeRoute): BridgeRoute {
+export function copyBridgeRoute({ address, bridgeId, sourceId, platform, terminalOrder }: BridgeRoute): BridgeRoute {
   return {
     address, bridgeId, sourceId, platform,
-    ...(terminalLabel !== undefined ? { terminalLabel } : {}),
     ...(terminalOrder !== undefined ? { terminalOrder } : {}),
   }
 }
@@ -120,10 +129,9 @@ export function copyBridgeRoute({ address, bridgeId, sourceId, platform, termina
 function readBridgeRoute(value: unknown): BridgeRoute | undefined {
   const source = readBridgeSource(value)
   if (!source || !isRecord(value)) return
-  const { terminalLabel, terminalOrder } = value
+  const { terminalOrder } = value
   return {
     ...source,
-    ...(typeof terminalLabel === 'string' && terminalLabel.length <= 8200 ? { terminalLabel } : {}),
     ...(typeof terminalOrder === 'number' && Number.isInteger(terminalOrder) && terminalOrder >= 0 && terminalOrder < 100
       ? { terminalOrder } : {}),
   }

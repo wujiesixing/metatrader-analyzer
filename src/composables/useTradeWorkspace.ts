@@ -51,6 +51,8 @@ import {
 import { isConnectionFailure, useBridgeConnections, type BridgeRoster, type FlatBridgeAlert } from './useBridgeConnections.ts'
 import {
   accountLabel,
+  accountDetail,
+  accountDisplay,
   savedAccountName,
   accountReference,
   backtestLabel,
@@ -447,7 +449,7 @@ export function createTradeWorkspace({
           address: binding.address,
           host,
           bridgeId: binding.bridgeId,
-          ...(isConn ? {} : { terminalId: binding.sourceId, terminalLabel: binding.terminalLabel || account.value }),
+          ...(isConn ? {} : { terminalId: binding.sourceId, accountLabel: activeIdentity.value ? accountDisplay(activeIdentity.value) : account.value }),
           code,
           message: activeBridgeWarning.value,
         })
@@ -500,18 +502,16 @@ export function createTradeWorkspace({
   }
 
   function formatAccountDetail(item: LocalAccount, includeOrigin = false) {
-    const { workspace, identity } = item
-    const bridgeSource = item.bridgeSource?.detached ? item.bridgeSource : readRoutes(item)[0]
+    const { workspace, identity, bridgeSource } = item
     const hasData = hasAccountData(item)
     const backtest = backtestLabel(workspace.report)
     const platform = workspace.report?.platform ?? identity?.platform
     return [
       includeOrigin && backtest,
       includeOrigin && !bridgeSource && translate('导入的报告'),
-      !bridgeSource && !backtest && platform?.toUpperCase(),
-      item.bridgeSource?.detached ? translate('已移出连接') : bridgeSource?.terminalLabel,
-      !backtest && (identity?.server ?? workspace.report?.server),
-      bridgeSource && new URL(bridgeSource.address).host,
+      !bridgeSource && !backtest && !identity && platform?.toUpperCase(),
+      bridgeSource?.detached && translate('已移出连接'),
+      !backtest && accountDetail(item),
       !hasData && !liveAccounts.has(item.id) && translate('没有交易数据'),
     ].filter(Boolean).join(' · ')
   }
@@ -632,11 +632,12 @@ export function createTradeWorkspace({
     .filter((item) => canSelectAccount(item) || item.workspace.rules.length > 0))
   const backupCount = computed(() => backupAccounts.value.length)
   const archivedAccounts = computed(() => [...library.accounts.values()]
-    .filter((item) => item.identity && item.workspace.rules.length)
+    .filter((item) => item.workspace.rules.length)
     .sort(compareSavedAccounts)
     .map((item) => ({
       id: item.id,
       label: accountLabel(item),
+      linked: Boolean(item.bridgeSource),
       rules: item.workspace.rules,
       current: item.id === library.activeId.value,
     })))
@@ -1157,7 +1158,6 @@ export function createTradeWorkspace({
         bridgeId: profile.bridgeId,
         sourceId: terminal.id,
         platform,
-        terminalLabel: terminal.label,
         terminalOrder: order,
       }, false)
       if (bridgeSource === previousSource) continue
@@ -1640,6 +1640,25 @@ export function createTradeWorkspace({
     editingRuleName.value = ''
     notify(translate(prev ? '策略规则已更新' : '策略规则已保存'))
   }
+
+  async function transferRule(from: string, to: string, rule: StrategyRule, mode: 'copy' | 'move') {
+    if (busy.value || !library.ready.value || refreshingHistoryIds.has(from) || refreshingHistoryIds.has(to)) {
+      return translate('请稍后重试。')
+    }
+    busy.value = true
+    try {
+      const problem = await library.transferRule(from, to, rule, mode)
+      if (problem) return problem
+      if (mode === 'move' && editingRuleName.value === rule.name) cancelEditRule()
+      notify(translate(mode === 'move' ? '已移动规则「{name}」。' : '已复制规则「{name}」。', { name: rule.name }))
+      return ''
+    } catch {
+      return translate('未能保存规则变更。')
+    } finally {
+      busy.value = false
+    }
+  }
+
   function startEditRule(r: StrategyRule) {
     editingRuleName.value = r.name
     ruleName.value = r.name
@@ -2003,6 +2022,8 @@ export function createTradeWorkspace({
     updateGroup,
     deleteGroup,
     addRule,
+    transferRule,
+    ruleTransferProblem: library.ruleTransferProblem,
     globalRules,
     allCommentCounts,
     clearGlobalRules,

@@ -282,7 +282,7 @@ test('首账户暂不可读时保留全部可识别账户，重开后仍按终�
     paths.push(path)
     if (path === '/v1/sources') return Response.json({
       bridgeId, bridgeVersion: '1.4.0', protocol: 'metatrader-analyzer-bridge', version: 1,
-      sources: [{ ...last, label: duplicate.label + ', ' + last.label, terminals: [duplicate, last], account: liveAccount(last, 200) }, first],
+      sources: [first, { ...last, label: duplicate.label + ', ' + last.label, terminals: [duplicate, last], account: liveAccount(last, 200) }],
       pending: [blank],
     })
     if (path === '/v1/sources/a/snapshot') {
@@ -335,11 +335,13 @@ test('同一账户的异常按终端显示，合并行不重复报警，恢复�
   await w.checkTerminalStatus()
   assert.equal(w.savedAccounts.value.length, 1)
   assert.equal(w.savedGroups.value.length, 0)
-  assert.deepEqual(w.flatBridgeAlerts.value.map((item) => item.terminalLabel), ['MT5-1', 'MT5-2'])
+  assert.deepEqual(w.flatBridgeAlerts.value.map((item) => item.accountLabel), ['MT5 #123 · Broker-A', 'MT5 #123 · Broker-A'])
+  assert.deepEqual(w.flatBridgeAlerts.value.map((item) => item.code), ['offline', 'disconnected'])
+  assert.doesNotMatch(JSON.stringify(w.flatBridgeAlerts.value), /MT5-[12]/)
   left.status = 'ready'
   await w.checkTerminalStatus()
   assert.equal(w.activeBridgeWarning.value, '')
-  assert.deepEqual(w.flatBridgeAlerts.value.map((item) => item.terminalLabel), ['MT5-2'])
+  assert.deepEqual(w.flatBridgeAlerts.value.map((item) => item.code), ['disconnected'])
 })
 
 test('本机多终端只读，手动切换后旧账户刷新不覆盖历史', async () => {
@@ -539,7 +541,8 @@ test('远程未绑定终端和已绑定账户的异常同时保留，状态检�
   assert.equal(await workspace.loadBridgeAccounts(connection), false)
   assert.equal(workspace.terminalOpen.value, true)
   const [profile] = workspace.bridgeConnections.profiles.value
-  assert.deepEqual(workspace.bridgeConnections.terminalIssues(profile), [blocked])
+  const { label: _folder, ...pendingStatus } = blocked
+  assert.deepEqual(workspace.bridgeConnections.terminalIssues(profile), [{ ...pendingStatus, accountLabel: 'MT5' }])
   assert.deepEqual(workspace.accountOptions.value, [])
   assert.deepEqual(paths, ['/v1/sources'])
 
@@ -834,8 +837,8 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
     if (initial !== undefined) assert.equal(w.initial.value, initial)
     assert.deepEqual(w.rules.value, [{ name: 'Example rule', prefixes: ['EA_'] }])
     const linkedOption = w.accountOptions.value.find((item) => item.id === linkedId)
-    assert.match(linkedOption?.detail ?? '', /Broker-A.*vps\.example:8443/)
-    assert.doesNotMatch(linkedOption?.detail ?? '', /终端账户|导入的报告/)
+    assert.match(linkedOption?.detail ?? '', /Broker-A/)
+    assert.doesNotMatch(linkedOption?.detail ?? '', /终端账户|导入的报告|Terminal A|vps\.example/)
   }
   const requestsBeforeClear = paths.length
   await workspace.removeAccount(linkedId)
@@ -888,7 +891,7 @@ test('同交易账号和券商的 MT4 与 MT5 独立保存，并按 MT4 订单�
   globalThis.fetch = async (input) => {
     const path = new URL(String(input)).pathname
     if (path === '/v1/sources') {
-      return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [a, mt4] })
+      return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [mt4, a] })
     }
     if (path === '/v1/accounts') {
       return Response.json({

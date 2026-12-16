@@ -120,7 +120,7 @@ Accounts already identified by the bridge can appear while their terminals are o
 
 The website identifies each connected account by **platform (MT4 or MT5), broker server, and account number**. The same account on multiple terminals or bridges shares one history, display name, and set of strategy rules. Imported reports remain separate.
 
-If several selected terminals on one bridge use the same account, it appears once with the terminal names separated by commas. The bridge checks each terminal independently. If a history read fails, it tries another selected terminal for the same account.
+If several selected terminals on one bridge use the same account, it appears once, identified by platform, account number and broker server. The bridge checks each terminal independently. If a history read fails, it tries another selected terminal for the same account.
 
 Manage accounts and groups in **Settings → Data & groups**. Both types of groups can have their own rules under **Strategies**. These rules apply only in the group view.
 
@@ -209,10 +209,11 @@ The importer matches historical position tickets to opening orders for strategy 
 ### Group and compare strategies
 
 1. In **Strategies**, enter a name and open **Comment prefix**. Search for opening comments and select one or more matches. **Select all results** selects the displayed matches. Choose **Done**, then **Save rule**.
-2. In **Correlation**, use **Start date** and **End date** to select an inclusive date range. **Net P&L** filters by close date. **Opening overlap** filters by confirmed opening date and includes open positions. **Instruments** and **Strategy** support multiple selections and narrow each other's options. Leave a filter empty to include all available values. Choose a grouping by strategy, instrument, or both. Use **Reset correlation settings** to restore the defaults.
-3. **Net P&L** starts with Spearman, daily aggregation, and **5** shared periods. **Minimum shared periods** accepts **3 or more** for Spearman and Pearson. For **P&L direction**, **Minimum comparable periods** accepts **1 or more**. Press Enter or leave the field to recalculate.
-4. Hover over a cell to see how many periods the two groups share. Drag the handles on the color scale to show cells within a selected range. The limits and matrix cells use the same precision, with up to two decimal places for coefficients and one for percentages. Scroll horizontally or vertically inside a large matrix to see more groups. If the chart has no results between groups, check the message above it for too few groups, insufficient shared periods, or constant P&L. Select **Calendar week** or **Calendar month** to compare longer periods.
-5. For opening times, select **Opening overlap** and set the **Opening window** to 1, 5 or 15 minutes, 1 or 4 hours, or 1 day. The separate **Minimum windows per group** field starts at 30 and accepts any positive whole number.
+2. Choose a rule from its scope or **All rules**, then select a destination. If the source or destination is global, only **Move** is available. Between groups, accounts and reports, **Copy** keeps the original and **Move** removes it. A duplicate name or a prefix already matched at the destination leaves both scopes unchanged.
+3. In **Correlation**, use **Start date** and **End date** to select an inclusive date range. **Net P&L** filters by close date. **Opening overlap** filters by confirmed opening date and includes open positions. **Instruments** and **Strategy** support multiple selections and narrow each other's options. Leave a filter empty to include all available values. Choose a grouping by strategy, instrument, or both. Use **Reset correlation settings** to restore the defaults.
+4. **Net P&L** starts with Spearman, daily aggregation, and **5** shared periods. **Minimum shared periods** accepts **3 or more** for Spearman and Pearson. For **P&L direction**, **Minimum comparable periods** accepts **1 or more**. Press Enter or leave the field to recalculate.
+5. Hover over a cell to see how many periods the two groups share. Drag the handles on the color scale to show cells within a selected range. The limits and matrix cells use the same precision, with up to two decimal places for coefficients and one for percentages. Scroll horizontally or vertically inside a large matrix to see more groups. If the chart has no results between groups, check the message above it for too few groups, insufficient shared periods, or constant P&L. Select **Calendar week** or **Calendar month** to compare longer periods.
+6. For opening times, select **Opening overlap** and set the **Opening window** to 1, 5 or 15 minutes, 1 or 4 hours, or 1 day. The separate **Minimum windows per group** field starts at 30 and accepts any positive whole number.
 
 ### How statistics are calculated
 

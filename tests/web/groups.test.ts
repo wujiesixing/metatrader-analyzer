@@ -77,7 +77,7 @@ test('默认每分钟更新账户、每十分钟同步历史，后台标签页�
   assert.ok(tick)
   assert.equal(interval, 60_000)
   paths.length = 0
-  sources = [second, first]
+  sources = [first, second]
   tab.visibilityState = 'hidden'
   tick()
   historyTick()
@@ -264,7 +264,7 @@ test('远程换号时放弃迟到的旧历史，切回原账号后恢复原历�
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
     const path = new URL(String(input)).pathname
     if (path === '/v1/sources') {
-      return Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [second, current] })
+      return Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [current, second] })
     }
     reads.push(path)
     return reads.length === 1 ? history(1000, 400) : late
@@ -498,7 +498,8 @@ test('重连按平台、服务器和账号对比，换号、换终端、缩组�
   assert.deepEqual(members(group), [idA])
   await w.switchAccount(idA)
   assert.equal(w.activeBridgeSource.value?.sourceId, 'dup')
-  assert.equal(w.activeBridgeSource.value?.terminalLabel, 'MT5-1, MT5-10')
+  assert.doesNotMatch(JSON.stringify(w.activeBridgeSource.value), /MT5-1/)
+  assert.doesNotMatch(storage.getItem('metatrader-analyzer-accounts')!, /MT5-1, MT5-10/)
   sources = []
   checking = true
   assert.ok(await connect())
@@ -928,7 +929,7 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
   await w.checkTerminalStatus()
   const alerts = w.flatBridgeAlerts.value
   assert.equal(alerts.length, 2)
-  assert.ok(alerts.some((item) => item.kind === 'terminal' && item.host === 'vps1.example:8443' && item.terminalLabel === 'MT4-VPS1'))
+  assert.ok(alerts.some((item) => item.kind === 'terminal' && item.host === 'vps1.example:8443' && item.accountLabel === 'MT4'))
   assert.ok(alerts.some((item) => item.kind === 'connection' && item.host === 'vps2.example:8443' && item.code === 'bridge_unavailable'))
 
   // VPS1 版本为 1.3.0（低于 1.4.1），默认开启更新提醒；支持单条关闭与设置总开关。

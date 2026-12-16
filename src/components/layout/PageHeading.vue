@@ -168,7 +168,7 @@ const showStatusPanel = computed(() =>
         </button>
       </template>
       <template v-else>
-        <strong>{{ alert.host }} · {{ alert.terminalLabel }}</strong> · {{ alert.message }}
+        <strong>{{ alert.host }} · {{ alert.accountLabel }}</strong> · {{ alert.message }}
       </template>
     </div>
     <button

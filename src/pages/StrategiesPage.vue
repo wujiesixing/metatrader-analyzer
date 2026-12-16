@@ -3,12 +3,16 @@ import { translate } from "../i18n.ts"
 
 import { computed, ref } from 'vue'
 import {
+  ArrowRightLeft,
   Plus,
   Pencil,
   Check,
   Trash2,
 } from 'lucide-vue-next'
+import RuleTransferDialog from '../components/RuleTransferDialog.vue'
+import type { StrategyRule } from '../types/trading.ts'
 import CommentPrefixPicker from '../components/CommentPrefixPicker.vue'
+import { canCopyRule } from '../composables/useAccountLibrary.ts'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
 
 const {
@@ -20,6 +24,9 @@ const {
   rulePrefixes,
   editingRuleName,
   isGroupView,
+  activeAccountId,
+  accountOptions,
+  hasActiveAccount,
   busy,
   addRule,
   startEditRule,
@@ -37,12 +44,36 @@ const {
 const ruleScope = ref<'global' | 'current' | 'all'>('global')
 
 const activeRules = computed(() => (ruleScope.value === 'global' ? globalRules.value : rules.value))
-const totalSavedRuleCount = computed(() =>
-  globalRules.value.length +
-  archivedGroups.value.reduce((sum, item) => sum + item.rules.length, 0) +
-  archivedAccounts.value.reduce((sum, item) => sum + item.rules.length, 0),
-)
-const hasAnySavedRules = computed(() => totalSavedRuleCount.value > 0)
+const collections = computed(() => [
+  {
+    id: 'global', label: translate('全局通用规则'), rules: globalRules.value, current: false,
+    badge: translate('全局'), removeLabel: translate('删除全部全局规则'), remove: clearGlobalRules,
+  },
+  ...archivedGroups.value.map((group) => ({
+    ...group, badge: translate('账户组'), removeLabel: translate('删除该分组规则'),
+    remove: () => removeGroupRules(group.id),
+  })),
+  ...archivedAccounts.value.map((item) => ({
+    ...item, badge: translate(item.linked ? '账户' : '报告'), removeLabel: translate('删除该账号规则'),
+    remove: () => removeAccountRules(item.id),
+  })),
+].filter((item) => item.rules.length))
+const totalSavedRuleCount = computed(() => collections.value.reduce((n, item) => n + item.rules.length, 0))
+
+function transferLabel(sourceId: string) {
+  const canCopy = accountOptions.value.some((item) => canCopyRule(sourceId, item.id))
+  return translate(canCopy ? '复制或移动' : '移动')
+}
+
+const transfer = ref<{ sourceId: string; sourceLabel: string; rule: StrategyRule }>()
+function openTransfer(sourceId: string, rule: StrategyRule) {
+  const source = collections.value.find((item) => item.id === sourceId)
+  if (busy.value || !source) return
+  transfer.value = {
+    sourceId, sourceLabel: source.label,
+    rule: { name: rule.name, prefixes: [...rule.prefixes] },
+  }
+}
 
 const excludeComments = computed(() =>
   ruleScope.value === 'all' ? new Set<string>() : claimedComments(editingRuleName.value || '', ruleScope.value),
@@ -62,8 +93,9 @@ function submitRule() {
 }
 
 async function editSavedScope(id: string) {
+  if (id === 'global') return switchRuleScope('global')
   await switchAccount(id)
-  ruleScope.value = 'current'
+  if (activeAccountId.value === id) switchRuleScope('current')
 }
 
 const formHeading = computed(() => {
@@ -79,7 +111,7 @@ const formHeading = computed(() => {
 
 const scopeDescription = computed(() => {
   if (ruleScope.value === 'all') {
-    return translate('集中查看并管理全局、分组及各账户已保存的策略规则；点击名称可切换编辑。')
+    return translate('点击作用域名称编辑规则，点击规则可更改作用域。')
   }
   if (ruleScope.value === 'global') {
     return translate('全局规则对所有账户和分组自动生效。可勾选完整备注，也可直接输入公共前缀（如 BTCUSD_RB2_）自动匹配同系列 EA。')
@@ -113,6 +145,7 @@ const scopeDescription = computed(() => {
           class="rule-scope-tab"
           :class="{ active: ruleScope === 'current' }"
           :aria-selected="ruleScope === 'current'"
+          :disabled="!hasActiveAccount && !rules.length"
           @click="switchRuleScope('current')"
         >
           {{ translate(isGroupView ? '仅当前分组' : '仅当前账户') }}
@@ -149,7 +182,7 @@ const scopeDescription = computed(() => {
         <button
           class="button primary"
           type="submit"
-          :disabled="!ruleName.trim() || !rulePrefixes.length"
+          :disabled="busy || !ruleName.trim() || !rulePrefixes.length || (ruleScope === 'current' && !hasActiveAccount)"
         >
           <Check v-if="isEditing" :size="16" />
           <Plus v-else :size="16" />
@@ -196,6 +229,16 @@ const scopeDescription = computed(() => {
                 <div class="table-actions-group">
                   <button
                     type="button"
+                    class="table-action-btn rule-transfer-action"
+                    :aria-label="translate('更改「{name}」的作用域', { name: r.name })"
+                    :disabled="busy || isEditing"
+                    @click="openTransfer(ruleScope === 'global' ? 'global' : activeAccountId, r)"
+                  >
+                    <ArrowRightLeft :size="14" />
+                    {{ transferLabel(ruleScope === 'global' ? 'global' : activeAccountId) }}
+                  </button>
+                  <button
+                    type="button"
                     class="table-action-btn"
                     :title="translate('编辑')"
                     :aria-label="translate('编辑规则')"
@@ -221,7 +264,7 @@ const scopeDescription = computed(() => {
     </template>
 
     <template v-else>
-      <div v-if="hasAnySavedRules" class="table-wrap archived-rules-table">
+      <div v-if="collections.length" class="table-wrap archived-rules-table">
         <table>
           <thead>
             <tr>
@@ -232,95 +275,38 @@ const scopeDescription = computed(() => {
             </tr>
           </thead>
           <tbody>
-            <tr v-if="globalRules.length">
+            <tr v-for="item in collections" :key="item.id">
               <td>
                 <div class="archived-account-cell">
-                  <button type="button" class="member-link-button" @click="switchRuleScope('global')">
-                    <b>{{ translate('全局通用规则') }}</b>
+                  <button type="button" class="member-link-button" :disabled="busy" @click="editSavedScope(item.id)">
+                    <b>{{ item.label }}</b>
                   </button>
-                  <span class="tag">{{ translate('全局') }}</span>
+                  <span class="tag">{{ item.badge }}</span>
+                  <span v-if="item.current" class="tag">{{ translate('当前') }}</span>
                 </div>
               </td>
-              <td>{{ globalRules.length }}</td>
+              <td>{{ item.rules.length }}</td>
               <td class="archived-rules-detail">
                 <div class="rule-remarks-wrap">
-                  <span v-for="r in globalRules" :key="r.name" class="tag">{{ r.name }} · {{ ruleLabel(r) }}</span>
+                  <button
+                    v-for="r in item.rules" :key="r.name" type="button" class="tag rule-transfer-chip"
+                    :disabled="busy"
+                    :aria-label="translate('更改「{name}」的作用域', { name: r.name })"
+                    :title="transferLabel(item.id)"
+                    @click="openTransfer(item.id, r)"
+                  >
+                    <span>{{ r.name }} · {{ ruleLabel(r) }}</span>
+                    <ArrowRightLeft :size="13" />
+                  </button>
                 </div>
               </td>
               <td class="table-actions-cell">
-                <div class="table-actions-group">
-                  <button
-                    type="button"
-                    class="table-action-btn danger"
-                    :title="translate('删除全部全局规则')"
-                    :aria-label="translate('删除全部全局规则')"
-                    :disabled="busy"
-                    @click="clearGlobalRules"
-                  >
-                    <Trash2 :size="15" />
-                  </button>
-                </div>
-              </td>
-            </tr>
-            <tr v-for="g in archivedGroups" :key="g.id">
-              <td>
-                <div class="archived-account-cell">
-                  <button type="button" class="member-link-button" @click="editSavedScope(g.id)">
-                    <b>{{ g.label }}</b>
-                  </button>
-                  <span class="tag">{{ translate('账户组') }}</span>
-                  <span v-if="g.current" class="tag">{{ translate('当前') }}</span>
-                </div>
-              </td>
-              <td>{{ g.rules.length }}</td>
-              <td class="archived-rules-detail">
-                <div class="rule-remarks-wrap">
-                  <span v-for="r in g.rules" :key="r.name" class="tag">{{ r.name }} · {{ ruleLabel(r) }}</span>
-                </div>
-              </td>
-              <td class="table-actions-cell">
-                <div class="table-actions-group">
-                  <button
-                    type="button"
-                    class="table-action-btn danger"
-                    :title="translate('删除该分组规则')"
-                    :aria-label="translate('删除该分组规则')"
-                    :disabled="busy"
-                    @click="removeGroupRules(g.id)"
-                  >
-                    <Trash2 :size="15" />
-                  </button>
-                </div>
-              </td>
-            </tr>
-            <tr v-for="a in archivedAccounts" :key="a.id">
-              <td>
-                <div class="archived-account-cell">
-                  <button type="button" class="member-link-button" @click="editSavedScope(a.id)">
-                    <b>{{ a.label }}</b>
-                  </button>
-                  <span v-if="a.current" class="tag">{{ translate('当前') }}</span>
-                </div>
-              </td>
-              <td>{{ a.rules.length }}</td>
-              <td class="archived-rules-detail">
-                <div class="rule-remarks-wrap">
-                  <span v-for="r in a.rules" :key="r.name" class="tag">{{ r.name }} · {{ ruleLabel(r) }}</span>
-                </div>
-              </td>
-              <td class="table-actions-cell">
-                <div class="table-actions-group">
-                  <button
-                    type="button"
-                    class="table-action-btn danger"
-                    :title="translate('删除该账号规则')"
-                    :aria-label="translate('删除该账号规则')"
-                    :disabled="busy"
-                    @click="removeAccountRules(a.id)"
-                  >
-                    <Trash2 :size="15" />
-                  </button>
-                </div>
+                <button
+                  type="button" class="table-action-btn danger" :disabled="busy"
+                  :title="item.removeLabel" :aria-label="item.removeLabel" @click="item.remove()"
+                >
+                  <Trash2 :size="15" />
+                </button>
               </td>
             </tr>
           </tbody>
@@ -329,4 +315,5 @@ const scopeDescription = computed(() => {
       <p v-else class="subtle">{{ translate('暂无已保存的策略规则。') }}</p>
     </template>
   </section>
+  <RuleTransferDialog v-if="transfer" v-bind="transfer" @close="transfer = undefined" />
 </template>

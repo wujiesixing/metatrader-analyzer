@@ -17,6 +17,7 @@ import type {
   BridgeTerminalHealth,
   BridgeTerminalStatus,
 } from '../lib/metatrader/bridgeClient.ts'
+import { accountDisplay } from '../lib/metatrader/localAccounts.ts'
 import { isRecord } from '../lib/workspaceValidation.ts'
 import { translate } from '../i18n.ts'
 
@@ -37,6 +38,10 @@ export interface BridgeRoster {
   requestedAt: number
 }
 
+interface TerminalIssue extends BridgeTerminalHealth {
+  accountLabel: string
+}
+
 interface ConnectionIssue {
   bridgeId: string
   code: string
@@ -51,7 +56,7 @@ export interface FlatBridgeAlert {
   host: string
   bridgeId: string
   terminalId?: string
-  terminalLabel?: string
+  accountLabel?: string
   code: string
   message: string
 }
@@ -75,7 +80,7 @@ const storageKey = 'metatrader-analyzer-bridge-connections'
 export function useBridgeConnections(storage?: StorageAdapter | null) {
   const profiles = ref(readProfiles() ?? [])
   const sessions = reactive(new Map<string, BridgeSession>())
-  const terminalProblems = reactive(new Map<string, { bridgeId: string; terminals: BridgeTerminalHealth[] }>())
+  const terminalProblems = reactive(new Map<string, { bridgeId: string; terminals: TerminalIssue[] }>())
   const terminalHealthMap = reactive(new Map<string, { bridgeId: string; byId: Map<string, BridgeTerminalStatus> }>())
   const connectionIssues = reactive(new Map<string, ConnectionIssue>())
   const bridgeVersions = reactive(new Map<string, { bridgeId: string; version: string }>())
@@ -175,20 +180,26 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     connectionIssues.delete(address)
     const previous = terminalProblems.get(address)
     const byId = new Map(sources.map((source) => [source.id, source.status]))
-    const selected = sources.flatMap((source) => source.terminals ?? [source])
-    const terminals = [...selected, ...pending].flatMap(({ id, label, platform, status, checkedAt, readerVersion, readerOutdated }) => {
-      const health: BridgeTerminalHealth = {
-        id, label, platform, status, checkedAt,
+    const terminals: TerminalIssue[] = []
+    function record(row: BridgeTerminalHealth, accountLabel: string) {
+      const { id, status, checkedAt, platform, readerVersion, readerOutdated } = row
+      if (status === 'ready') return
+      if (status === 'checking') {
+        const last = previous?.bridgeId === bridgeId && previous.terminals.find((item) =>
+          item.id === id && item.accountLabel === accountLabel)
+        if (last) terminals.push(last)
+        return
+      }
+      terminals.push({
+        id, accountLabel, platform, status, checkedAt,
         ...(readerVersion !== undefined ? { readerVersion } : {}),
         ...(readerOutdated ? { readerOutdated } : {}),
-      }
-      if (status === 'ready') return []
-      if (status === 'checking') {
-        const lastIssue = previous?.bridgeId === bridgeId && previous.terminals.find((terminal) => terminal.id === id)
-        return lastIssue ? [lastIssue] : []
-      }
-      return [health]
-    })
+      })
+    }
+    for (const source of sources) {
+      for (const row of source.terminals ?? [source]) record(row, accountDisplay(source))
+    }
+    for (const row of pending) record(row, row.platform.toUpperCase())
     terminalHealthMap.set(address, { bridgeId, byId })
     if (terminals.length) terminalProblems.set(address, { bridgeId, terminals })
     else terminalProblems.delete(address)
@@ -303,7 +314,7 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
             host,
             bridgeId: profile.bridgeId,
             terminalId: terminal.id,
-            terminalLabel: terminal.label,
+            accountLabel: terminal.accountLabel,
             code: terminal.status,
             message: bridgeStatus(terminal.status),
           })

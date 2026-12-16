@@ -1310,7 +1310,47 @@ tr:hover td {
 }
 .rule-check-table th:nth-child(4),
 .rule-check-table td:nth-child(4) {
-  width: 96px;
+  width: 226px;
+}
+.table-action-btn.rule-transfer-action {
+  display: inline-flex;
+  gap: 5px;
+  width: auto;
+  padding: 0 8px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.rule-transfer-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rule-transfer-chip svg {
+  flex: none;
+}
+.rule-transfer-chip:hover,
+.rule-transfer-chip:focus-visible {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.modal.rule-transfer-dialog {
+  width: 450px;
+}
+.rule-transfer-summary {
+  display: grid;
+  gap: 5px;
+  margin: 16px 0 20px;
+  overflow-wrap: anywhere;
+}
+.rule-transfer-dialog p {
+  margin: 10px 0 0;
+  overflow-wrap: anywhere;
+}
+.rule-transfer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 22px;
 }
 .rule-check-table .rule-remarks-cell {
   width: auto;

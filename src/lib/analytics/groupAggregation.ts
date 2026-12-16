@@ -10,7 +10,7 @@ import type {
   Trade,
 } from '../../types/trading.ts'
 import type { LocalAccount } from '../metatrader/localAccounts.ts'
-import { savedAccountName } from '../metatrader/localAccounts.ts'
+import { accountDetail, savedAccountName } from '../metatrader/localAccounts.ts'
 import { compareDeals, isExternalCashFlow, roundLedgerAmount } from '../reports/balanceLedger.ts'
 import { equitySeriesFromTrades } from './twr.ts'
 
@@ -286,11 +286,7 @@ export function aggregateAccountGroup(
     if (newActivity) hasAnyNewActivity = true
 
     const platform = report?.platform ?? identity?.platform ?? bridgeSource?.platform
-    const detail = [
-      bridgeSource?.terminalLabel,
-      identity?.server ?? report?.server,
-      bridgeSource && new URL(bridgeSource.address).host,
-    ].filter(Boolean).join(' · ')
+    const detail = accountDetail(member) ?? ''
 
     memberSummaries.push({
       id: member.id,

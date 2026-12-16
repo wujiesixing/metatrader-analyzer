@@ -220,10 +220,29 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       },
     })
     const html = await renderToString(app)
-    assert.match(html.match(/<small>([^<]*)<\/small>/)?.[1] ?? '', /Example-Live.*127\.0\.0\.1:8765/)
+    assert.match(html.match(/<small>([^<]*)<\/small>/)?.[1] ?? '', /MT5 #123 · Example-Live/)
     assert.ok(/aria-label="更新账户数据"/.test(html), 'Top status bar offers manual refresh icon for account data')
     assert.ok(/aria-label="更新交易历史数据"/.test(html), 'Top status bar offers manual refresh icon for trade history')
     assert.ok(!html.includes('<span class="tag">导入的报告</span>'))
+
+    const { default: StrategiesPage } = await server.ssrLoadModule('/src/pages/StrategiesPage.vue')
+    const { default: RuleTransferDialog } = await server.ssrLoadModule('/src/components/RuleTransferDialog.vue')
+    const rule = { name: '突破', prefixes: ['EA_'] }
+    const rulesHtml = await renderToString(createSSRApp({
+      setup() {
+        provideTradeWorkspace(createTradeWorkspace({ storage: {
+          getItem: (key: string) => key === 'metatrader-analyzer-accounts'
+            ? JSON.stringify({ accounts: [linked], activeId: id, globalRules: [rule] }) : null,
+          setItem() {},
+        } }))
+        return () => [h(StrategiesPage), h(RuleTransferDialog, { sourceId: 'global', sourceLabel: '全局通用规则', rule })]
+      },
+    }))
+    assert.match(rulesHtml, /更改「突破」的作用域/)
+    assert.match(rulesHtml, /来自「全局通用规则」/)
+    assert.match(rulesHtml, /目标作用域 · 请选择目标/)
+    assert.match(rulesHtml, /移动/)
+    assert.doesNotMatch(rulesHtml, /复制/)
 
     const fetchBefore = globalThis.fetch
     globalThis.fetch = async () => Response.json({
@@ -247,8 +266,10 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
         },
       })
       const warningsHtml = await renderToString(warningsApp)
+      assert.match(warningsHtml, /MT5 #123 · Example-Live/)
+      assert.doesNotMatch(warningsHtml, /MT5-[12]/)
       assert.match(warningsHtml, /交易服务器断开/)
-      assert.match(warningsHtml, /MT5-2<\/strong> · .*工具 → 选项 → 社区.*与 Python 集成/)
+      assert.match(warningsHtml, /MT5<\/strong> · .*工具 → 选项 → 社区.*与 Python 集成/)
       assert.doesNotMatch(warningsHtml, /每分钟自动刷新/)
     } finally {
       globalThis.fetch = fetchBefore

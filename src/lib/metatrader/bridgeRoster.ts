@@ -28,7 +28,7 @@ export function bindRoute(previous: SavedBridgeSource | undefined, route: Bridge
     const primary = previous.address === route.address
     const current = primary ? previous : previous.otherRoutes?.find((item) => item.address === route.address)
     if ((primary || !prefer) && current?.bridgeId === route.bridgeId && current.sourceId === route.sourceId &&
-        current.terminalLabel === route.terminalLabel && current.terminalOrder === route.terminalOrder) return previous
+        current.terminalOrder === route.terminalOrder) return previous
     // Polling a second bridge must not change the primary route or its history validators.
     if (!primary && !prefer) {
       const others = (previous.otherRoutes ?? []).filter((item) => item.address !== route.address)

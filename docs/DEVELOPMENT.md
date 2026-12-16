@@ -21,7 +21,7 @@ When changing an API or data format, update the affected components, tests, and 
 ### Bridge accounts and refresh
 
 - Identify accounts by platform, trimmed lower-case broker server and login. Live data and history belong to that identity. The bridge owns terminal selections, account switches and retries across terminals for the same account.
-- A successful `GET /v1/sources` updates the account set and automatic group for that connection only. Return one row per identity. Joined terminal names are for display and individual statuses are for alerts. Unconfirmed terminals in `pending` do not block other changes. A failed request preserves membership.
+- A successful `GET /v1/sources` updates the account set and automatic group for that connection only. Return one row per identity. Keep the bridge order, display the platform, login and server, and use individual statuses for alerts. Unconfirmed terminals in `pending` do not block other changes. A failed request preserves membership.
 - Scope an automatic group and its individual member reads to its bridge. For individual accounts and manual groups, try bridges in saved order. Deprioritize unavailable connections globally and failed history reads per connection and account. On a bridge change, validate full history without reusing another bridge’s cursor or ETag.
 
 ## Develop the website

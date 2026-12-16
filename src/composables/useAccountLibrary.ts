@@ -17,6 +17,10 @@ import { translate } from '../i18n.ts'
 
 const storageKey = 'metatrader-analyzer-accounts'
 
+export function canCopyRule(from: string, to: string) {
+  return Boolean(from && to && from !== to && from !== 'global' && to !== 'global')
+}
+
 export function emptyWorkspace(): SavedWorkspace {
   return {
     trades: [],
@@ -236,6 +240,59 @@ export function useAccountLibrary(
     if (selection !== undefined) activeId.value = selection
   }
 
+  function rulesFor(id: string) {
+    if (id === 'global') return globalRules.value
+    if (isGroupId(id)) {
+      const group = groups.get(id)
+      return group && (group.rules ?? [])
+    }
+    return accounts.get(id)?.workspace.rules
+  }
+
+  function ruleTransferProblem(from: string, to: string, rule: StrategyRule) {
+    const source = rulesFor(from)
+    const destination = rulesFor(to)
+    if (!source || !destination || from === to ||
+        (to !== 'global' && !isGroupId(to) && !canSelectAccount(accounts.get(to)!))) {
+      return translate('请选择其他作用域。')
+    }
+    const matches = source.filter((item) => item.name === rule.name)
+    if (matches.length !== 1 || matches[0].prefixes.length !== rule.prefixes.length ||
+        matches[0].prefixes.some((value, i) => value !== rule.prefixes[i])) {
+      return translate('原规则已变更，请重新选择。')
+    }
+    for (const existing of destination) {
+      if (existing.name === rule.name) return translate('目标已有同名规则，请先重命名。')
+      const conflict = rule.prefixes.find((prefix) => existing.prefixes.some((value) => prefix.startsWith(value)))
+      if (conflict) return translate('前缀「{prefix}」已由「{name}」匹配。', { prefix: conflict, name: existing.name })
+    }
+    return ''
+  }
+
+  async function transferRule(from: string, to: string, rule: StrategyRule, mode: 'copy' | 'move') {
+    if (mode === 'copy' && !canCopyRule(from, to)) return translate('涉及全局规则时只能移动。')
+    const problem = ruleTransferProblem(from, to, rule)
+    if (problem) return problem
+
+    // Persist both scopes in the same transaction. Keep histories and group membership intact.
+    const updates: LocalAccount[] = []
+    const changedGroups: AccountGroup[] = []
+    const options: StorageSaveOptions = { metaOnly: true, groups: changedGroups }
+    function stage(id: string, rules: StrategyRule[]) {
+      if (id === 'global') options.globalRules = rules
+      else if (isGroupId(id)) {
+        changedGroups.push({ ...groups.get(id)!, rules: rules.length ? rules : undefined, updatedAt: Date.now() })
+      } else {
+        const current = accounts.get(id)!
+        updates.push({ ...current, workspace: { ...current.workspace, rules } })
+      }
+    }
+    if (mode === 'move') stage(from, rulesFor(from)!.filter((item) => item.name !== rule.name))
+    stage(to, [...rulesFor(to)!, { name: rule.name, prefixes: [...rule.prefixes] }])
+    await put(updates, undefined, options)
+    return ''
+  }
+
   async function saveGlobalRules(nextRules: StrategyRule[]) {
     const cleaned = nextRules.map((rule) => ({ name: rule.name, prefixes: [...rule.prefixes] }))
     await put([], undefined, { globalRules: cleaned })
@@ -351,6 +408,8 @@ export function useAccountLibrary(
     put,
     saveGroup,
     saveGlobalRules,
+    ruleTransferProblem,
+    transferRule,
     deleteGroup,
     remove,
     select,

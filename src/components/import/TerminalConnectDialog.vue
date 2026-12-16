@@ -187,7 +187,7 @@ async function forget() {
       <p v-if="terminalError" class="error" role="alert">{{ terminalError }}</p>
       <ul v-if="terminalWarnings.length" class="error terminal-warnings" role="alert">
         <li v-for="terminal in terminalWarnings" :key="terminal.id">
-          <strong>{{ terminal.label }}</strong> · {{ bridgeStatus(terminal.status) }}
+          <strong>{{ terminal.accountLabel }}</strong> · {{ bridgeStatus(terminal.status) }}
         </li>
       </ul>
     </section>

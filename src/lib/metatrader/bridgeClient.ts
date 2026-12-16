@@ -24,7 +24,6 @@ interface BridgeBinding extends BridgeSource {
 
 export interface BridgeTerminalHealth {
   id: string
-  label: string
   status: BridgeTerminalStatus
   checkedAt: number | null
   platform: MetaTraderPlatform
@@ -193,15 +192,14 @@ function readBridgeBinding(value: unknown): BridgeBinding | undefined {
   return { ...source, captured: value.captured }
 }
 
-function isTerminalHealth(value: unknown, maxLabelLength = 80): value is BridgeTerminalHealth {
+function isTerminalHealth(value: unknown): value is BridgeTerminalHealth {
   return isRecord(value) && isMetaTraderPlatform(value.platform) && typeof value.id === 'string' && sourceId.test(value.id) &&
-    typeof value.label === 'string' && value.label.length <= maxLabelLength &&
     terminalStatuses.some((status) => status === value.status) &&
     (value.checkedAt === null || (typeof value.checkedAt === 'number' && Number.isSafeInteger(value.checkedAt)))
 }
 
 function isTerminal(value: unknown): value is BridgeTerminal {
-  if (!isRecord(value) || !isTerminalHealth(value, 8200)) return false
+  if (!isRecord(value) || !isTerminalHealth(value)) return false
   const { terminals } = value
   return typeof value.login === 'string' && /^[1-9][0-9]{0,18}$/.test(value.login) &&
     typeof value.server === 'string' && !!value.server.trim() && value.server.length <= 255 &&
@@ -209,20 +207,13 @@ function isTerminal(value: unknown): value is BridgeTerminal {
       terminals.every((row) => isTerminalHealth(row) && row.platform === value.platform)))
 }
 
-function compareTerminalLabels(left: BridgeTerminalHealth, right: BridgeTerminalHealth) {
-  // Match the desktop's natural directory-name order. Equal labels keep the bridge's order.
-  const leftParts = left.label.toLowerCase().split(/([0-9]+)/)
-  const rightParts = right.label.toLowerCase().split(/([0-9]+)/)
-  for (let index = 0; index < Math.min(leftParts.length, rightParts.length); index++) {
-    const leftPart = leftParts[index]
-    const rightPart = rightParts[index]
-    if (leftPart === rightPart) continue
-    if (index % 2 === 0) return leftPart < rightPart ? -1 : 1
-    const leftNumber = BigInt(leftPart)
-    const rightNumber = BigInt(rightPart)
-    if (leftNumber !== rightNumber) return leftNumber < rightNumber ? -1 : 1
+// Keep only the status fields the site needs. The bridge supplies the display order.
+function healthFields({ id, platform, checkedAt, status, readerVersion, readerOutdated }: BridgeTerminalHealth): BridgeTerminalHealth {
+  return {
+    id, platform, checkedAt, status,
+    ...(typeof readerVersion === 'string' ? { readerVersion } : {}),
+    ...(readerOutdated === true ? { readerOutdated } : {}),
   }
-  return leftParts.length - rightParts.length
 }
 
 async function responseJson(response: Response): Promise<unknown> {
@@ -414,24 +405,18 @@ export async function listBridgeTerminals(address: string, token: string) {
       throw new BridgeError(bridgeStatus('bridge_response_invalid'), 'bridge_response_invalid')
     }
     return {
-      id: raw.id,
-      label: raw.label,
-      platform: raw.platform,
+      ...healthFields(raw),
       login: raw.login,
-      server: raw.server,
-      status: raw.status,
-      checkedAt: raw.checkedAt,
-      ...(raw.terminals ? { terminals: raw.terminals } : {}),
-      ...(typeof item.readerVersion === 'string' ? { readerVersion: item.readerVersion } : {}),
-      ...(item.readerOutdated === true ? { readerOutdated: true } : {}),
+      server: raw.server.trim(),
+      ...(raw.terminals ? { terminals: raw.terminals.map(healthFields) } : {}),
       ...(live ? { account: live } : {}),
     }
   })
   return {
     bridgeId: value.bridgeId,
     bridgeVersion,
-    sources: normalizedSources.sort((a, b) => compareTerminalLabels(a.terminals?.[0] ?? a, b.terminals?.[0] ?? b)),
-    pending: pending.sort(compareTerminalLabels),
+    sources: normalizedSources,
+    pending: pending.map(healthFields),
   }
 }
 
