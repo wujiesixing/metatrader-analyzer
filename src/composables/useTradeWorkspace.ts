@@ -536,7 +536,7 @@ export function createTradeWorkspace({
       })
   })
 
-  const savedGroups = computed(() => [...library.groups.values()]
+  const settingsGroups = computed(() => [...library.groups.values()]
     .map((group) => {
       const members = group.accountIds
         .map((id) => library.accounts.get(id))
@@ -568,9 +568,10 @@ export function createTradeWorkspace({
         createdAt: group.createdAt,
       }
     })
-    .filter((group) => group.memberCount > 0)
+    .filter((group) => group.memberCount > 0 || group.bridgeAddress)
     .sort((a, b) => a.createdAt - b.createdAt || a.name.localeCompare(b.name, 'zh')),
   )
+  const savedGroups = computed(() => settingsGroups.value.filter((group) => group.memberCount > 0))
 
   const groupEligibleAccounts = computed(() => [...library.accounts.values()]
     .filter(canJoinGroup)
@@ -1046,9 +1047,31 @@ export function createTradeWorkspace({
     }
   }
 
-  async function loadBridgeAccounts({ host, port, pairingCode, remember }: {
-    host: string
-    port: string
+  const updatingGroupId = ref('')
+
+  async function refreshGroupMembers(id: string) {
+    const address = library.groups.get(id)?.bridgeAddress
+    if (!address || busy.value || !library.ready.value) return false
+    const saved = bridgeConnections.profiles.value.find((item) => item.address === address)
+    if (!saved || !bridgeConnections.hasPairingCode(address)) {
+      openTerminalConnection(address)
+      return false
+    }
+    updatingGroupId.value = id
+    try {
+      const success = await syncBridgeRoster({ address, remember: saved.rememberPairingCode, pairingCode: '' })
+      if (!success) {
+        notify(terminalError.value)
+        if (!bridgeConnections.hasPairingCode(address)) openTerminalConnection(address)
+      }
+      return success
+    } finally {
+      updatingGroupId.value = ''
+    }
+  }
+
+  // Membership changes only on the two explicit roster actions, never during data refreshes.
+  async function syncBridgeRoster(input: ({ host: string; port: string } | { address: string }) & {
     pairingCode: string
     remember: boolean
   }) {
@@ -1056,9 +1079,10 @@ export function createTradeWorkspace({
     busy.value = true
     terminalError.value = ''
     try {
-      const endpoint = bridgeEndpoint(host, port)
+      const fromGroup = 'address' in input
+      const endpoint = fromGroup ? input.address : bridgeEndpoint(input.host, input.port)
       const reconnect = bridgeConnections.profiles.value.some((item) => item.address === endpoint)
-      const { profile, sources, pending } = await bridgeConnections.connect(endpoint, pairingCode, remember)
+      const { profile, sources, pending } = await bridgeConnections.connect(endpoint, input.pairingCode, input.remember)
       const { terminals, memberIds, previousIds, removed, added } =
         reconcileRoster(profile, sources, library.accounts.values())
       const awaitingBinding = pending.some(({ status }) => status === 'checking' || status === 'ready')
@@ -1067,7 +1091,7 @@ export function createTradeWorkspace({
         terminalError.value = translate('桥接正在检查部分终端。请稍后重新获取终端账户。')
         return false
       }
-      if (!terminals.size && !removed.length) {
+      if (!terminals.size && !removed.length && !(fromGroup && !sources.length && !pending.length)) {
         if (!sources.length && !pending.length) {
           terminalError.value = translate('暂无共享终端。请在 MetaTrader Analyzer Bridge 中勾选终端，再获取终端账户。')
         } else if (bridgeConnections.terminalIssues(profile).length) {
@@ -1106,7 +1130,8 @@ export function createTradeWorkspace({
         }
       })
       const autoGroup = resolveBridgeAutoGroup(profile, memberIds)
-      const selectedId = autoGroup?.id ?? memberIds[0] ?? library.activeId.value
+      const activeId = library.activeId.value
+      const selectedId = fromGroup ? activeId : autoGroup?.id ?? memberIds[0] ?? activeId
       const invalidated = removed.filter((item) => library.accounts.get(item.id)?.bridgeSource?.address === profile.address)
       await library.put([...reports, ...removed, ...registered], selectedId, {
         metaOnly: !reports.length,
@@ -1114,17 +1139,24 @@ export function createTradeWorkspace({
       })
       for (const item of [...invalidated, ...registered]) liveAccounts.delete(item.id)
       applyRosterLiveAccounts(profile, sources)
-      refreshError.value = undefined
-      statusIssue.value = undefined
-      resetAccountView()
-      terminalOpen.value = false
-      const summary = (reconnect || previousIds.size) && (added || removed.length)
-        ? translate('连接「{host}」的账户已变化，新增 {added} 个，移出 {removed} 个。已保存的历史仍可查看。', {
-            host: new URL(profile.address).host, added, removed: removed.length,
-          })
-        : autoGroup
+      if (!fromGroup || activeId === autoGroup?.id || terminals.has(activeId) || invalidated.some((item) => item.id === activeId)) {
+        refreshError.value = undefined
+        statusIssue.value = undefined
+      }
+      if (!fromGroup || activeId !== library.activeId.value) resetAccountView()
+      if (!fromGroup) terminalOpen.value = false
+      let summary: string
+      if ((reconnect || previousIds.size) && (added || removed.length)) {
+        summary = translate('连接「{host}」的账户已变化，新增 {added} 个，移出 {removed} 个。已保存的历史仍可查看。', {
+          host: new URL(profile.address).host, added, removed: removed.length,
+        })
+      } else if (fromGroup && autoGroup) {
+        summary = translate('自动组「{group}」成员无变化。', { group: autoGroup.name })
+      } else {
+        summary = autoGroup
           ? translate('已获取 {count} 个终端账户，并归入分组「{group}」。', { count: registered.length, group: autoGroup.name })
           : translate('已获取 {count} 个终端账户。', { count: registered.length })
+      }
       notify(stillChecking ? summary + ' ' + translate('桥接正在检查部分终端。请稍后重新获取终端账户。') : summary)
     } catch (err) {
       terminalError.value = err instanceof Error ? err.message : translate('连接桥接失败。')
@@ -1781,7 +1813,9 @@ export function createTradeWorkspace({
     resetCorrelationFilters,
     resetCorrelationSettings,
     loadFile,
-    loadBridgeAccounts,
+    loadBridgeAccounts: syncBridgeRoster,
+    refreshGroupMembers,
+    updatingGroupId,
     removeBridgeConnection,
     bridgeConnections,
     activeBridgeSource,
@@ -1829,6 +1863,7 @@ export function createTradeWorkspace({
     activeGroupMembers,
     groupAggregation,
     savedGroups,
+    settingsGroups,
     groupEligibleAccounts,
     createGroup,
     updateGroup,

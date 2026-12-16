@@ -308,7 +308,9 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
           },
         }))
         assert.match(autoHtml, /自动组/)
-        assert.match(autoHtml, /aria-label="管理连接 127.0.0.1:8765"/)
+        assert.doesNotMatch(groupHtml, /class="table-action-btn update-members"/)
+        assert.match(autoHtml, /aria-label="更新 127.0.0.1:8765 的成员"/)
+        assert.match(autoHtml, /class="table-action-btn update-members"/)
         assert.doesNotMatch(autoHtml, /当前分组设置|删除当前分组|编辑分组 测试分组|删除分组 测试分组/)
         const remove = autoHtml.match(/<button\b[^>]*aria-label="移除 Example linked account 的本地记录"[^>]*>/)?.[0]
         assert.ok(remove)

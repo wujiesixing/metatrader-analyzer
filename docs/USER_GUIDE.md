@@ -1,0 +1,234 @@
+# MetaTrader Analyzer user guide
+
+[Project home](../README.md) · [简体中文](USER_GUIDE_zh.md)
+
+Analyze MetaTrader 4 and MetaTrader 5 trade history in your browser. Your trade history, account settings, and strategy rules are saved in that browser.
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Import a report](#import-a-report)
+- [Connect MT4/MT5](#connect-mt4mt5)
+  - [Set up MetaTrader Analyzer Bridge](#set-up-metatrader-analyzer-bridge)
+  - [Set up the MT4 reader](#set-up-the-mt4-reader)
+  - [Set up the MT5 connection](#set-up-the-mt5-connection)
+  - [Start terminals automatically at sign-in](#start-terminals-automatically-at-sign-in)
+  - [Read accounts in the browser](#read-accounts-in-the-browser)
+  - [How automatic HTTPS works](#how-automatic-https-works)
+  - [Run the Python script](#run-the-python-script)
+- [Refresh a linked account](#refresh-a-linked-account)
+- [Terminal status and email alerts](#terminal-status-and-email-alerts)
+- [Back up and restore data](#back-up-and-restore-data)
+- [Analyze trades](#analyze-trades)
+  - [Group and compare strategies](#group-and-compare-strategies)
+  - [How statistics are calculated](#how-statistics-are-calculated)
+- [License](#license)
+
+## Quick start
+
+Open the app and choose how to add your trade history. [MetaTrader Analyzer](https://wujiesixing.github.io/metatrader-analyzer/)
+
+- **You have a report or want to export one.** Start with [Import a report](#import-a-report).
+- **MT4 or MT5 is running on this computer or a Windows VPS.** Select **Connect MT4/MT5** and follow the [MetaTrader Analyzer Bridge setup](#connect-mt4mt5).
+
+The app selects the data you just loaded. In the sidebar, open **Account overview** for a summary or **Trades** to check the individual records. Use **Analysis data** to switch between saved reports and terminal accounts.
+
+## Import a report
+
+1. Export the account history or strategy test you want to analyze from your desktop terminal.
+   - **MT4**. Open **View → Terminal → Account History**. Right-click the list, select **All History** or a date range, then choose **Save as Report** or **Save as Detailed Report** to save an HTML file. [MT4 account history reports](https://www.metatrader4.com/en/trading-platform/help/overview/terminal/terminal_account_history)
+   - **MT5**. Open **View → Toolbox → History**. Right-click to set the date range and use **Report** to save HTML or Excel where available. [MT5 history reports](https://www.metatrader5.com/en/terminal/help/trading_advanced/history_report)
+   - **Strategy Tester**. After a single backtest, save the MT4 results or report as HTML. For MT5, use the test results to export a `ReportTester` file in HTML or Excel. [MT4 testing results](https://www.metatrader4.com/en/trading-platform/help/autotrading/tester/tester_results) · [MT5 strategy testing](https://www.metatrader5.com/en/terminal/help/algotrading/testing)
+2. On MetaTrader Analyzer, select **Import report**, then choose or drop in the file. The app accepts `.xlsx`, `.xls`, `.csv`, `.html`, and `.htm`.
+3. When the dialog closes, open **Trades** to verify your records. Imported files carry an **Imported report** label under **Analysis data**. An identifiable account report updates its previous import on reimport and keeps that entry's strategy rules. A bridge connection for the same account has its own entry. Reports without both the broker server and account number are saved as separate entries.
+
+Strategy tester reports appear under **Analysis data** as separate entries marked **MT4 Backtest** or **MT5 Backtest**. The label stays with Excel exports and JSON backups when you import them again.
+
+For a spreadsheet you prepared yourself, use **Download template** in the import dialog and keep its headers. Include the time (`Time` or open and close times), instrument (`Symbol`), side (`Type`, such as `buy` or `sell`), and `Profit`. Order number, volume, costs, Magic, comment, and prices are optional. The importer uses the first recognized worksheet.
+
+## Connect MT4/MT5
+
+### Set up MetaTrader Analyzer Bridge
+
+1. On the website, select **Connect MT4/MT5** and download MetaTrader Analyzer Bridge for the computer running the terminal. On Windows x64, open the downloaded EXE in the same Windows session as the terminals.
+2. In **MT4/MT5 terminals**, check each terminal you want to share. Use the checkbox in the first column header to select or clear the list. Closed terminals can be selected in advance. On a remote bridge, the account becomes available on the website after the terminal starts and MetaTrader Analyzer Bridge verifies the signed-in account. To add a missing installation, select **Add terminal** and choose `terminal.exe` for MT4 or `terminal64.exe` for MT5. Use a separate installation folder for each running terminal.
+3. Set **Bridge address (domain / IP)** and **Port**. The address identifies the computer running MetaTrader Analyzer Bridge and must be reachable from the viewing browser. **HTTPS certificate** appears for remote addresses.
+
+   | Browser location | Bridge address | Port | HTTPS certificate |
+   | --- | --- | --- | --- |
+   | Same computer as the terminal | `localhost`, `127.0.0.1`, or blank | `8765` or blank | No setup needed |
+   | Another computer, such as a Windows VPS | The reachable domain or IP of the computer running MetaTrader Analyzer Bridge | A free port, for example `8443` | **Automatic (Let's Encrypt)** or **Existing PEM files** |
+
+4. Under **Allowed website addresses**, enter the address you open to use MetaTrader Analyzer. Separate multiple addresses with commas. Use `*` by itself to allow requests from any website. A valid pairing code is still required. List only the websites you use for tighter access control.
+5. Select **Start bridge** in the upper-right corner of the **Connection** panel, next to its title. Follow any Windows firewall prompt and, for automatic HTTPS, accept the Let's Encrypt subscriber agreement. The bridge port has its own guidance below **Port**. For remote access, also allow that port in your VPS firewall or router. The automatic certificate option shows the public TCP `80` requirement for verification.
+
+The bridge matches the website's scheme, host and port. Pages at the same origin share one entry. The published build fills in the live website address.
+
+MetaTrader Analyzer Bridge automatically generates a pairing code on first use, protects it for the current Windows user, and reuses it across restarts. To replace it, stop the bridge and select **Reset** next to **Pairing code**. [Windows Data Protection API](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)
+
+| Platform | Open MetaTrader Analyzer Bridge |
+| --- | --- |
+| Windows x64 | Double-click the downloaded `.exe`. It includes Python and the bridge dependencies. |
+| macOS (Wine preview) | Extract the downloaded ZIP and open `MetaTraderAnalyzerBridge.command`. Use a 64-bit Wine environment that runs your terminals. |
+| Linux (Wine preview) | Extract the downloaded `.tar.gz`. Run `MetaTraderAnalyzerBridge.desktop` or `MetaTraderAnalyzerBridge.sh` as a program in the same 64-bit Wine prefix as your terminals. |
+
+The launcher selects the standard MT5 prefix when both prefixes are installed. To connect to MT4 in a separate prefix, or use a custom Wine installation, set `WINEPREFIX` and `METATRADER_ANALYZER_BRIDGE_WINE`. [MT4 for macOS](https://www.metatrader4.com/en/trading-platform/help/userguide/install_mac) · [MT4 for Linux](https://www.metatrader4.com/en/trading-platform/help/userguide/install_linux) · [MT5 for macOS](https://www.metatrader5.com/en/terminal/help/start_advanced/install_mac) · [MT5 for Linux](https://www.metatrader5.com/en/terminal/help/start_advanced/install_linux)
+
+**Download safety**  Edge may flag an uncommon download based on its reputation. If Defender detects a Trojan or blocks a threat, stop the installation and leave the file quarantined or removed. Do not restore it or disable protection. Report the detection name, time, download URL and version to the maintainer. Keep account details, pairing codes and VPS information private. [Microsoft Protection History](https://support.microsoft.com/en-us/windows/security/windows-security/protection-history-in-the-windows-security-app) · [Submit a detection for review](https://learn.microsoft.com/defender-xdr/submission-guide)
+
+**Start at sign-in**, **Minimize to tray**, and **Check for updates at startup** are enabled by default. Turn on **Start selected MT4/MT5** to open the selected terminals that are closed when you open MetaTrader Analyzer Bridge or select **Start bridge**. Each terminal loads its saved settings and sign-in.
+
+The bridge starts in the stopped state on first use. Later launches restore the last successful start or explicit stop, including at sign-in. With **Minimize to tray** enabled, the icon is available as soon as MetaTrader Analyzer Bridge opens, whether the bridge is running or stopped. Minimizing or closing the window sends it to the tray. Choose **Exit** from the tray menu to quit MetaTrader Analyzer Bridge and keep the saved bridge state for the next launch.
+
+Select **Check for updates** at the bottom right of the desktop app at any time, even after choosing **Later** or disabling startup checks. Select **Update now** to download the new executable. The app verifies its SHA-256 against the download manifest, replaces the executable in place and restarts. If startup fails, the updater attempts to restore the previous executable. On Wine, the existing launcher continues to use the same prefix. A matching checksum confirms that the download matches the manifest. It cannot establish that the file is safe.
+
+For version 1.1.0 or earlier, download the current package, exit the old app from the tray, and open the new one to get in-app updates. Update the standalone Python script and source checkout manually. A second launch of the desktop app brings the existing window forward. After manually moving the executable, open it from its new location and start the bridge to update the sign-in path.
+
+### Set up the MT4 reader
+
+1. Check the MT4 terminal in **MT4/MT5 terminals**. The bridge installs its bundled reader when it can identify that terminal's data folder. If it asks for a folder, click **MT4 reader setup** and choose the MT4 terminal if prompted. MT4 shows its current data folder under **File → Open Data Folder**. [MT4 data folders](https://www.metatrader4.com/en/trading-platform/help/userguide/start_comm)
+2. In each MT4 terminal you want to share, refresh **Navigator → Indicators** and manually attach **MetaTraderAnalyzerReader** to one chart on first use. Follow this step whether you opened the terminal yourself or the bridge started it. [MT4 custom indicators](https://www.metatrader4.com/en/trading-platform/help/autotrading/custom_indicators/custom_indicators_setup)
+3. Sign in to the account you want to share. Under **Account History**, select **All History** for the full history available to the terminal. Leave the reader chart and terminal open while reading the account. [MQL4 history scope](https://docs.mql4.com/en/trading/ordershistorytotal)
+
+The MT4 reader is a read-only indicator. It sends a local heartbeat so the bridge can check whether the reader is active and the broker is connected. It reads trade history on demand from the terminal.
+
+### Set up the MT5 connection
+
+In each MT5 terminal you want to share, open **Tools → Options → Community**, enable **Python integration**, and select **OK**. The bridge uses this interface to read the current account and its history. Read-only access works with **Disable automatic trading through the external Python API** enabled under **Expert Advisors**. [MT5 platform settings](https://www.metatrader5.com/en/terminal/help/startworking/settings#community) · [MT5 Python interface](https://www.mql5.com/en/docs/python_metatrader5)
+
+If the bridge still cannot read a running MT5 terminal after you apply the setting, reopen that terminal when it is safe to restart it. Sign in to the account you want to share, then select **Get terminal accounts** again in the browser.
+
+### Start terminals automatically at sign-in
+
+1. On the computer running the terminals, sign in to the accounts you want available and save the login details in the terminal if you want the terminals to sign in automatically.
+2. In MetaTrader Analyzer Bridge, check those terminals. Enable **Start at sign-in** and **Start selected MT4/MT5**.
+3. Select **Start bridge** once to save the selection and register startup. At the next Windows sign-in, MetaTrader Analyzer Bridge starts any selected terminals that are closed and restores the saved bridge state. Leave the bridge running when you quit MetaTrader Analyzer Bridge if you want it to start at the next sign-in. Wait for the terminals to connect before choosing an account in the browser.
+
+If Windows Task Scheduler and MetaTrader Analyzer Bridge both start the same terminal installation at sign-in, both can see it as stopped and try to start it. To keep the existing task, clear **Start selected MT4/MT5** in MetaTrader Analyzer Bridge and keep **Start at sign-in** enabled. MetaTrader Analyzer Bridge can start first and discover the terminal when the scheduled task opens it in the same Windows session.
+
+### Read accounts in the browser
+
+1. Open **Connect MT4/MT5**. Enter the bridge's **Domain / IP** and **Port** in the corresponding fields. For the same computer, the form starts at `127.0.0.1` and `8765`. If the browser asks for permission to access the local network, allow it for this site. [Chrome local network access](https://developer.chrome.com/blog/local-network-access)
+2. Copy the bridge's **Pairing code** into the website and select **Get terminal accounts**. The browser saves accounts in terminal order and creates an automatic group for a connection with **two or more distinct accounts**. This step fetches live metrics only. It does not download trade history.
+3. Use **Analysis data** in the sidebar to switch between groups, accounts, and reports. To add accounts from another bridge, repeat these steps with its address and pairing code.
+
+Accounts already identified by the bridge can appear while their terminals are offline. To discover a missing account, start its terminal, sign in, and get the accounts again. For MT4, first make sure the reader is attached to a chart.
+
+**Remember pairing code** is on by default. The browser stores codes per address and port after successful pairing. Clear the checkbox to erase the saved code and keep using it in the current page session, or select **Remove connection** to clear the saved connection. MetaTrader Analyzer Bridge reads the selected terminals and their history. Sign in and change accounts directly in the terminal. A remote terminal stays bound to the first verified account after selection. After changing accounts in that terminal, clear its checkbox and select it again to bind the new account.
+
+The website identifies each connected account by **platform (MT4 or MT5), broker server, and account number**. The same account on multiple terminals or bridges shares one history, display name, and set of strategy rules. Imported reports remain separate.
+
+Manage accounts and groups in **Settings → Data & groups**. Both types of groups can have their own rules under **Strategies**. These rules apply only in the group view.
+
+- **Automatic groups** follow a single connection. You cannot manually rename, edit or delete them. After changing terminal selections or rebinding an account, select **Get terminal accounts** in **Connect MT4/MT5** or **Update members** beside the group in **Settings → Data & groups**. Both actions show how many accounts were added or removed. Routine status, account and trade history refreshes leave membership unchanged. Removing a connection removes its automatic group and keeps account histories and manual groups.
+- **Manual groups** can combine accounts from different connections, statements and backtests. An account can belong to several groups. You can rename a manual group, change its members or delete the group while keeping the underlying data.
+- **Clear data** clears a linked account's history and keeps its connection, settings and strategy rules. If there is no history, **Remove local record** deletes the account's local settings and rules and removes it from groups after confirmation. The terminal selection stays unchanged. Getting terminal accounts again restores selected accounts to the list and their automatic group.
+- **Delete** removes an imported report or an account no longer shared by any connection, including its local data.
+
+### How automatic HTTPS works
+
+MetaTrader Analyzer Bridge needs no certificate at a loopback address such as `localhost` or `127.0.0.1`. MetaTrader Analyzer can still open from its usual HTTPS website. For an address reached from another device, MetaTrader Analyzer Bridge uses HTTPS. In automatic mode, Python `cryptography` generates the P-256 private key and certificate signing request on the bridge computer. The Python `acme` client requests issuance and renewal from Let's Encrypt via HTTP-01 on public TCP `80`. Let's Encrypt issues and renews certificates for free. Public IP certificates last 160 hours. The private key stays on the bridge computer. [How Let's Encrypt works](https://letsencrypt.org/how-it-works/) · [HTTP-01 verification](https://letsencrypt.org/docs/challenge-types/#http-01-challenge) · [IP certificates](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability/)
+
+For **Existing PEM files**, select a browser-trusted certificate chain for the address and its matching private key. MetaTrader Analyzer Bridge reloads renewed files at those paths. Trade data goes directly from MetaTrader Analyzer Bridge to your browser, where analysis and saved history stay.
+
+Connections through `localhost` or `127.0.0.1` need no inbound firewall rule. On Windows, MetaTrader Analyzer Bridge can allow its executable on the configured remote bridge port. With automatic HTTPS, it also allows TCP `80` for issuance and renewal. Permission may be needed when you change the bridge port, move the executable, or upgrade it.
+
+With Wine, remote access uses the host's firewall. On macOS, allow incoming connections for Wine if prompted. On Linux, allow the bridge port in the active firewall, and TCP `80` if you use automatic certificates. If your system restricts Wine from listening on TCP `80`, you can forward public TCP `80` to a free unprivileged port on the host and start the launcher with `METATRADER_ANALYZER_BRIDGE_HTTP01_PORT` set to that port. [macOS firewall](https://support.apple.com/guide/mac-help/block-connections-to-your-mac-with-a-firewall-mh34041/mac) · [Linux privileged ports](https://docs.kernel.org/networking/ip-sysctl.html#ip-variables)
+
+### Run the Python script
+
+For MT4, the script installs its bundled reader when it can identify the data folder. Once installed, manually attach **MetaTraderAnalyzerReader** to one chart for first-time setup. If installation needs to be done manually, download **MT4 reader** from the connection dialog and place it in the terminal's `MQL4/Indicators` folder. [MT4 reader setup](#set-up-the-mt4-reader)
+
+Download **Python script** from **Connect MT4/MT5** and open PowerShell in the download folder. Use 64-bit Python 3.13 on Windows, as used for the packaged bridge. The script listens on `127.0.0.1:8765`. Replace `VERSION` with the version in the downloaded filename and use your own terminal paths. Repeat `--terminal` for additional terminals or `--origin` for additional allowed websites. Use the pairing code printed on first launch to connect from the website. The script reuses its code on later launches. Use `--reset-pairing-code` to replace it.
+
+```powershell
+python -m pip install MetaTrader5==5.0.6231 uvicorn==0.55.0
+python .\MetaTraderAnalyzerBridge.py --terminal "C:\Program Files (x86)\MetaTrader 4\terminal.exe" --terminal "C:\Program Files\MetaTrader 5\terminal64.exe"
+```
+
+## Refresh a linked account
+
+Both automatic updates are enabled by default. In **Settings → Auto-refresh & notifications**, change each interval or turn either update off. Your browser remembers these preferences.
+
+| Update | Default interval | Minimum interval | Scope |
+| --- | --- | --- | --- |
+| Account data | 60 seconds | 30 seconds | All saved bridges and their selected terminals, including status, balance, equity, and floating P/L |
+| Trade history | 10 minutes | 1 minute | The current linked account or linked members of the current group, including open positions |
+
+Scheduled updates pause while the tab is hidden or the connection or import dialog is open. Imported reports stay unchanged. The refresh icons at the top of the page work even when automatic updates are off.
+
+Getting accounts reads live metrics only. Switching accounts or groups shows saved history. Different bridges can sync in parallel. Each bridge processes group members one at a time.
+
+- **Manual refresh** reads all available trade history. Hover over the history refresh icon to see the last sync and last full sync.
+- **Automatic refresh** reads the full history on the first sync and on the first scheduled sync at least 24 hours after the last full read. Between full reads, it rechecks the 24 hours before the latest saved history event, reads newer records and replaces open positions. Older corrections that leave totals and balances unchanged may only appear after a full read.
+- **Validation** checks the account, time range, ticket IDs, record counts and opening balance. MT5 counts orders and deals separately. MT4 counts closed trades and cash or credit entries, excluding cancelled pending orders. If an incremental merge fails validation, the site requests one full read. An account mismatch, older snapshot or unexpectedly shorter full history leaves the saved data and strategy rules intact. Check the terminal's history range and select **All History** before retrying.
+
+Use the latest website, bridge and reader together. For MT4, update the reader through **MT4 reader setup**, remove the old indicator from the chart and manually attach the new one. After restoring a backup or changing terminals, the next sync reads the full history.
+
+## Terminal status and email alerts
+
+**In the desktop app**, MetaTrader Analyzer Bridge checks selected terminals while the app is open, including in the tray and while the bridge server is stopped. The terminal list shows whether each terminal is running, connected to its broker, signed in, and readable. A remote terminal also shows when its current account differs from the one registered with the bridge. If a running MT5 terminal has a read issue, check [the MT5 connection settings](#set-up-the-mt5-connection). For an inactive MT4 reader, use **MT4 reader setup**, then manually attach the current reader to one chart. Remove the older copy from the chart first if one is attached.
+
+**In the browser**, **Get terminal accounts** can show an issue for a checked terminal before its account is available. When account auto-refresh is on and the tab is visible, the site checks all saved bridges and their selected terminals concurrently at the configured interval, displaying all bridge, terminal, and account warnings flat without hiding offline bridges. Warnings clear on recovery or when you uncheck the terminal in the bridge. Status checks and live account updates run separately from trade history refresh.
+
+**Email alerts** are optional and keep working when the browser is closed. Keep the desktop app open to monitor the selected terminals.
+
+1. Under **Startup and behavior**, check **Send email on terminal issues** to the left of **Start selected MT4/MT5**. The **Email alerts** window opens.
+2. Enter your mail provider’s SMTP host, port and encryption mode, along with the sender and recipient addresses. If your provider requires authentication, enter the SMTP username and app password.
+3. Select **Send test email** and check the recipient’s inbox. Select **Save** to enable alerts. Selecting **Cancel** or closing the settings window leaves alerts off.
+
+Uncheck **Send email on terminal issues** to turn off alerts and keep the saved settings. Check it again to review the saved settings, then select **Save** to turn alerts back on.
+
+The app password is encrypted under the Windows user account or Wine profile. The bridge tracks each terminal separately and can group notifications in one email.
+
+- A problem must persist in the same category for at least 1 minute. The next check confirms it before sending one email per category until recovery. Brief problems remain visible in the app.
+- After a successful alert, the bridge sends one recovery email once the terminal has been healthy for 1 continuous minute. Another fault restarts the recovery timer. A “Checking” status interrupts either timer.
+- Unchecking a terminal stops monitoring and clears its alert state. After an email failure, the bridge waits 5 minutes and checks the current state before retrying.
+
+## Back up and restore data
+
+Under **Settings → Backup and restore**, **Back up current data** exports the selected entry. When you have several saved entries, **Back up all data** exports them in one JSON file. The file includes trades, cash movements, strategy rules, account settings, and bridge associations. Pairing codes are stored separately from backups. Use your pairing code to reconnect after moving to another browser or site address.
+
+Select **Restore backup** to recover an earlier single-entry backup or a current JSON backup. The app validates the file and asks before replacing matching entries. Entries absent from the backup remain available.
+
+## Analyze trades
+
+- Chinese and English report headers are supported. HTML reports are decoded locally and times are displayed as exported.
+- MT4 history uses closed market orders for trade statistics and reads cash movements separately. MT5 uses closed positions for trade statistics. MT5 deals and orders supply opening comments, balance changes and cash flows. When a report has only deals, opening and closing deals reconstruct positions and combine partial closes. An exit deal without its opening record still contributes its reported result. Its position side is inferred from the close. Unknown opening details and the closed volume of an unmatched reversal are left blank.
+- Use **Account overview**, **Trades**, **Cash movements**, **Performance**, and **Correlation** to analyze the loaded account. Filters cover dates, instruments, strategies, direction and weekday.
+- Export filtered trades as Excel with the original trade comment and resolved strategy in separate columns. Print the report or save it as a PDF. In **Settings → Data & groups**, delete individual reports or clear trades for linked accounts. Clearing a linked account keeps its entry, connection, settings, and strategy rules. Use **Refresh trade history** to load its trades again. **Clear all data** applies each action to the corresponding entries.
+
+The importer matches historical position tickets to opening orders for strategy comments. Closing stop-loss and take-profit comments are excluded from strategy matching. Magic stays blank when it is absent from the source.
+
+### Group and compare strategies
+
+1. In **Strategies**, enter a name and open **Comment prefix**. Search for opening comments and select one or more matches. **Select all results** selects the displayed matches. Choose **Done**, then **Save rule**.
+2. In **Correlation**, use **Start date** and **End date** to select an inclusive date range. **Net P&L** filters by close date. **Opening overlap** filters by confirmed opening date and includes open positions. **Instruments** and **Strategy** support multiple selections and narrow each other's options. Leave a filter empty to include all available values. Choose a grouping by strategy, instrument, or both. Use **Reset correlation settings** to restore the defaults.
+3. **Net P&L** starts with Spearman, daily aggregation, and **5** shared periods. **Minimum shared periods** accepts **3 or more** for Spearman and Pearson. For **P&L direction**, **Minimum comparable periods** accepts **1 or more**. Press Enter or leave the field to recalculate.
+4. Hover over a cell to see how many periods the two groups share. Drag the handles on the color scale to show cells within a selected range. The limits and matrix cells use the same precision, with up to two decimal places for coefficients and one for percentages. Scroll horizontally or vertically inside a large matrix to see more groups. If the chart has no results between groups, check the message above it for too few groups, insufficient shared periods, or constant P&L. Select **Calendar week** or **Calendar month** to compare longer periods.
+5. For opening times, select **Opening overlap** and set the **Opening window** to 1, 5 or 15 minutes, 1 or 4 hours, or 1 day. The separate **Minimum windows per group** field starts at 30 and accepts any positive whole number.
+
+### How statistics are calculated
+
+- Net P&L adds signed commission, swap and fees to trade profit. Profit factor divides gains on profitable closed trades by the absolute losses on losing trades. Maximum drawdown and recovery factor use the closed-trade P&L curve. This keeps deposits, withdrawals and unrealized losses out of the trade drawdown.
+- The account balance chart uses the reported ledger or reconstructs settled balance from bridge deals and the current balance. Credit remains separate. For return calculations, the selected date range starts with the preceding balance and the return index compounds period returns after removing external deposits and withdrawals. Interest, commissions and other settled adjustments affect balance returns. This series measures settled balance, while the equity snapshot includes unrealized P&L. The monthly average is compounded over the calendar months spanned.
+- Sharpe uses cash-flow-adjusted daily balance returns when the account ledger is available. Instrument, strategy, side and weekday filters use the selected closed trades. Their daily P&L is divided by the preceding balance on the trade curve, as it is for reports without a ledger. Idle weekdays within the sample contribute zero. The calculation uses population standard deviation, zero risk-free rate and √252 annualization. Undefined ratios appear as a dash.
+- The P&L matrix sums closed-trade net P&L using the report's close dates, by day, calendar week (Monday to Sunday), or calendar month. Each pair uses periods in which both groups closed trades, including periods with zero net P&L from trades. Insufficient overlap and constant series appear as a dash.
+- Spearman ranks each group's net P&L on the paired periods and uses average ranks for ties. Pearson compares the linear relationship between the original net P&L sums. [NIST on Spearman](https://www.itl.nist.gov/div898/software/dataplot/refman2/ch2/rankcorr.pdf) · [R on pairing and ranking](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/cor.html) · [SciPy on Pearson](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.pearsonr.html)
+- **P&L sign agreement** is the percentage of paired periods when both groups made a profit or both made a loss. Periods with zero net P&L in either group are excluded. A single comparable period gives 0% or 100% for that period. A high percentage can also reflect frequent profits or losses in both groups. Both amount correlations use all matched net P&L, including gains, losses and breakeven amounts.
+- With only two paired observations, both Pearson and Spearman necessarily give a coefficient of magnitude one when both series vary. The app marks displayed results based on fewer than 30 periods as exploratory. [SciPy on the two-observation Pearson case](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.pearsonr.html)
+
+- **Opening overlap** compares the opening times of imported closed and currently open positions. Fixed windows use the report clock. The choices are 1, 5, or 15 minutes, 1 or 4 hours, and 1 calendar day. The default is 5 minutes. Each pair is compared over the intersection of its groups' known opening date ranges. Each group contributes at most once per window. After each group meets the selected minimum active windows, the score is matching windows divided by windows active in either group. [Jaccard similarity](https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.distance.jaccard.html) · [MQL5 chart periods](https://www.mql5.com/en/docs/constants/chartconstants/enum_timeframes)
+- In Opening overlap, **Include opposite directions** is on by default. Openings in the same window count as a match. Turn it off to require at least one shared opening direction in that window. The denominator stays the number of windows active in either group. The chart reports timestamp coverage and skips records with ambiguous opening times. [MQL5 deal timestamps and entry types](https://www.mql5.com/en/docs/constants/tradingconstants/dealproperties)
+
+Currency selection changes display units.
+
+## License
+
+This project's original code and documentation are licensed under the [MIT License](../LICENSE). Third-party components are subject to their own licenses.
+
+When redistributing the original project, a modified version, or a substantial portion, include the MIT license text and retain the copyright notice. To credit the original project, use **MetaTrader Analyzer by wujiesixing** with the [project website](https://wujiesixing.github.io/metatrader-analyzer) and the [GitHub repository](https://github.com/wujiesixing/metatrader-analyzer).
+
+---
+
+[Developer guide](DEVELOPMENT.md)

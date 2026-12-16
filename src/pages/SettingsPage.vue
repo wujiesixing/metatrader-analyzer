@@ -2,7 +2,7 @@
 import { translate } from "../i18n.ts"
 
 import { computed, ref, watch } from 'vue'
-import { Upload, Download, Trash2, Plus, Pencil, Check, Layers3, Cable, Eraser } from 'lucide-vue-next'
+import { Upload, Download, Trash2, Plus, Pencil, Check, Layers3, RefreshCw, Eraser } from 'lucide-vue-next'
 import AppSelect from '../components/AppSelect.vue'
 import CompactValue from '../components/CompactValue.vue'
 import {
@@ -23,11 +23,12 @@ const {
   restoreBackup,
   backupCount,
   savedAccounts,
-  savedGroups,
+  settingsGroups: savedGroups,
   groupEligibleAccounts,
   isGroupView,
   activeGroup,
-  openTerminalConnection,
+  refreshGroupMembers,
+  updatingGroupId,
   createGroup,
   updateGroup,
   deleteGroup,
@@ -215,7 +216,7 @@ function commitNumberInput(event: KeyboardEvent) {
       <div>
         <h2 id="saved-data-heading">{{ translate('数据与分组') }}</h2>
         <p class="panel-lead">
-          {{ translate('自动组随连接同步。手动组可自由组合账户和报告，删除分组不会删除数据。') }}
+          {{ translate('自动组仅在获取终端账户或更新成员时同步。手动组可自由组合账户和报告。') }}
         </p>
       </div>
       <div class="saved-data-header-actions">
@@ -258,10 +259,11 @@ function commitNumberInput(event: KeyboardEvent) {
           >
             <td>
               <div class="archived-account-cell">
-                <button type="button" class="member-link-button" @click="switchAccount(group.id)">
+                <button v-if="group.memberCount" type="button" class="member-link-button" @click="switchAccount(group.id)">
                   <Layers3 :size="14" aria-hidden="true" />
                   <b>{{ group.name }}</b>
                 </button>
+                <b v-else>{{ group.name }}</b>
                 <span class="tag">{{ translate(group.bridgeAddress ? '自动组' : '手动组') }}</span>
                 <span v-if="group.current" class="tag">{{ translate('当前') }}</span>
               </div>
@@ -281,13 +283,14 @@ function commitNumberInput(event: KeyboardEvent) {
               <div v-if="group.bridgeAddress" class="table-actions-group">
                 <button
                   type="button"
-                  class="table-action-btn"
-                  :title="translate('管理连接')"
-                  :aria-label="translate('管理连接 {host}', { host: endpointHost(group.bridgeAddress) })"
+                  class="table-action-btn update-members"
+                  :aria-label="translate('更新 {host} 的成员', { host: endpointHost(group.bridgeAddress) })"
+                  :aria-busy="updatingGroupId === group.id"
                   :disabled="busy"
-                  @click="openTerminalConnection(group.bridgeAddress)"
+                  @click="refreshGroupMembers(group.id)"
                 >
-                  <Cable :size="15" />
+                  <RefreshCw :size="14" :class="{ spin: updatingGroupId === group.id }" aria-hidden="true" />
+                  {{ translate('更新成员') }}
                 </button>
               </div>
               <div v-else class="table-actions-group">

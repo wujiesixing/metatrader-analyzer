@@ -1,6 +1,6 @@
 # MetaTrader Analyzer developer guide
 
-[简体中文](DEVELOPMENT_zh.md) · [User guide](../README.md)
+[简体中文](DEVELOPMENT_zh.md) · [User guide](USER_GUIDE.md)
 
 ## Contents
 

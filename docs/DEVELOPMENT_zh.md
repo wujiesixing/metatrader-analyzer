@@ -1,6 +1,6 @@
 # MetaTrader Analyzer 开发手册
 
-[English](DEVELOPMENT.md) · [使用指南](../README_zh.md)
+[English](DEVELOPMENT.md) · [使用指南](USER_GUIDE_zh.md)
 
 ## 目录
 

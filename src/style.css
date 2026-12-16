@@ -506,6 +506,15 @@ ul.terminal-warnings {
 .table-action-btn.danger {
   color: #d97a86;
 }
+.table-action-btn.update-members {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  padding: 0 8px;
+  color: var(--accent);
+  font-size: 13px;
+}
 .table-action-btn.danger:hover:not(:disabled) {
   color: #ff99a4;
   background: rgba(237, 113, 128, 0.14);
