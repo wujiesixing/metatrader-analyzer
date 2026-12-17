@@ -84,7 +84,10 @@ def write_licenses(target, packages):
 def standalone_script(profile):
     source = (LOCAL / "standalone.py").read_text(encoding="utf-8")
     modules = json.loads((LOCAL / "standalone_modules.json").read_text(encoding="utf-8"))
-    shared = "\n\n".join(re.sub(r"(?m)^from bridge\..*\n", "", (BRIDGE / module).read_text(encoding="utf-8"))
+    # Shared modules are inlined. Remove the whole local import, including
+    # parenthesized names on subsequent lines, as in vite.config.ts.
+    local_import = re.compile(r"^from bridge\.[\w.]+ import (?:\([^)]*\))?[^\n]*\n", re.MULTILINE)
+    shared = "\n\n".join(local_import.sub("", (BRIDGE / module).read_text(encoding="utf-8"))
                          for module in modules)
     script, replacements = re.subn(
         r"(?ms)^# Shared bridge imports for the source checkout\.\n.*?^# End shared bridge imports\.\n",
@@ -198,6 +201,10 @@ def main():
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="metatrader-analyzer-bridge-build-") as temp:
         build = Path(temp)
+        script = build / packages["python"]
+        script.write_text(standalone_script(args.profile), encoding="utf-8")
+        # Exercise imports and the CLI before publishing any of the four files.
+        subprocess.run([sys.executable, str(script), "--help"], cwd=build, stdout=subprocess.DEVNULL, check=True)
         executable = build_executable(build, args.profile)
         launchers = LOCAL / "launchers"
         launcher = (launchers / "wine-launcher.sh").read_text(encoding="utf-8").encode("utf-8")
@@ -208,7 +215,6 @@ def main():
         write_mac(build / packages["mac"], shared + [(f"{BRIDGE_FILE_STEM}.command", launcher, 0o755)])
         write_linux(build / packages["linux"], shared + [(f"{BRIDGE_FILE_STEM}.sh", launcher, 0o755),
                                                        (f"{BRIDGE_FILE_STEM}.desktop", desktop, 0o755)])
-        (build / packages["python"]).write_text(standalone_script(args.profile), encoding="utf-8")
         for platform, name in packages.items():
             source = executable if platform == "windows" else build / name
             temporary = target / (name + ".tmp")

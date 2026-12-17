@@ -207,6 +207,15 @@ Select **Restore backup** to recover an earlier single-entry backup or a current
 
 The importer matches historical position tickets to opening orders for strategy comments. Closing stop-loss and take-profit comments are excluded from strategy matching. Magic stays blank when it is absent from the source.
 
+### Pending prices and slippage
+
+In **Trades**, filter by entry type or slippage. Either side can match, so a trade can have both favorable and adverse slippage. Hover over a slippage value to see its reference price. Excel exports include these fields.
+
+- For a buy, subtract the fill from the reference. For a sell, subtract the reference from the fill. Use the actual deal direction for exits. Positive is favorable. A buy stop at 4000 filled at 4000.35 has −35 points of slippage when one point equals 0.01.
+- Stops and limits use their order price. Stop limits use the limit price after activation. Market orders need an explicit requested price. Stop loss and take profit need a confirmed trigger and matching price. MT4 statements and bridge history typically lack the original pending price. MT4 tester reports can supply matching placement, modification and fill events. A dash means the reference or fill is unavailable.
+- **Performance → Execution quality** follows the page filters. A trade qualifies for coverage if either side can be measured. Entry and exit count independently. Partial fills are weighted by volume. A missing reference excludes that entire side. Confirmed zero slippage counts in means and percentages. Month and hour use the reported closing time.
+- Each symbol is calculated separately. When point sizes are unavailable or inconsistent, results use price differences. Estimated cash impact uses volume, tick size and tick value at sync time. Historical conversion rates may differ. Totals exclude missing amounts and never combine currencies. Slippage is already reflected in fills and does not change reported net P&L.
+
 ### Group and compare strategies
 
 In **Strategy**, **Active strategies** shows rules assigned directly to the selected account or group, plus global rules. **Other strategies** lists the rest. Each rule appears once. Empty tables are hidden. In a group view, group rules take priority, followed by member account rules and then global rules.

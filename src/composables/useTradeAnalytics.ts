@@ -2,6 +2,7 @@ import { computed, ref, watch } from 'vue'
 import type { Ref } from 'vue'
 import { language, translate } from '../i18n.ts'
 import type { WorkspaceState, KpiItem, StrategyRule, Trade } from '../types/trading.ts'
+import { matchesExecution } from '../lib/analytics/slippage.ts'
 import { metrics, monthlyPnlHeatmap } from '../lib/analytics/statistics.ts'
 import { classifyWithRules } from '../lib/analytics/strategyRules.ts'
 import {
@@ -357,9 +358,10 @@ export function useTradeAnalytics(
   const orderedTrades = computed(() => [...filtered.value].sort((a, b) => b.time.localeCompare(a.time)))
   const tableTrades = computed(() => {
     const keyword = search.value.toLowerCase()
-    return keyword ? orderedTrades.value.filter((t) =>
-      `${t.id} ${t.symbol} ${t.strategy} ${t.comment} ${t.sourceAccountName ?? ''}`.toLowerCase().includes(keyword),
-    ) : orderedTrades.value
+    const scope = filters.value
+    if (!keyword && !scope.orderKind && !scope.slippage) return orderedTrades.value
+    return orderedTrades.value.filter((t) => matchesExecution(t, scope) && (!keyword ||
+      `${t.id} ${t.symbol} ${t.strategy} ${t.comment} ${t.sourceAccountName ?? ''}`.toLowerCase().includes(keyword)))
   })
   const pageCount = computed(() =>
     Math.max(1, Math.ceil(tableTrades.value.length / 20)),

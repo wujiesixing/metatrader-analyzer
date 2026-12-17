@@ -10,7 +10,7 @@ import type {
   StorageAdapter,
   TradeFilters,
 } from '../types/trading.ts'
-import { minimumSharedPeriods, openingWindowChoices } from '../types/trading.ts'
+import { executionKinds, minimumSharedPeriods, openingWindowChoices } from '../types/trading.ts'
 import { defaultCorrelationOptions } from '../lib/analytics/statistics.ts'
 import { defaultOpeningOverlapOptions } from '../lib/analytics/openingOverlap.ts'
 import { isRecord } from '../lib/workspaceValidation.ts'
@@ -62,6 +62,8 @@ export function emptyTradeFilters(): TradeFilters {
     strategies: [],
     direction: '',
     weekday: '',
+    orderKind: '',
+    slippage: '',
     accounts: [],
   }
 }
@@ -131,6 +133,8 @@ function parseTradeFilters(value: unknown): TradeFilters {
     strategies: stringList(value.strategies),
     direction,
     weekday,
+    orderKind: value.orderKind === 'unknown' ? 'unknown' : executionKinds.find((kind) => kind === value.orderKind) ?? '',
+    slippage: (['measured', 'unknown', 'positive', 'negative', 'zero'] as const).find((item) => item === value.slippage) ?? '',
     accounts: stringList(value.accounts),
   }
 }

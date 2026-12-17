@@ -1,6 +1,7 @@
 """Read and serialize MT5 history for the bridge."""
 
 from datetime import datetime, timedelta, timezone
+from math import isfinite
 from time import gmtime, strftime
 
 
@@ -20,6 +21,7 @@ DEAL_TYPES = (
     "dividend", "dividend_franked", "tax",
 )
 DEAL_ENTRIES = ("in", "out", "in/out", "out by")
+EXIT_REASONS = {4: "sl", 5: "tp"}
 
 
 def enum_value(values, value):
@@ -53,7 +55,40 @@ def account_payload(account):
     }
 
 
-def snapshot_payload(account, orders, deals, positions, captured_at, *, since=None):
+def _positive_or_zero(value):
+    return value if isinstance(value, (int, float)) and isfinite(value) and value > 0 else 0
+
+
+def read_symbol_specs(mt5, orders):
+    """Read each instrument once, without adding unavailable symbols to Market Watch."""
+    specs = {}
+    for symbol in {order.symbol for order in orders if order.symbol and order.state in (3, 4)}:
+        try:
+            info = mt5.symbol_info(symbol)
+        except (OSError, SystemError, ValueError, OverflowError):
+            continue
+        if info is None:
+            continue
+        values = (info.point, info.trade_tick_size, info.trade_tick_value_profit, info.trade_tick_value_loss)
+        specs[symbol] = (
+            *map(_positive_or_zero, values),
+            info.trade_exemode in (0, 1),  # Request and Instant require a requested price.
+        )
+    return specs
+
+
+def execution_fields(order, specs):
+    point, tick, profit, loss, requested = specs.get(order.symbol, (0, 0, 0, 0, False))
+    reason = EXIT_REASONS.get(order.reason, "")
+    # Only client, mobile, web or EA requests have a user-specified price.
+    # Stop-outs and other server operations must not manufacture zero slippage.
+    user_request = requested and order.type in (0, 1) and order.reason in (0, 1, 2, 3)
+    request = _positive_or_zero(order.price_open) if user_request else 0
+    return reason, _positive_or_zero(order.price_stoplimit), request, point, tick, profit, loss
+
+
+def snapshot_payload(account, orders, deals, positions, captured_at, *, since=None, specs=None):
+    specs = specs or {}
     order_types = ORDER_TYPES
     order_states = ORDER_STATES
     deal_types = DEAL_TYPES
@@ -74,7 +109,8 @@ def snapshot_payload(account, orders, deals, positions, captured_at, *, since=No
         "account": account_payload(account),
         "tables": {
             "orders": report_table(
-                "Ticket|Position ID|Time|Time MSC|Symbol|Type|Volume|Price|State|Magic|Comment",
+                "Ticket|Position ID|Time|Time MSC|Symbol|Type|Volume|Price|State|Magic|Comment|"
+                "Reason|Stop Limit|Request Price|Point|Tick Size|Tick Value Profit|Tick Value Loss",
                 [[
                     str(row.ticket) if row.ticket else "",
                     str(row.position_id) if row.position_id else "",
@@ -83,7 +119,7 @@ def snapshot_payload(account, orders, deals, positions, captured_at, *, since=No
                     order_types[row.type] if 0 <= row.type < n_order_types else str(row.type),
                     row.volume_initial, row.price_open,
                     order_states[row.state] if 0 <= row.state < n_order_states else str(row.state),
-                    str(row.magic) if row.magic else "", row.comment,
+                    str(row.magic) if row.magic else "", row.comment, *execution_fields(row, specs),
                 ] for row in orders],
             ),
             "deals": report_table(

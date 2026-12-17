@@ -1253,6 +1253,30 @@ td.negative {
 tr:hover td {
   background: #1c2434;
 }
+.trades-panel th,
+.trades-panel td {
+  padding-inline: 12px;
+}
+.trades-panel .trade-symbol {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  max-width: 10rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.trades-panel td.trade-symbol {
+  background-color: var(--panel);
+}
+@media (max-width: 600px) {
+  .trades-panel th, .trades-panel td {
+    padding-inline: 8px;
+  }
+  .trades-panel .trade-symbol {
+    max-width: 7rem;
+  }
+}
 .direction {
   padding: 3px 7px;
   border-radius: 3px;

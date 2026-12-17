@@ -14,7 +14,9 @@ from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from bridge.branding import BRIDGE_FILE_STEM, MT4_READER_VERSION
-from bridge.mt5_history import HistoryReadError, account_payload, current_account, read_history, snapshot_payload, timestamp
+from bridge.mt5_history import (
+    HistoryReadError, account_payload, current_account, read_history, read_symbol_specs, snapshot_payload, timestamp,
+)
 from bridge.remote.windows_terminals import prevent_terminal_launch, running_terminals, terminal_started_at
 from bridge.windows_processes import process_image
 
@@ -694,14 +696,15 @@ class ReadOnlyTerminals:
                     self.check_process(executable, pid)
                     check_account()
                     rows = read_history(self.api, now, check_account, since=since)
+                history, totals = rows
+                specs = read_symbol_specs(self.api, history[0])
                 account = check_account()
                 self.check_process(executable, pid)
             # SDK results are materialized. Release the one-process IPC lock
             # before converting potentially large histories to report tables.
-            history, totals = rows
             captured = now.timestamp()
             try:
-                snapshot = snapshot_payload(account, *history, captured, since=since)
+                snapshot = snapshot_payload(account, *history, captured, since=since, specs=specs)
             except (ValueError, OverflowError, OSError) as error:
                 raise HistoryReadError("conversion") from error
             return "ready", {
@@ -726,6 +729,7 @@ def open_windows_reader():
         shutdown=MetaTrader5.shutdown,
         terminal_info=MetaTrader5.terminal_info,
         account_info=MetaTrader5.account_info,
+        symbol_info=MetaTrader5.symbol_info,
         last_error=MetaTrader5.last_error,
         history_orders_total=MetaTrader5.history_orders_total,
         history_deals_total=MetaTrader5.history_deals_total,

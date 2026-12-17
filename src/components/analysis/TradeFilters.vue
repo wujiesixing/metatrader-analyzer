@@ -7,9 +7,24 @@ import DateRangeFields from './DateRangeFields.vue'
 import FilterPanel from './FilterPanel.vue'
 import InstrumentStrategyFilters from './InstrumentStrategyFilters.vue'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
+import { orderLabel } from '../../lib/formatExecution.ts'
 import { weekdays } from '../../config/trading.ts'
 
-const { filters, filterFacets, resetFilters, isGroupView } = useTradeWorkspace()
+const { filters, filterFacets, resetFilters, isGroupView, page } = useTradeWorkspace()
+
+const openingTypes = computed(() => [
+  { value: '', label: translate('全部类型') },
+  ...(['stop', 'limit', 'stopLimit', 'market', 'mixed'] as const).map((value) => ({ value, label: orderLabel(value) })),
+  { value: 'unknown', label: translate('未知') },
+])
+const slippageOptions = computed(() => [
+  { value: '', label: translate('全部') },
+  { value: 'measured', label: translate('可计算') },
+  { value: 'positive', label: translate('有利滑点') },
+  { value: 'negative', label: translate('不利滑点') },
+  { value: 'zero', label: translate('零滑点') },
+  { value: 'unknown', label: translate('无法计算') },
+])
 
 const accountFilterOptions = computed(() =>
   filterFacets.value.accounts.map((item) => ({ value: item.id, label: item.name })),
@@ -65,5 +80,19 @@ const weekdayOptions = computed(() => [
       :options="weekdayOptions"
       :placeholder="translate('全部')"
     />
+    <template v-if="page === 'trades'">
+      <AppSelect
+        v-model="filters.orderKind"
+        :label="translate('开仓类型')"
+        :options="openingTypes"
+        :placeholder="translate('全部类型')"
+      />
+      <AppSelect
+        v-model="filters.slippage"
+        :label="translate('滑点')"
+        :options="slippageOptions"
+        :placeholder="translate('全部')"
+      />
+    </template>
   </FilterPanel>
 </template>

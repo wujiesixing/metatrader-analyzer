@@ -38,7 +38,7 @@ function standaloneBridge() {
   const source = readFileSync(new URL('./bridge/local/standalone.py', import.meta.url), 'utf8')
   const modules: string[] = JSON.parse(readFileSync(new URL('./bridge/local/standalone_modules.json', import.meta.url), 'utf8'))
   const shared = modules.map((module) => readFileSync(new URL('./bridge/' + module, import.meta.url), 'utf8')
-    .replace(/^from bridge\.[^\r\n]*\r?\n/gm, '')).join('\n\n')
+    .replace(/^from bridge\.[\w.]+ import (?:\([^)]*\))?[^\r\n]*\r?\n/gm, '')).join('\n\n')
   const imports = /^# Shared bridge imports for the source checkout\.\r?\n[\s\S]*?^# End shared bridge imports\.\r?\n/m
   if (!imports.test(source)) throw new Error('Missing shared bridge import block in the standalone bridge.')
   const readerMarker = 'MT4_READER_BASE64 = ""'

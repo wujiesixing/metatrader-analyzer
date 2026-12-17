@@ -6,6 +6,7 @@ import { Download, Search } from 'lucide-vue-next'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
 import { compareNullableNumber, compareText, useTableSort } from '../composables/useTableSort.ts'
 import { formatTradeNumber } from '../lib/reports/tradeNumbers.ts'
+import { orderLabel, pendingPrice, slipDetail, slipText, slipValue, tone } from '../lib/formatExecution.ts'
 import SortableTh from '../components/SortableTh.vue'
 import TradeFilters from '../components/analysis/TradeFilters.vue'
 
@@ -14,6 +15,10 @@ type TradeSortKey =
   | 'time'
   | 'id'
   | 'openTime'
+  | 'orderKind'
+  | 'pendingPrice'
+  | 'openExecution'
+  | 'closeExecution'
   | 'openPrice'
   | 'symbol'
   | 'direction'
@@ -60,6 +65,22 @@ const sortedTrades = computed(() => {
       case 'openTime':
         cmp = compareText(a.openTime, b.openTime, dir)
         break
+      case 'orderKind':
+        cmp = compareText(a.openExecution?.kind, b.openExecution?.kind, dir)
+        break
+      case 'pendingPrice':
+        cmp = compareNullableNumber(pendingPrice(a.openExecution), pendingPrice(b.openExecution), dir)
+        break
+      case 'openExecution':
+      case 'closeExecution': {
+        // Sort points and raw differences in separate blocks. Missing values always come last.
+        const left = slipValue(a[key])
+        const right = slipValue(b[key])
+        cmp = left !== undefined && right !== undefined && Boolean(a[key]?.point) !== Boolean(b[key]?.point)
+          ? a[key]?.point ? -1 : 1
+          : compareNullableNumber(left, right, dir)
+        break
+      }
       case 'openPrice':
         cmp = compareNullableNumber(a.openPrice, b.openPrice, dir)
         break
@@ -146,12 +167,7 @@ watch([sortKey, sortDir], () => {
               @sort="toggleSort('openTime', 'desc')"
             />
             <SortableTh
-              :label="translate('开仓价 / 平仓价')"
-              :active="sortKey === 'openPrice'"
-              :dir="sortDir"
-              @sort="toggleSort('openPrice', 'desc')"
-            />
-            <SortableTh
+              class="trade-symbol"
               :label="translate('品种')"
               :active="sortKey === 'symbol'"
               :dir="sortDir"
@@ -162,6 +178,40 @@ watch([sortKey, sortDir], () => {
               :active="sortKey === 'direction'"
               :dir="sortDir"
               @sort="toggleSort('direction', 'asc')"
+            />
+            <SortableTh
+              :label="translate('开仓类型')"
+              :active="sortKey === 'orderKind'"
+              :dir="sortDir"
+              @sort="toggleSort('orderKind', 'asc')"
+            />
+            <SortableTh
+              :label="translate('挂单价')"
+              :active="sortKey === 'pendingPrice'"
+              :dir="sortDir"
+              numeric
+              @sort="toggleSort('pendingPrice', 'desc')"
+            />
+            <SortableTh
+              :label="translate('开仓价 / 平仓价')"
+              :active="sortKey === 'openPrice'"
+              :dir="sortDir"
+              numeric
+              @sort="toggleSort('openPrice', 'desc')"
+            />
+            <SortableTh
+              :label="translate('开仓滑点')"
+              :active="sortKey === 'openExecution'"
+              :dir="sortDir"
+              numeric
+              @sort="toggleSort('openExecution', 'asc')"
+            />
+            <SortableTh
+              :label="translate('平仓滑点')"
+              :active="sortKey === 'closeExecution'"
+              :dir="sortDir"
+              numeric
+              @sort="toggleSort('closeExecution', 'asc')"
             />
             <SortableTh
               :label="translate('手数')"
@@ -205,14 +255,22 @@ watch([sortKey, sortDir], () => {
             <td>{{ t.time.replace('T', ' ') }}</td>
             <td class="subtle">{{ t.id }}</td>
             <td>{{ t.openTime?.replace('T', ' ') || '—' }}</td>
-            <td>{{ formatTradeNumber(t.openPrice) }} / {{ formatTradeNumber(t.closePrice) }}</td>
-            <td>
+            <td class="trade-symbol" :title="t.symbol">
               <b>{{ t.symbol }}</b>
             </td>
             <td>
               <span :class="['direction', t.direction]">{{
                 t.direction === 'buy' ? translate('多单') : translate('空单')
               }}</span>
+            </td>
+            <td :title="slipDetail(t.openExecution)">{{ orderLabel(t.openExecution?.kind) }}</td>
+            <td class="numeric" :title="slipDetail(t.openExecution)">{{ formatTradeNumber(pendingPrice(t.openExecution)) }}</td>
+            <td>{{ formatTradeNumber(t.openPrice) }} / {{ formatTradeNumber(t.closePrice) }}</td>
+            <td class="numeric" :class="tone(t.openExecution?.delta)" :title="slipDetail(t.openExecution)">
+              {{ slipText(t.openExecution?.delta, t.openExecution?.point) }}
+            </td>
+            <td class="numeric" :class="tone(t.closeExecution?.delta)" :title="slipDetail(t.closeExecution)">
+              {{ slipText(t.closeExecution?.delta, t.closeExecution?.point) }}
             </td>
             <td class="numeric">{{ formatTradeNumber(t.volume || undefined) }}</td>
             <td>{{ displayStrategy(t.strategy) }}</td>

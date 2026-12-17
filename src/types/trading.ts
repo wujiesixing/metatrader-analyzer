@@ -33,6 +33,20 @@ export interface TradeOutcome {
   time: string
   net: number
 }
+export const executionKinds = ['market', 'stop', 'limit', 'stopLimit', 'sl', 'tp', 'mixed'] as const
+export type ExecutionKind = (typeof executionKinds)[number]
+
+/** One side of a closed trade. A positive delta is a better fill for the trader. */
+export interface Execution {
+  kind: ExecutionKind
+  reference?: number
+  trigger?: number
+  delta?: number
+  point?: number
+  amount?: number
+  currency?: string
+}
+
 /** 已平仓持仓；时间是报告服务器时间，不进行时区换算。 */
 export interface Trade extends TradeOutcome {
   id: string
@@ -51,6 +65,8 @@ export interface Trade extends TradeOutcome {
   openingTimeKnown?: boolean
   openPrice?: number | null
   closePrice?: number | null
+  openExecution?: Execution
+  closeExecution?: Execution
   marketPrice?: number | null
   durationMinutes?: number
   /** 仅在账户组汇总视图中填充，标识所属成员账户。 */
@@ -156,6 +172,8 @@ export interface TradeFilters extends InstrumentStrategySelection {
   to: string
   direction: Direction | ''
   weekday: number | ''
+  orderKind: ExecutionKind | 'unknown' | ''
+  slippage: 'measured' | 'unknown' | 'positive' | 'negative' | 'zero' | ''
   /** 账户组视图下按成员账户 ID 多选筛选；空数组表示全部成员。 */
   accounts?: string[]
 }

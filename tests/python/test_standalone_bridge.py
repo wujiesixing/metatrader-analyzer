@@ -6,16 +6,31 @@ from base64 import b64encode
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from runpy import run_path
 from unittest.mock import patch
 from uuid import uuid4
 
 from bridge.local import standalone
 from bridge.remote.remote_reader import BRIDGE_PROTOCOL, BRIDGE_ROUTE, LocalReader, account_source_id, token_digest
 from bridge.remote.terminal_reader import LocalSource, ReadOnlyTerminals, Source
+from scripts.package_bridge import standalone_script
 from tests.python.test_remote_reader import QueryAPI
 
 
 class StandaloneSetupTests(unittest.TestCase):
+    def test_generated_bridge_inlines_the_reader_and_uses_the_selected_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "MetaTraderAnalyzerBridge.py"
+            for profile, page in (("production", standalone.PRODUCTION_PAGE), ("development", standalone.DEVELOPMENT_PAGE)):
+                with self.subTest(profile=profile):
+                    source = standalone_script(profile)
+                    self.assertNotIn("from bridge.", source)
+                    script.write_text(source, encoding="utf-8")
+                    module = run_path(str(script))
+                    self.assertEqual(module["DEFAULT_PAGE"], page)
+                    self.assertTrue(callable(module["read_symbol_specs"]))
+                    self.assertTrue(module["MT4_READER_BASE64"])
+
     def test_mt4_reader_install_is_scoped_to_the_selected_terminal(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

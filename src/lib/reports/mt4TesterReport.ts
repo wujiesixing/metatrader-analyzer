@@ -1,3 +1,5 @@
+import { orderType } from './execution.ts'
+
 const columns = [
   ['#'], ['time', '时间'], ['type', '类型'], ['order', '订单'],
   ['size', 'lots', '手数', '交易量'], ['price', '价格'],
@@ -31,6 +33,9 @@ interface Opening {
   direction: 'buy' | 'sell'
   volume: number
   price: unknown
+  pending?: { kind: 'stop' | 'limit'; price: unknown }
+  sl: unknown
+  tp: unknown
 }
 
 const text = (value: unknown) => String(value ?? '').trim()
@@ -62,13 +67,32 @@ export function mt4TesterRows(
     .sort((a, b) => Number(a[0]) - Number(b[0]))
   const seenSequences = new Set<number>()
   const openings = new Map<string, Opening>()
+  const pending = new Map<string, NonNullable<Opening['pending']> & { direction: Opening['direction'] }>()
   const closed: unknown[][] = []
   let unmatchedClosures = 0
-  for (const [sequence, time, type, order, size, price, , , profit, balance] of events) {
+  for (const [sequence, time, type, order, size, price, sl, tp, profit, balance] of events) {
     const kind = label(type)
     const ticket = text(order)
-    const direction = kind === 'buy' || kind === '买入' || kind === '买' ? 'buy'
-      : kind === 'sell' || kind === '卖出' || kind === '卖' ? 'sell' : undefined
+    const typeInfo = orderType(kind)
+    const direction = typeInfo?.kind === 'market' ? typeInfo.direction : undefined
+    if (typeInfo?.kind === 'stop' || typeInfo?.kind === 'limit') {
+      pending.set(ticket, { direction: typeInfo.direction, kind: typeInfo.kind, price })
+      continue
+    }
+    if (['delete', 'expired', '删除', '到期'].includes(kind)) {
+      pending.delete(ticket)
+      continue
+    }
+    if (kind === 'modify' || kind === '修改') {
+      const placed = pending.get(ticket)
+      if (placed) placed.price = price
+      const active = openings.get(ticket)
+      if (active) {
+        active.sl = sl
+        active.tp = tp
+      }
+      continue
+    }
     const isClose = closeKinds.has(kind)
     const hasResult = Boolean(text(profit) || text(balance))
     if (!direction && !isClose && !hasResult) continue
@@ -85,7 +109,10 @@ export function mt4TesterRows(
         unmatchedClosures++
         continue
       }
-      openings.set(ticket, { time, direction, volume, price })
+      const placed = pending.get(ticket)
+      pending.delete(ticket)
+      openings.set(ticket, { time, direction, volume, price, sl, tp,
+        pending: placed?.direction === direction ? placed : undefined })
       continue
     }
     const opening = openings.get(ticket)
@@ -94,8 +121,10 @@ export function mt4TesterRows(
       unmatchedClosures++
       continue
     }
+    const reason = kind === 's/l' || kind === '止损' ? 'sl' : kind === 't/p' || kind === '止盈' ? 'tp' : ''
     closed.push([ticket, opening.time, opening.direction, volume, symbol, opening.price,
-      time, price, profit, balance, serial])
+      time, price, profit, balance, serial, opening.pending?.kind ?? 'market', opening.pending?.price,
+      reason, reason ? opening[reason] : undefined])
     opening.volume -= volume
     if (opening.volume <= 1e-8) openings.delete(ticket)
   }
@@ -106,7 +135,8 @@ export function mt4TesterRows(
     rows: [
       ...Array.from(fields, ([field, value]) => [field + ':', value]),
       ['Closed Transactions:'],
-      ['Ticket', 'Open Time', 'Type', 'Size', 'Item', 'Price', 'Close Time', 'Close Price', 'Profit', 'Balance', 'Time Msc'],
+      ['Ticket', 'Open Time', 'Type', 'Size', 'Item', 'Price', 'Close Time', 'Close Price', 'Profit', 'Balance', 'Time Msc',
+        'Opening Order Type', 'Open Reference', 'Closing Order Type', 'Close Reference'],
       ...closed,
       ['Open Trades:'],
       ['Ticket', 'Open Time', 'Type', 'Size', 'Item', 'Price', 'Profit'],

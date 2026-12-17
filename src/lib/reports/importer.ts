@@ -12,6 +12,11 @@ import { language, translate } from '../../i18n.ts'
 import { balanceChange, buildBalanceLedger, compareDeals, isExternalCashFlow, roundLedgerAmount } from './balanceLedger.ts'
 import { confirmedOpeningTime } from '../analytics/openingOverlap.ts'
 import { cleanTradeNumber } from './tradeNumbers.ts'
+import { executionKinds } from '../../types/trading.ts'
+import {
+  combineExecutions, execution, fillExecution, orderType, positive,
+  type ExecutionOrder, type ExecutionPart,
+} from './execution.ts'
 
 const openingTimeHeaders = ['开仓时间', '开价时间', 'open time', 'opening time']
 const aliases = {
@@ -33,7 +38,25 @@ const aliases = {
   comment: ['comment', 'comments', '注释', '备注'],
   entry: ['entry', '趋势', '进出', '进入'],
   balance: ['balance', '结余', '余额'],
-  price: ['price', '价位', '开仓价'],
+  price: ['price', 'open price', '价格', '价位', '开仓价'],
+  reason: ['reason', '原因'],
+  stopLimit: ['stop limit', 'stop limit price', '止损限价'],
+  requestPrice: ['request price', '请求价'],
+  point: ['point', '点大小'],
+  tickSize: ['tick size'],
+  tickProfit: ['tick value profit'],
+  tickLoss: ['tick value loss'],
+  openKind: ['opening order type', '开仓订单类型'],
+  closeKind: ['closing order type', '平仓订单类型'],
+  openReference: ['open reference', '开仓参考价'],
+  closeReference: ['close reference', '平仓参考价'],
+  openTrigger: ['open trigger', '开仓触发价'],
+  closeTrigger: ['close trigger', '平仓触发价'],
+  openPoint: ['open point', '开仓点大小'],
+  closePoint: ['close point', '平仓点大小'],
+  openAmount: ['open impact', '开仓滑点金额'],
+  closeAmount: ['close impact', '平仓滑点金额'],
+  impactCurrency: ['impact currency', '滑点币种'],
   closePrice: ['close price', '平仓价'],
   marketPrice: ['market price', '市场价位'],
   stopLoss: ['s / l', 's/l', '止损'],
@@ -42,6 +65,9 @@ const aliases = {
 }
 type ColumnKey = keyof typeof aliases
 type Columns = Partial<Record<ColumnKey, number>>
+const columnKeys = new Map(Object.entries(aliases).flatMap(([key, names]) =>
+  names.map((name) => [name, key as ColumnKey] as const),
+))
 type SectionKind = 'closed' | 'open' | 'deals' | 'orders' | 'other'
 interface Section {
   kind: SectionKind
@@ -111,16 +137,11 @@ function columnsFor(row: unknown[]): Columns {
     times: number[] = [],
     prices: number[] = []
   row.forEach((v, i) => {
-    for (const [key, names] of Object.entries(aliases) as [
-      ColumnKey,
-      string[],
-    ][]) {
-      if (names.includes(norm(v))) {
-        if (columns[key] === undefined) columns[key] = i
-        if (key === 'time') times.push(i)
-        if (key === 'price') prices.push(i)
-      }
-    }
+    const key = columnKeys.get(norm(v))
+    if (!key) return
+    if (columns[key] === undefined) columns[key] = i
+    if (key === 'time') times.push(i)
+    if (key === 'price') prices.push(i)
   })
   // MT5 历史持仓有两组时间与价位：第一组开仓，最后一组平仓。
   if (times.length > 1) columns.closeTime = times.at(-1)
@@ -289,6 +310,49 @@ const CASH_DIRECTIONS = new Set([
   'deposit', 'withdrawal', 'interest', 'dividend', 'dividend_franked', 'tax',
   'buy_canceled', 'sell_canceled', '结余', '余额', '信用', '入金', '出金', '手续费',
 ])
+const filledStates = new Set(['filled', 'partial', 'partially filled', '已成交', '成交', '已执行', '部分成交', '已部分成交'])
+type ReadCell = (key: ColumnKey) => unknown
+
+function readOrder(
+  type: NonNullable<ReturnType<typeof orderType>>, symbol: string, get: ReadCell, currency?: string,
+): ExecutionOrder {
+  const reason = norm(get('reason'))
+  const kind = ['sl', 's/l', '止损', 'stop loss'].includes(reason) ? 'sl'
+    : ['tp', 't/p', '止盈', 'take profit'].includes(reason) ? 'tp' : type.kind
+  const field = (key: ColumnKey) => optionalNumber(get(key)) ?? undefined
+  const comment = String(get('comment') ?? '')
+  return {
+    symbol, direction: type.direction, kind,
+    positionId: String(get('positionId') ?? '').trim(),
+    volume: optionalNumber(String(get('volume') ?? '').split('/')[0]) ?? undefined,
+    // For Stop Limit the trigger creates a limit order. Only that limit is a fill benchmark.
+    reference: field(kind === 'stopLimit' ? 'stopLimit' : kind === 'market' ? 'requestPrice' : 'price'),
+    trigger: kind === 'stopLimit' ? field('price') : undefined,
+    point: field('point'), tickSize: field('tickSize'),
+    tickProfit: field('tickProfit'), tickLoss: field('tickLoss'),
+    currency: currency && /^[A-Z][A-Z0-9]{2,7}$/.test(currency) ? currency : undefined,
+    comment: comment.trim() ? comment : '', magic: String(get('magic') ?? '').trim(),
+  }
+}
+
+// Normalized MT4 tester operations and the application's own Excel export.
+function readReportedExecution(get: ReadCell, trade: LedgerRecord, closing: boolean) {
+  const kind = executionKinds.find((item) => item === get(closing ? 'closeKind' : 'openKind'))
+  if (!kind || !positive(trade.volume) || (!closing && (kind === 'sl' || kind === 'tp'))) return
+  const side = closing ? (trade.direction === 'buy' ? 'sell' : 'buy') : trade.direction
+  const result = execution(kind, optionalNumber(get(closing ? 'closeReference' : 'openReference')),
+    closing ? trade.closePrice : trade.openPrice, side, optionalNumber(get(closing ? 'closePoint' : 'openPoint')))
+  const trigger = optionalNumber(get(closing ? 'closeTrigger' : 'openTrigger'))
+  if (positive(trigger)) result.trigger = trigger
+  const amount = optionalNumber(get(closing ? 'closeAmount' : 'openAmount'))
+  const currency = String(get('impactCurrency') ?? '')
+  if (result.delta !== undefined && amount !== null && /^[A-Z][A-Z0-9]{2,7}$/.test(currency)) {
+    result.amount = amount
+    result.currency = currency
+  }
+  return result
+}
+
 const VOLUME_EPS = 1e-8
 interface OpenLot {
   deal: LedgerRecord
@@ -302,6 +366,7 @@ interface OpenLot {
   closeTime: string
   closeTimeMsc?: number
   closeAverage: WeightedPrice
+  exits: ExecutionPart[]
 }
 interface WeightedPrice {
   reference: number | null
@@ -357,7 +422,7 @@ function scaledDeal(
  * 策略测试报告没有历史持仓。按时间把开仓成交与反向平仓成交配成一笔持仓：
  * 同一持仓的部分平仓合并。只保留所有入场成交共有的开仓备注和 Magic。
  */
-function pairDealPositions(deals: LedgerRecord[], ordersById: ReadonlyMap<string, LedgerRecord>) {
+function pairDealPositions(deals: LedgerRecord[], ordersById: ReadonlyMap<string, ExecutionOrder>) {
   const queues = new Map<string, OpenLot[]>()
   const finished: OpenLot[] = []
   const closed: LedgerRecord[] = []
@@ -389,6 +454,7 @@ function pairDealPositions(deals: LedgerRecord[], ordersById: ReadonlyMap<string
       fee: 0,
       closeTime: deal.time,
       closeAverage: emptyWeightedPrice(),
+      exits: [],
     })
   }
   const opposite = (deal: LedgerRecord) => deal.direction === 'buy' ? 'sell' : 'buy'
@@ -401,6 +467,7 @@ function pairDealPositions(deals: LedgerRecord[], ordersById: ReadonlyMap<string
       openingTimeKnown: false,
       openPrice: null,
       closePrice: deal.openPrice,
+      closeExecution: fillExecution(ordersById.get(deal.orderId), deal, volume ?? 0, true),
       comment: '',
       magic: '',
     }, volume ?? 0, deal.profit * ratio, deal.commission * ratio, deal.swap * ratio, (deal.fee || 0) * ratio)
@@ -423,6 +490,7 @@ function pairDealPositions(deals: LedgerRecord[], ordersById: ReadonlyMap<string
       lot.closeTime = exit.time
       lot.closeTimeMsc = exit.timeMsc
       addWeightedPrice(lot.closeAverage, exit.openPrice, used)
+      lot.exits.push({ value: fillExecution(ordersById.get(exit.orderId), exit, used, true), volume: used })
       left -= used
       if (lot.remaining <= VOLUME_EPS) {
         lot.remaining = 0
@@ -495,6 +563,8 @@ function pairDealPositions(deals: LedgerRecord[], ordersById: ReadonlyMap<string
       time: lot.closeTime,
       timeMsc: lot.closeTimeMsc,
       closePrice: averagePrice(lot.closeAverage),
+      openExecution: fillExecution(ordersById.get(lot.deal.orderId), lot.deal, lot.closedVolume, false),
+      closeExecution: combineExecutions(lot.exits),
       entry: 'out',
       balance: null,
     }, fully ? lot.deal.volume : lot.closedVolume,
@@ -527,12 +597,45 @@ function pairDealPositions(deals: LedgerRecord[], ordersById: ReadonlyMap<string
     const merged = scaledDeal({
       ...first, time: last.time, timeMsc: last.timeMsc, comment, magic,
       openPrice: averagePrice(openAverage), closePrice: averagePrice(closeAverage),
+      openExecution: combineExecutions(lots.map((r) => ({ value: r.openExecution, volume: r.volume }))),
+      closeExecution: combineExecutions(lots.map((r) => ({ value: r.closeExecution, volume: r.volume }))),
     }, total('volume'), total('profit'), total('commission'), total('swap'), total('fee'))
     resolvedMetadata.add(merged)
     closed.push(merged)
   }
   return { closed, open, resolvedMetadata, hasUnmatchedClose }
 }
+
+function attachPositionExecutions(
+  positions: LedgerRecord[], deals: LedgerRecord[], orders: ReadonlyMap<string, ExecutionOrder>,
+) {
+  // When an export includes position IDs, pair the underlying fills without
+  // replacing the report's own position prices, charges or realized P&L.
+  const identified = deals.filter((deal) => deal.positionId && isTrade(deal))
+  const byPosition = new Map<string, LedgerRecord | null>()
+  if (identified.length) {
+    for (const record of pairDealPositions(identified, orders).closed) {
+      const id = record.positionId!
+      byPosition.set(id, byPosition.has(id) ? null : record)
+    }
+  }
+  for (const position of positions) {
+    const id = position.positionId ?? position.id
+    const match = byPosition.get(id)
+    if (match !== undefined) {
+      if (match && position.symbol === match.symbol && position.direction === match.direction &&
+          Math.abs(position.volume - match.volume) <= VOLUME_EPS && position.time === match.time) {
+        position.openExecution ??= match.openExecution
+        position.closeExecution ??= match.closeExecution
+      }
+      continue
+    }
+    // Standard MT5 reports identify only the opening order by position ticket.
+    // Never infer a closing order by matching the price, comment or time alone.
+    position.openExecution ??= fillExecution(orders.get(position.id), position, position.volume, false)
+  }
+}
+
 export function parseRows(rows: unknown[][], snapshot?: ReportMetadata): ImportResult {
   const tester = snapshot ? undefined : mt4TesterRows(rows, number)
   if (tester) rows = tester.rows
@@ -597,11 +700,12 @@ export function parseRows(rows: unknown[][], snapshot?: ReportMetadata): ImportR
     if (section) section.rows.push(row)
   }
   let skipped = 0
-  const records: Record<Exclude<SectionKind, 'other'>, LedgerRecord[]> = {
+  const ordersById = new Map<string, ExecutionOrder>()
+  const ambiguousIds = new Set<string>()
+  const records: Record<Exclude<SectionKind, 'other' | 'orders'>, LedgerRecord[]> = {
     closed: [],
     open: [],
     deals: [],
-    orders: [],
   }
   for (const s of sections) {
     if (s.kind === 'other') continue
@@ -610,6 +714,14 @@ export function parseRows(rows: unknown[][], snapshot?: ReportMetadata): ImportR
         s.columns[key] === undefined ? undefined : row[s.columns[key]]
       const rawDirection = norm(get('direction')),
         symbol = String(get('symbol') ?? '').trim()
+      if (s.kind === 'orders') {
+        const id = String(get('orderId') ?? get('id') ?? '').trim()
+        const type = orderType(rawDirection)
+        if (!id || !symbol || !type || !filledStates.has(norm(get('status')))) continue
+        if (ordersById.has(id)) ambiguousIds.add(id)
+        ordersById.set(id, readOrder(type, symbol, get, snapshot?.currency))
+        continue
+      }
       const isTrade =
         symbol &&
         ['buy', 'sell', '买入', '卖出', '买', '卖'].includes(rawDirection)
@@ -626,7 +738,7 @@ export function parseRows(rows: unknown[][], snapshot?: ReportMetadata): ImportR
       const rawVolume = get('volume')
       // MT5 can report a partially closed position as closed volume / initial volume.
       const volume =
-        mt4Cash ? 0 : s.kind === 'orders' || (!mt4 && s.kind === 'closed')
+        mt4Cash ? 0 : (!mt4 && s.kind === 'closed')
           ? number(String(rawVolume ?? '').split('/')[0])
           : number(rawVolume)
       const profit = number(profitValue),
@@ -684,16 +796,24 @@ export function parseRows(rows: unknown[][], snapshot?: ReportMetadata): ImportR
         entry: norm(get('entry')),
         balance: optionalNumber(get('balance')),
       })
+      if (s.kind === 'closed' && !isCash && (get('openKind') || get('closeKind'))) {
+        const trade = target[target.length - 1]
+        trade.openExecution = readReportedExecution(get, trade, false)
+        trade.closeExecution = readReportedExecution(get, trade, true)
+      }
     }
   }
   // 历史持仓号对应开仓成交的订单号；退出订单号不同，不能拿止损/止盈备注识别 EA。
-  const openingByOrder = new Map<string, LedgerRecord>(),
-    ordersById = new Map(records.orders.map((t) => [t.id, t]))
+  for (const id of ambiguousIds) ordersById.delete(id)
+  const openingByOrder = new Map<string, LedgerRecord>()
   for (const d of records.deals.filter((d) => entryKind(d.entry) === 'in'))
     if (!openingByOrder.has(d.orderId)) openingByOrder.set(d.orderId, d)
   // MT5 桥接和策略测试报告没有历史持仓表，以成交还原已平仓记录。
   const openingCostsByPosition = new Map<string, number>()
   const openingsByPosition = new Map<string, LedgerRecord>()
+  if (!mt4 && records.closed.length && ordersById.size) {
+    attachPositionExecutions(records.closed, records.deals, ordersById)
+  }
   const paired = !mt4 && !records.closed.length ? pairDealPositions(records.deals, ordersById) : undefined
   if (paired) {
     records.closed.push(...paired.closed)
@@ -970,7 +1090,17 @@ export function exportExcel(
         ...(includeAccount ? ['Account'] : []),
         'Open Time', 'Close Time', 'Order', 'Symbol', 'Type', 'Volume', 'Profit', 'Commission', 'Swap', 'Fee', 'Magic', 'Comment', 'Price', 'Close Price', 'Strategy',
       ]
+  const includeExecution = trades.some((t) => t.openExecution || t.closeExecution)
+  if (includeExecution) headers.push(...(language.value === 'zh'
+    ? ['开仓订单类型', '开仓触发价', '开仓参考价', '开仓滑点（价差）', '开仓点大小', '开仓滑点（点）', '开仓滑点金额',
+       '平仓订单类型', '平仓触发价', '平仓参考价', '平仓滑点（价差）', '平仓点大小', '平仓滑点（点）', '平仓滑点金额', '滑点币种']
+    : ['Opening Order Type', 'Open Trigger', 'Open Reference', 'Entry Slippage (price)', 'Open Point', 'Entry Slippage (points)', 'Open Impact',
+       'Closing Order Type', 'Close Trigger', 'Close Reference', 'Exit Slippage (price)', 'Close Point', 'Exit Slippage (points)', 'Close Impact', 'Impact Currency']))
   const numericCell = (value: number | null | undefined) => value == null ? '' : cleanTradeNumber(value)
+  const executionCells = (leg: Trade['openExecution']) => [
+    leg?.kind ?? '', numericCell(leg?.trigger), numericCell(leg?.reference), numericCell(leg?.delta), numericCell(leg?.point),
+    leg?.point && leg.delta !== undefined ? numericCell(leg.delta / leg.point) : '', numericCell(leg?.amount),
+  ]
   const rows = trades.map((t) => [
     ...(includeAccount ? [t.sourceAccountName ?? ''] : []),
     confirmedOpeningTime(t)?.replace('T', ' ') ?? '',
@@ -978,6 +1108,10 @@ export function exportExcel(
     t.id, t.symbol, t.direction, numericCell(t.volume || undefined),
     numericCell(t.profit), numericCell(t.commission), numericCell(t.swap), numericCell(t.fee || 0),
     t.magic, t.comment, numericCell(t.openPrice), numericCell(t.closePrice), t.strategy,
+    ...(includeExecution ? [
+      ...executionCells(t.openExecution), ...executionCells(t.closeExecution),
+      t.openExecution?.currency ?? t.closeExecution?.currency ?? '',
+    ] : []),
   ])
   XLSX.utils.book_append_sheet(
     wb,

@@ -7,7 +7,7 @@ import type {
   StrategyRule,
 } from '../types/trading.ts'
 import { cloneRule, ruleFields } from './analytics/strategyRules.ts'
-import { isMetaTraderPlatform } from '../types/trading.ts'
+import { executionKinds, isMetaTraderPlatform } from '../types/trading.ts'
 export function isCurrency(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Z][A-Z0-9]{2,7}$/.test(value)
 }
@@ -16,6 +16,15 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 function finite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
+}
+function validExecution(value: unknown) {
+  if (value === undefined) return true
+  if (!isRecord(value) || !executionKinds.some((kind) => kind === value.kind)) return false
+  if (!['reference', 'point', 'trigger'].every((k) => value[k] === undefined || (finite(value[k]) && value[k] > 0))) return false
+  if (value.delta === undefined) return value.amount === undefined && value.currency === undefined && value.point === undefined
+  return finite(value.delta) && finite(value.reference) && (
+    (value.amount === undefined && value.currency === undefined) || (finite(value.amount) && isCurrency(value.currency))
+  )
 }
 function hasTradeFields(value: unknown): value is Record<string, unknown> {
   return (
@@ -27,6 +36,7 @@ function hasTradeFields(value: unknown): value is Record<string, unknown> {
       finite(value[k]),
     ) &&
     (value.fee === undefined || finite(value.fee)) &&
+    validExecution(value.openExecution) && validExecution(value.closeExecution) &&
     (value.openTime === undefined || typeof value.openTime === 'string') &&
     (value.openingTimeKnown === undefined || typeof value.openingTimeKnown === 'boolean') &&
     ['openPrice', 'closePrice', 'marketPrice', 'durationMinutes'].every(
