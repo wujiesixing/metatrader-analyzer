@@ -1,21 +1,13 @@
 import type { Execution, Trade, TradeFilters } from '../../types/trading.ts'
 import { cleanSlippage } from '../reports/tradeNumbers.ts'
 
-export type QualityDimension = 'symbol' | 'account' | 'strategy' | 'month' | 'hour'
+export type SlippageDimension = 'symbol' | 'account' | 'strategy' | 'month' | 'hour'
+export type SlippageSide = TradeFilters['slippageSide']
+export type SlippageRow = ReturnType<typeof summarizeSlippage>['rows'][number]
 
 export function measured(leg?: Execution): leg is Execution & { delta: number } {
   return leg?.delta !== undefined && Number.isFinite(leg.delta) &&
     leg.reference !== undefined && Number.isFinite(leg.reference) && leg.reference > 0
-}
-
-export function matchesExecution(trade: Trade, filters: TradeFilters) {
-  const { orderKind, slippage } = filters
-  if (orderKind && orderKind !== (trade.openExecution?.kind ?? 'unknown')) return false
-  if (!slippage) return true
-  const legs = [trade.openExecution, trade.closeExecution].filter(measured)
-  if (slippage === 'unknown') return !legs.length
-  if (slippage === 'measured') return legs.length > 0
-  return legs.some(({ delta }) => slippage === 'positive' ? delta > 0 : slippage === 'negative' ? delta < 0 : delta === 0)
 }
 
 function totals() {
@@ -55,7 +47,7 @@ function group(symbol: string, label: string) {
   }
 }
 
-function groupBy(trade: Trade, dimension: QualityDimension): [string, string] {
+function groupBy(trade: Trade, dimension: SlippageDimension): [string, string] {
   switch (dimension) {
     case 'account': return [trade.sourceAccountId ?? '', trade.sourceAccountName || trade.sourceAccountId || '未知']
     case 'strategy': return [trade.strategy, trade.strategy]
@@ -67,11 +59,13 @@ function groupBy(trade: Trade, dimension: QualityDimension): [string, string] {
 
 /** Each closed trade contributes at most one volume-weighted observation per side.
  * Price differences never cross instruments. A group without a common Point stays in price units. */
-export function executionQuality(trades: readonly Trade[], dimension: QualityDimension) {
+export function summarizeSlippage(trades: readonly Trade[], dimension: SlippageDimension, scope: SlippageSide = 'both') {
   const summary = totals()
   const groups = new Map<string, ReturnType<typeof group>>()
+  const sides = (['openExecution', 'closeExecution'] as const).filter(side =>
+    scope === 'both' || side === (scope === 'open' ? 'openExecution' : 'closeExecution'))
   for (const trade of trades) {
-    if (!measured(trade.openExecution) && !measured(trade.closeExecution)) continue
+    if (!sides.some(side => measured(trade[side]))) continue
     const [id, label] = groupBy(trade, dimension)
     const key = JSON.stringify([id, trade.symbol])
     let row = groups.get(key)
@@ -81,7 +75,7 @@ export function executionQuality(trades: readonly Trade[], dimension: QualityDim
     }
     row.trades++
     summary.trades++
-    for (const side of ['openExecution', 'closeExecution'] as const) {
+    for (const side of sides) {
       const leg = trade[side]
       if (!measured(leg)) continue
       if (!row.samples) row.point = leg.point

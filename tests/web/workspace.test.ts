@@ -857,8 +857,10 @@ test('PWA 安装状态检测：支持 Chromium 唤起原生安装、iOS Safari �
 test('History 路由兼容根路径与 GitHub Pages 子路径并安全兜底未知路径', () => {
   assert.equal(pageToPath('dashboard', '/'), '/')
   assert.equal(pageToPath('analysis', '/'), '/analysis')
-  assert.equal(pageToPath('quality', '/metatrader-analyzer/'), '/metatrader-analyzer/execution-quality')
-  assert.equal(parsePageFromPath('/metatrader-analyzer/execution-quality', '/metatrader-analyzer/'), 'quality')
+  assert.equal(pageToPath('slippage'), '/slippage')
+  assert.equal(parsePageFromPath('/slippage/'), 'slippage')
+  assert.equal(pageToPath('slippage', '/metatrader-analyzer/'), '/metatrader-analyzer/slippage')
+  assert.equal(parsePageFromPath('/metatrader-analyzer/slippage', '/metatrader-analyzer/'), 'slippage')
   assert.equal(pageToPath('symbols', '/metatrader-analyzer/'), '/metatrader-analyzer/symbols')
   assert.equal(parsePageFromPath('/metatrader-analyzer/symbols', '/metatrader-analyzer/'), 'symbols')
   assert.equal(pageToPath('settings', '/metatrader-analyzer/'), '/metatrader-analyzer/settings')

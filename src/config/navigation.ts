@@ -28,8 +28,8 @@ export const nav: NavSection[] = [
     label: '分析',
     items: [
       { id: 'analysis', name: '绩效', icon: ChartNoAxesCombined },
+      { id: 'slippage', name: '滑点', icon: Gauge },
       { id: 'correlation', name: '相关性', icon: GitCompareArrows },
-      { id: 'quality', name: '成交质量', icon: Gauge },
     ],
   },
   {
@@ -49,6 +49,6 @@ export const titles: Record<PageId, [string, string]> = {
   symbols: ['品种', '将不同券商对同一交易品种的命名统一，按统一名称筛选和统计。'],
   analysis: ['绩效', '按时间、品种和策略查看交易表现。'],
   correlation: ['相关性', '比较策略或品种的盈亏和开仓时段。'],
-  quality: ['成交质量', '根据交易历史分析开仓和平仓滑点。'],
+  slippage: ['滑点', '根据交易历史分析开仓和平仓滑点。'],
   settings: ['设置', '管理账户分组、参数和浏览器本地数据。'],
 }

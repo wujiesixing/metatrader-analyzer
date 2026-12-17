@@ -211,14 +211,6 @@ small {
 .nav-group + .nav-group {
   margin-top: 8px;
 }
-.status-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #35c99c;
-  margin: 0 4px;
-}
 .nav-label {
   font-size: 11px;
   color: var(--muted);
@@ -545,31 +537,6 @@ ul.terminal-warnings {
   color: #a6baff;
   font-size: 11px;
 }
-.account-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-  color: #74819a;
-  margin: 0 0 16px;
-  gap: 10px;
-}
-.account-strip > div {
-  display: flex;
-  flex-wrap: wrap;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  align-items: center;
-  gap: 12px;
-}
-.account-strip b {
-  color: #c1cade;
-  font-weight: 500;
-}
-.account-strip .strip-filter-hint {
-  color: #8aa4ff;
-}
 .tag {
   display: inline-flex;
   align-items: center;
@@ -833,6 +800,18 @@ ul.terminal-warnings {
   flex: 1 1 124px;
   min-width: 112px;
   max-width: 240px;
+}
+/* Reserve the reset button's column so it never wraps onto an empty line. */
+.filters.closed-trade-filters {
+  padding-right: 57px;
+}
+.filters.closed-trade-filters > .app-select {
+  flex-basis: 116px;
+}
+.closed-trade-filters > .reset {
+  position: absolute;
+  right: 17px;
+  bottom: 17px;
 }
 .filters.funds-filters {
   width: 100%;
@@ -1274,7 +1253,7 @@ tr:hover td {
     padding-inline: 8px;
   }
   .trades-panel .trade-symbol {
-    max-width: 7rem;
+    max-width: min(38vw, 10rem);
   }
 }
 .direction {
@@ -2329,12 +2308,6 @@ th.numeric .sort-th-btn {
   .data-notice {
     align-items: start;
   }
-  .account-strip {
-    font-size: 10px;
-  }
-  .account-strip > div {
-    gap: 6px;
-  }
   .strategy-cards {
     grid-template-columns: 1fr;
   }
@@ -2418,11 +2391,6 @@ th.numeric .sort-th-btn {
   .data-notice button {
     margin-left: auto;
   }
-  .account-strip {
-    align-items: start;
-    flex-direction: column;
-    gap: 9px;
-  }
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
@@ -2463,6 +2431,29 @@ th.numeric .sort-th-btn {
   }
   .filters > .reset {
     margin-left: auto;
+  }
+  .filters.closed-trade-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-right: 14px;
+  }
+  .filters.closed-trade-filters > :is(label, .app-select) {
+    min-width: 0;
+  }
+  .closed-trade-filters > :nth-last-child(2) {
+    grid-column-end: -1;
+    margin-right: 36px;
+  }
+  .closed-trade-filters > :nth-last-child(2):nth-child(odd) {
+    grid-column-start: 1;
+  }
+  .closed-trade-filters > .reset {
+    right: 14px;
+    bottom: 14px;
+  }
+  .closed-trade-filters .app-select-trigger {
+    gap: 4px;
+    padding-inline: 6px;
   }
   .corr-filter-pair {
     flex-basis: 100%;
@@ -2809,11 +2800,6 @@ th.numeric .sort-th-btn {
 }
 
 /* 账户组汇总、多币种提醒与成员明细表 */
-.warn-tag {
-  background: rgba(240, 180, 41, 0.16);
-  color: #f6ca5c;
-  border-color: rgba(240, 180, 41, 0.35);
-}
 .mixed-currency-notice {
   display: flex;
   align-items: center;

@@ -47,7 +47,6 @@ export interface GroupAggregation {
   mixedCurrency: boolean
   sourceMode: 'positions' | 'deals'
   hasData: boolean
-  historySyncedCount: number
   linkedCount: number
   liveCount: number
   hasAnyNewActivity: boolean
@@ -195,7 +194,6 @@ export function aggregateAccountGroup(
   let hasInitialDeposit = false
   let latestDate = ''
   let dealMode = false
-  let historySyncedCount = 0
   let linkedCount = 0
   let liveCount = 0
   let hasAnyNewActivity = false
@@ -207,7 +205,6 @@ export function aggregateAccountGroup(
     const report = workspace.report
     const live = liveAccounts.get(member.id)
     const hasHistory = report !== null || workspace.trades.length > 0
-    if (hasHistory) historySyncedCount++
     if (bridgeSource && !bridgeSource.detached) linkedCount++
     if (live) liveCount++
     if (workspace.sourceMode === 'deals') dealMode = true
@@ -361,7 +358,6 @@ export function aggregateAccountGroup(
     mixedCurrency,
     sourceMode: dealMode ? 'deals' : 'positions',
     hasData,
-    historySyncedCount,
     linkedCount,
     liveCount,
     hasAnyNewActivity,

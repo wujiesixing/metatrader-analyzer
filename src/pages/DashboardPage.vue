@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import AccountStrip from '../components/account/AccountStrip.vue'
 import ReportSnapshot from '../components/account/ReportSnapshot.vue'
 import PerformanceCharts from '../components/analysis/PerformanceCharts.vue'
 import { Cable, FileSpreadsheet, RefreshCw, Upload } from 'lucide-vue-next'
@@ -20,7 +19,6 @@ const {
 </script>
 <template>
   <template v-if="hasActiveData || report || trades.length || activeLiveAccount || canRefreshTerminal">
-    <AccountStrip />
     <ReportSnapshot />
     <PerformanceCharts v-if="trades.length || (report?.balanceCurve && report.balanceCurve.length > 1)" />
     <section v-else-if="canRefreshTerminal" class="panel dashboard-empty" aria-labelledby="sync-history-title">

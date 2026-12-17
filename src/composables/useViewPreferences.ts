@@ -10,7 +10,7 @@ import type {
   StorageAdapter,
   TradeFilters,
 } from '../types/trading.ts'
-import { executionKinds, minimumSharedPeriods, openingWindowChoices } from '../types/trading.ts'
+import { minimumSharedPeriods, openingWindowChoices } from '../types/trading.ts'
 import { defaultCorrelationOptions } from '../lib/analytics/statistics.ts'
 import { defaultOpeningOverlapOptions } from '../lib/analytics/openingOverlap.ts'
 import { isRecord } from '../lib/workspaceValidation.ts'
@@ -25,7 +25,7 @@ export interface FundsFilters {
 export type PerformanceSplitMode = 'none' | 'account' | 'strategy' | 'symbol'
 
 export interface EntityViewPreferences {
-  quality: TradeFilters
+  slippage: TradeFilters
   analysis: {
     filters: TradeFilters
     drawdown: boolean
@@ -63,8 +63,8 @@ export function emptyTradeFilters(): TradeFilters {
     strategies: [],
     direction: '',
     weekday: '',
-    orderKind: '',
-    slippage: '',
+    outcome: '',
+    slippageSide: 'both',
     accounts: [],
   }
 }
@@ -89,7 +89,7 @@ export function emptyCorrelationFilters(): CorrelationFilters {
 
 export function defaultEntityPreferences(): EntityViewPreferences {
   return {
-    quality: emptyTradeFilters(),
+    slippage: emptyTradeFilters(),
     analysis: {
       filters: emptyTradeFilters(),
       drawdown: false,
@@ -135,8 +135,8 @@ function parseTradeFilters(value: unknown): TradeFilters {
     strategies: stringList(value.strategies),
     direction,
     weekday,
-    orderKind: value.orderKind === 'unknown' ? 'unknown' : executionKinds.find((kind) => kind === value.orderKind) ?? '',
-    slippage: (['measured', 'unknown', 'positive', 'negative', 'zero'] as const).find((item) => item === value.slippage) ?? '',
+    outcome: value.outcome === 'win' || value.outcome === 'loss' || value.outcome === 'flat' ? value.outcome : '',
+    slippageSide: value.slippageSide === 'open' || value.slippageSide === 'close' ? value.slippageSide : 'both',
     accounts: stringList(value.accounts),
   }
 }
@@ -191,7 +191,7 @@ function parseEntityPreferences(value: unknown): EntityViewPreferences | null {
   const splitAccounts = !splitStrategies && !splitSymbols && analysisRaw.splitAccounts === true
 
   return {
-    quality: parseTradeFilters(value.quality),
+    slippage: parseTradeFilters(value.slippage),
     analysis: {
       filters: parseTradeFilters(analysisRaw.filters),
       drawdown: analysisRaw.drawdown === true,
@@ -287,10 +287,10 @@ export function useViewPreferences(
     set: (value) => { current.value.trades.filters = value },
   })
   const filters = computed<TradeFilters>({
-    get: () => page.value === 'quality' ? current.value.quality
+    get: () => page.value === 'slippage' ? current.value.slippage
       : page.value === 'trades' ? current.value.trades.filters : current.value.analysis.filters,
     set: (value) => {
-      if (page.value === 'quality') current.value.quality = value
+      if (page.value === 'slippage') current.value.slippage = value
       else if (page.value === 'trades') current.value.trades.filters = value
       else current.value.analysis.filters = value
     },

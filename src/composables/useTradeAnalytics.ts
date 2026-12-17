@@ -2,7 +2,6 @@ import { computed, ref, watch } from 'vue'
 import type { Ref } from 'vue'
 import { language, translate } from '../i18n.ts'
 import type { WorkspaceState, KpiItem, ClassificationRule, Trade } from '../types/trading.ts'
-import { matchesExecution } from '../lib/analytics/slippage.ts'
 import { metrics, monthlyPnlHeatmap } from '../lib/analytics/statistics.ts'
 import { createTradeClassifier } from '../lib/analytics/classificationRules.ts'
 import {
@@ -84,9 +83,11 @@ export function useTradeAnalytics(
   }
 
   const filtered = computed(() => {
-    const { from, to } = filters.value
+    const { from, to, outcome } = filters.value
+    const result = page.value === 'trades' && outcome
     const scope = filterScope.value
     return resolved.value.filter((trade) => {
+      if (result && result !== (trade.net > 0 ? 'win' : trade.net < 0 ? 'loss' : 'flat')) return false
       const day = trade.time.slice(0, 10)
       return isDayInRange(day, from, to) && matchesScope(trade, day, scope)
     })
@@ -171,7 +172,7 @@ export function useTradeAnalytics(
     },
     { flush: 'post' },
   )
-  const usesFilters = computed(() => page.value === 'analysis' || page.value === 'trades' || page.value === 'quality')
+  const usesFilters = computed(() => page.value === 'analysis' || page.value === 'trades' || page.value === 'slippage')
   const activeTrades = computed(() => usesFilters.value ? filtered.value : resolved.value)
 
   /** 品种/策略/方向/星期/账户任一生效时，不能再走全账户账本曲线。 */
@@ -355,11 +356,13 @@ export function useTradeAnalytics(
   })
   const orderedTrades = computed(() => [...filtered.value].sort((a, b) => b.time.localeCompare(a.time)))
   const tableTrades = computed(() => {
-    const keyword = search.value.toLowerCase()
-    const scope = filters.value
-    if (!keyword && !scope.orderKind && !scope.slippage) return orderedTrades.value
-    return orderedTrades.value.filter((t) => matchesExecution(t, scope) && (!keyword ||
-      `${t.id} ${t.symbol} ${t.originalSymbol ?? ''} ${t.strategy} ${t.comment} ${t.sourceAccountName ?? ''}`.toLowerCase().includes(keyword)))
+    const keyword = search.value.trim().toLowerCase()
+    if (!keyword) return orderedTrades.value
+    const unassigned = translate('未分配')
+    return orderedTrades.value.filter((t) => [
+      t.id, t.symbol, t.originalSymbol, t.strategy === '未分配' ? unassigned : t.strategy,
+      t.comment, t.magic, t.sourceAccountName,
+    ].some(field => field?.toLowerCase().includes(keyword)))
   })
   const pageCount = computed(() =>
     Math.max(1, Math.ceil(tableTrades.value.length / 20)),

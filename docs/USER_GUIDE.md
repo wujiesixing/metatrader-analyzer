@@ -20,7 +20,7 @@ Analyze MetaTrader 4 and MetaTrader 5 trade history in your browser. Your trade 
 - [Terminal status and email alerts](#terminal-status-and-email-alerts)
 - [Back up and restore data](#back-up-and-restore-data)
 - [Analyze trades](#analyze-trades)
-  - [Pending prices and slippage](#pending-prices-and-slippage)
+  - [Slippage](#slippage)
   - [Map broker symbols](#map-broker-symbols)
   - [Group and compare strategies](#group-and-compare-strategies)
   - [How statistics are calculated](#how-statistics-are-calculated)
@@ -208,26 +208,30 @@ Select **Restore backup** to recover an earlier single-entry backup or a current
 
 - Chinese and English report headers are supported. HTML reports are decoded locally and times are displayed as exported.
 - MT4 history uses closed market orders for trade statistics and reads cash movements separately. MT5 uses closed positions for trade statistics. MT5 deals and orders supply opening comments, balance changes and cash flows. When a report has only deals, opening and closing deals reconstruct positions and combine partial closes. An exit deal without its opening record still contributes its reported result. Its position side is inferred from the close. Unknown opening details and the closed volume of an unmatched reversal are left blank.
-- Use **Overview**, **Trades**, **Cash movements**, **Performance**, and **Correlation** to analyze the loaded account. Filters cover dates, instruments, strategies, direction and weekday.
+- Use **Overview**, **Trades**, **Cash movements**, **Performance**, **Slippage**, and **Correlation** to analyze the loaded account. Date and weekday filters on **Trades** and **Slippage** use the closing time.
+- In **Trades**, filter by net profit, loss or break-even. Search by account, position or order ID, symbol, strategy, comment or Magic number. In groups with multiple currencies, amounts are sorted within each currency and the export includes a currency column.
 - When you split a **Performance** chart by account, strategy or instrument, the tooltip ranks values for the selected date from highest to lowest and highlights the line nearest the pointer. With at least two visible lines, click the plot to pin the tooltip and scroll the list. Hidden lines and cash flow markers do not count. While the tooltip is pinned, click any visible line to update the date and highlighted row. Click empty space in the chart or anywhere outside it to dismiss the tooltip.
 - Export filtered trades as Excel with the original trade comment and resolved strategy in separate columns. Print the report or save it as a PDF. In **Settings → Data & groups**, delete individual reports or clear trades for linked accounts. Clearing a linked account keeps its entry, connection, settings, strategy rules and instrument rules. Use **Refresh trade history** to load its trades again. **Clear all data** applies each action to the corresponding entries.
 
 The importer matches historical position tickets to opening orders for strategy comments. Closing stop-loss and take-profit comments are excluded from strategy matching. Magic stays blank when it is absent from the source.
 
-### Pending prices and slippage
+### Slippage
 
-In **Trades**, filter by entry type or slippage. Either side can match, so a trade can have both favorable and adverse slippage. Hover over a slippage value to see its reference price. Excel exports include these fields.
+Open **Analysis → Slippage** to compare entry and exit fills for an account, group or imported report. This page shares the history shown in **Trades** but keeps separate filters. It recalculates when history changes. Opening it makes no extra request to the bridge.
 
+Use **Entry / exit** to include entries, exits or both. Group the details by symbol, strategy, account (for groups), month or hour. Searching the table leaves the summary cards unchanged. Select a column heading to sort. **Export results** includes matching rows from every page in the displayed order.
+
+**Slippage** exports summary statistics. Excel exports from **Trades** omit reference prices and slippage. To preserve individual fills for later analysis, keep the original report or [save a JSON backup](#back-up-and-restore-data).
+
+- For a linked account, select **Refresh trade history** to include the latest fills. If a group member fails to sync, its last saved history remains in use.
 - For a buy, subtract the fill from the reference. For a sell, subtract the reference from the fill. Use the actual deal direction for exits. Positive is favorable. A buy stop at 4000 filled at 4000.35 has −35 points of slippage when one point equals 0.01.
-- Stops and limits use their order price. Stop limits use the limit price after activation. Market orders need an explicit requested price. Stop loss and take profit need a confirmed trigger and matching price. MT4 statements and bridge history typically lack the original pending price. MT4 tester reports can supply matching placement, modification and fill events. A dash means the reference or fill is unavailable.
-- Open **Analysis → Execution quality** to review slippage for the selected account, group or imported report. This page uses the same history as **Trades** and has its own filters. Opening it makes no extra request to the bridge.
-- Results update automatically when trade history changes. For a linked account, select **Refresh trade history** to include the latest fills. If a group member fails to sync, its last saved history remains in use.
-- A trade qualifies for coverage if either side can be measured. Entry and exit count independently. Partial fills are weighted by volume. A missing reference excludes that entire side. Confirmed zero slippage counts in means and percentages. Month and hour use the reported closing time.
+- Stops and limits use their order price. Stop limits use the limit price after activation. Market orders need an explicit requested price. Stop loss and take profit need a confirmed trigger and matching price. MT4 statements and bridge history typically lack the original pending price. MT4 tester reports can supply matching placement, modification and fill events.
+- Coverage is the share of filtered closed trades with at least one measurable side in the selected scope. Favorable, zero and adverse percentages use measurable samples. Entry and exit count independently. Partial fills are weighted by volume. A missing reference excludes that entire side. Confirmed zero slippage counts in means and percentages. Month and hour use the reported closing time.
 - Each symbol is calculated separately. When point sizes are unavailable or inconsistent, results use price differences. Estimated cash impact uses volume, tick size and tick value at sync time. Historical conversion rates may differ. Totals exclude missing amounts and never combine currencies. Slippage is already reflected in fills and does not change reported net P&L.
 
 ### Map broker symbols
 
-When brokers use different symbols for the same instrument, open **Management → Instrument**. Choose **All accounts and groups** or select specific groups, accounts and reports. Under **Match conditions**, check `GOLD` and `XAUUSD.m`, enter `XAUUSD` as the instrument name and select **Create rule**. Filters, performance, correlation and execution quality will group these symbols with existing `XAUUSD` trades.
+When brokers use different symbols for the same instrument, open **Management → Instrument**. Choose **All accounts and groups** or select specific groups, accounts and reports. Under **Match conditions**, check `GOLD` and `XAUUSD.m`, enter `XAUUSD` as the instrument name and select **Create rule**. Filters, performance, correlation and slippage statistics will group these symbols with existing `XAUUSD` trades.
 
 Each rule tests the original broker symbol. An exact match, prefix or suffix is enough. Matches are case-sensitive. Group rules take priority over member account rules, followed by global rules. The first matching rule in saved order wins within each scope. The resulting name is never matched again.
 

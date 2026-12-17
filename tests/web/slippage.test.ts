@@ -5,15 +5,20 @@ import { effectScope, nextTick } from 'vue'
 import { language, setLanguage } from '../../src/i18n.ts'
 import { emptyWorkspace } from '../../src/composables/useAccountLibrary.ts'
 import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts'
-import { emptyTradeFilters } from '../../src/composables/useViewPreferences.ts'
-import { executionQuality, matchesExecution } from '../../src/lib/analytics/slippage.ts'
-import { pendingPrice, slipText, slipValue } from '../../src/lib/formatExecution.ts'
+import { selectSlippageRows } from '../../src/composables/slippageTable.ts'
+import type { Execution } from '../../src/types/trading.ts'
+import { summarizeSlippage, measured } from '../../src/lib/analytics/slippage.ts'
+import { slipText } from '../../src/lib/formatSlippage.ts'
 import { readBridgeSnapshot } from '../../src/lib/metatrader/bridgeClient.ts'
 import { wireRoster, wireSync } from './bridgeFixtures.ts'
 import { terminalAccountId } from '../../src/lib/metatrader/localAccounts.ts'
 import { exportExcel, importFile, importTerminalSnapshot, parseRows } from '../../src/lib/reports/importer.ts'
 import { extractRawSnapshot, mergeDeltaSnapshot, nextDeltaSince } from '../../src/lib/reports/snapshotMerge.ts'
 import { parseSavedWorkspace } from '../../src/lib/workspaceValidation.ts'
+
+function slipValue(leg?: Execution) {
+  return measured(leg) ? leg.delta / (leg.point ?? 1) : undefined
+}
 
 const open = '2026.12.01 10:00:00'
 const close = '2026.12.05 17:00:00'
@@ -71,7 +76,7 @@ test('MT5 同品种参数引用可复用，参数无效或引用缺失时不接�
   await assert.rejects(read())
 })
 
-test('成交质量随交易历史同步，打开、切换和重载无额外请求，失败保留原值，清除立即生效', async (t) => {
+test('滑点统计随交易历史同步，打开、切换和重载无额外请求，失败保留原值，清除立即生效', async (t) => {
   const scope = effectScope()
   t.after(() => scope.stop())
   const values = new Map<string, string>()
@@ -104,15 +109,15 @@ test('成交质量随交易历史同步，打开、切换和重载无额外请�
     return Response.json(mode === 'cached' ? { ...response,
       history: { mode: 'unchanged' }, positions: { mode: 'unchanged' } } : response)
   })
-  async function showQuality(w: ReturnType<typeof reopen>) {
-    w.navigateTo('quality')
+  async function showSlippage(w: ReturnType<typeof reopen>) {
+    w.navigateTo('slippage')
     await nextTick()
     await new Promise(resolve => setImmediate(resolve))
   }
   const w = reopen()
   assert.ok(await w.loadBridgeAccounts({ host: 'vps.example', port: '8443', pairingCode: 'a'.repeat(43), remember: true }))
   const group = w.activeAccountId.value
-  await showQuality(w)
+  await showSlippage(w)
   assert.equal(w.filtered.value.length, 0)
   await w.switchAccount(id)
   assert.deepEqual(requests, [['/v2/sources', null]])
@@ -126,18 +131,18 @@ test('成交质量随交易历史同步，打开、切换和重载无额外请�
   assert.equal(w.filtered.value.length, 0)
   await w.switchAccount(group)
   assert.deepEqual(w.filtered.value.map(trade => trade.sourceAccountId), [id])
-  assert.equal(executionQuality(w.filtered.value, 'account').summary.samples, 2)
+  assert.equal(summarizeSlippage(w.filtered.value, 'account').summary.samples, 2)
   await w.switchAccount(id)
   const restored = reopen()
   assert.equal(restored.savedAccounts.value.find(row => row.id === id)?.action, 'clear')
-  await showQuality(restored)
+  await showSlippage(restored)
   assert.equal(requests.length, 2)
   assert.equal(slipValue(restored.filtered.value[0].openExecution), -35)
   restored.navigateTo('trades')
   await restored.refreshTerminal()
   assert.deepEqual(requests.at(-1), ['/v2/accounts/a/sync', null])
   assert.equal(slipValue(restored.trades.value[0].openExecution), -135)
-  await showQuality(restored)
+  await showSlippage(restored)
   assert.equal(requests.length, 3)
   assert.equal(slipValue(restored.filtered.value[0].openExecution), -135)
   mode = 'cached'
@@ -159,7 +164,7 @@ test('MT5 挂单按实际买卖侧计算，点大小和最小跳动分开，滑�
   const { trades: [t], report } = importTerminalSnapshot(snapshot())
   assert.equal(t.strategy, 'EA_1')
   assert.equal(t.openExecution?.kind, 'stop')
-  assert.equal(pendingPrice(t.openExecution), 4000)
+  assert.equal(t.openExecution?.reference, 4000)
   assert.equal(t.openExecution?.delta, -0.35)
   assert.equal(slipValue(t.openExecution), -35)
   assert.equal(slipText(t.openExecution?.delta, t.openExecution?.point), '-35 点')
@@ -180,7 +185,7 @@ test('空单限价、止损和止损限价单以可成交的限价作基准，�
   assert.equal(slipValue(t.openExecution), 5)
   assert.equal(slipValue(t.closeExecution), -20)
   const [limit] = paired([order('1', 'sell_stop_limit', 101, '', 100), exit], fills)
-  assert.equal(pendingPrice(limit.openExecution), 100)
+  assert.equal(limit.openExecution?.reference, 100)
   assert.equal(limit.openExecution?.trigger, 101)
   assert.equal(slipValue(limit.openExecution), 5)
   const [missing] = paired([order('1', 'sell stop limit', 101), exit], fills)
@@ -200,15 +205,13 @@ test('不可计算与零滑点互斥，普通市价成交、无效订单和错�
     const [t] = paired([row, noReference], fills)
     assert.equal(slipValue(t.openExecution), undefined)
     assert.equal(slipValue(t.closeExecution), undefined)
-    assert.equal(executionQuality([t], 'symbol').summary.samples, 0)
-    assert.ok(matchesExecution(t, { ...emptyTradeFilters(), slippage: 'unknown' }))
+    assert.equal(summarizeSlippage([t], 'symbol').summary.samples, 0)
   }
   const [t] = paired([order('1', 'buy', 100, '', 0, 100), noReference], fills)
   assert.equal(slipValue(t.openExecution), 0)
   assert.equal(slipText(0, 0.01), '0 点')
-  assert.equal(pendingPrice(t.openExecution), undefined)
-  assert.ok(matchesExecution(t, { ...emptyTradeFilters(), slippage: 'zero' }))
-  assert.equal(executionQuality([t], 'symbol').summary.flat, 1)
+  assert.equal(t.openExecution?.kind, 'market')
+  assert.equal(summarizeSlippage([t], 'symbol').summary.flat, 1)
 })
 
 test('多次成交按实际手数加权，只要一部分缺参考价就排除该侧，保留另一侧', () => {
@@ -225,7 +228,7 @@ test('多次成交按实际手数加权，只要一部分缺参考价就排除�
   assert.equal(t.closeExecution?.amount, 9)
   const [missing] = paired(orders.slice(0, 3), fills)
   assert.equal(missing.closeExecution?.delta, undefined)
-  const result = executionQuality([missing], 'symbol')
+  const result = summarizeSlippage([missing], 'symbol')
   assert.equal(result.rows[0].avgClose, undefined)
   assert.equal(result.summary.samples, 1)
   assert.equal(result.summary.amount, 4)
@@ -251,11 +254,11 @@ test('多次成交抵消不产生虚假滑点，金额可估算样本独立计�
   assert.equal(t.openExecution?.delta, 0)
   assert.equal(t.closeExecution?.delta, 0)
   const missing = { ...t, openExecution: { ...t.openExecution!, point: undefined, amount: undefined, currency: undefined } }
-  const { summary } = executionQuality([missing], 'symbol')
+  const { summary } = summarizeSlippage([missing], 'symbol')
   assert.equal(summary.flat, 2)
   assert.equal(summary.priced, 1)
   assert.equal(summary.amount, 0)
-  const noMoney = executionQuality([{ ...missing, closeExecution: undefined }], 'symbol')
+  const noMoney = summarizeSlippage([{ ...missing, closeExecution: undefined }], 'symbol')
   assert.equal(noMoney.summary.amount, undefined)
   assert.equal(noMoney.summary.priced, 0)
 })
@@ -269,7 +272,7 @@ test('MT4 回测跟随挂单和止损修改，普通历史报告不从开平仓�
     [4, open, 'modify', 42, 1, 1.20003, 1.19, 0],
     [5, close, 's/l', 42, 1, 1.18999, 0, 0, -10, 990],
   ])
-  assert.equal(pendingPrice(t.openExecution), 1.2)
+  assert.equal(t.openExecution?.reference, 1.2)
   assert.equal(t.openExecution?.delta, -0.00003)
   assert.equal(t.closeExecution?.delta, -0.00001)
   assert.equal(t.openExecution?.point, undefined)
@@ -277,7 +280,7 @@ test('MT4 回测跟随挂单和止损修改，普通历史报告不从开平仓�
   const regular = parseRows([['Closed Transactions:'],
     ['Ticket', 'Open Time', 'Type', 'Size', 'Item', 'Price', 'S/L', 'Close Time', 'Close Price', 'Profit'],
     [42, open, 'buy', 1, 'GBPUSD', 1.2, 1.19, close, 1.18999, -10]])
-  assert.equal(executionQuality(regular.trades, 'symbol').summary.trades, 0)
+  assert.equal(summarizeSlippage(regular.trades, 'symbol').summary.trades, 0)
 })
 
 test('MT5 持仓表只引用同订单的开仓参考价，不按平仓时间猜测平仓单', () => {
@@ -306,16 +309,16 @@ test('MT5 持仓表有明确持仓编号时核对平仓单，报告盈亏和成�
   assert.equal(slipValue(result.trades[0].closeExecution), 12)
 })
 
-test('成交质量按侧计数，空值不占分母，零值参与，品种、单位和币种不会混算', () => {
+test('滑点统计按侧计数，空值不占分母，零值参与，品种、单位和币种不会混算', () => {
   const t = importTerminalSnapshot(snapshot()).trades[0]
   const zero = { ...t, openExecution: { ...t.openExecution!, delta: 0, point: undefined, amount: 0 }, closeExecution: undefined }
   const unknown = { ...t, openExecution: undefined, closeExecution: undefined }
   const other = { ...t, symbol: 'EURUSD', openExecution: undefined, closeExecution: { ...t.closeExecution!, currency: 'EUR' } }
-  const { summary, rows } = executionQuality([t, zero, unknown, other], 'symbol')
+  const { summary, rows } = summarizeSlippage([t, zero, unknown, other], 'symbol')
   assert.deepEqual([summary.trades, summary.samples, summary.flat, summary.favorable, summary.adverse], [3, 4, 1, 2, 1])
   assert.equal(summary.currency, null)
   assert.equal(summary.amount, undefined)
-  const accounts = executionQuality([{ ...t, sourceAccountId: '1', sourceAccountName: 'Shared name' },
+  const accounts = summarizeSlippage([{ ...t, sourceAccountId: '1', sourceAccountName: 'Shared name' },
     { ...t, sourceAccountId: '2', sourceAccountName: 'Shared name' }], 'account')
   assert.equal(accounts.rows.length, 2)
   assert.equal(rows.length, 2)
@@ -325,12 +328,69 @@ test('成交质量按侧计数，空值不占分母，零值参与，品种、�
   assert.equal(rows[1].worst, -0.35)
   assert.equal(rows[0].avgOpen, undefined)
   assert.equal(rows[0].worst, undefined)
-  assert.deepEqual(executionQuality([unknown], 'month').rows, [])
-  assert.equal(executionQuality([t, other], 'strategy').rows.length, 2)
-  assert.equal(executionQuality([t], 'hour').rows[0].label, '17:00')
-  assert.ok(matchesExecution(t, { ...emptyTradeFilters(), slippage: 'negative', orderKind: 'stop' }))
-  assert.ok(matchesExecution(t, { ...emptyTradeFilters(), slippage: 'positive' }))
-  assert.ok(!matchesExecution(t, { ...emptyTradeFilters(), slippage: 'zero' }))
+  assert.deepEqual(summarizeSlippage([unknown], 'month').rows, [])
+  assert.equal(summarizeSlippage([t, other], 'strategy').rows.length, 2)
+  assert.equal(summarizeSlippage([t], 'hour').rows[0].label, '17:00')
+  const entries = summarizeSlippage([t, zero, unknown, other], 'symbol', 'open')
+  assert.deepEqual([entries.summary.trades, entries.summary.samples, entries.summary.flat], [2, 2, 1])
+  assert.equal(entries.rows.length, 1)
+  assert.equal(entries.rows[0].avgClose, undefined)
+  assert.equal(entries.summary.currency, t.openExecution!.currency)
+  const exits = summarizeSlippage([t, zero, unknown, other], 'symbol', 'close')
+  assert.deepEqual([exits.summary.trades, exits.summary.samples, exits.summary.favorable], [2, 2, 2])
+  assert.ok(exits.rows.every(r => !r.openings && r.avgOpen === undefined && r.worst === undefined))
+  assert.equal(exits.summary.currency, null)
+})
+
+test('滑点表按占比和显示单位排序，缺失值置底，搜索维度或品种不改变原始顺序', () => {
+  const trade = importTerminalSnapshot(snapshot()).trades[0]
+  const base = summarizeSlippage([trade], 'symbol').rows[0]
+  const rows = [
+    { ...base, label: 'EA 10', symbol: 'A', avgOpen: 0.2, point: 0.1, amount: 5, currency: 'USD', favorable: 2, samples: 5 },
+    { ...base, label: 'EA 2', symbol: 'B', avgOpen: 0.05, point: 0.01, amount: 4, currency: 'EUR', favorable: 1, samples: 1 },
+    { ...base, label: 'Other', symbol: 'FX', avgOpen: undefined, amount: undefined, favorable: 0, samples: 1 },
+    { ...base, label: 'Other', symbol: 'X', avgOpen: -1, point: undefined, amount: 2, currency: 'EUR', favorable: 1, samples: 2 },
+  ]
+  const symbols = (items: { symbol: string }[]) => items.map(r => r.symbol)
+  assert.deepEqual(symbols(selectSlippageRows(rows, '  ea ', 'label', 'asc')), ['B', 'A'])
+  assert.deepEqual(symbols(selectSlippageRows(rows, 'x', null, null)), ['FX', 'X'])
+  assert.deepEqual(symbols(selectSlippageRows(rows, '', 'avgOpen', 'asc')), ['A', 'B', 'X', 'FX'])
+  assert.deepEqual(symbols(selectSlippageRows(rows, '', 'avgOpen', 'desc')), ['B', 'A', 'X', 'FX'])
+  assert.deepEqual(symbols(selectSlippageRows(rows, '', 'favorable', 'desc')), ['B', 'X', 'A', 'FX'])
+  assert.deepEqual(symbols(selectSlippageRows(rows, '', 'amount', 'desc')), ['B', 'X', 'A', 'FX'])
+  assert.deepEqual(symbols(rows), ['A', 'B', 'FX', 'X'])
+})
+
+test('净盈亏按交易净额筛选，交易搜索支持 Magic，滑点侧别与交易记录独立保存和重置', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const w = scope.run(() => createTradeWorkspace({ storage: null }))!
+  const base = importTerminalSnapshot(snapshot()).trades[0]
+  w.navigateTo('trades')
+  w.trades.value = [
+    { ...base, id: '1', net: 1, magic: '732456' },
+    { ...base, id: '2', net: -3, profit: 2, commission: -5, magic: '' },
+    { ...base, id: '3', net: 0, magic: '' },
+  ]
+  await nextTick()
+  w.search.value = ' 732456 '
+  assert.deepEqual(w.tableTrades.value.map(t => t.id), ['1'])
+  w.search.value = ''
+  for (const [result, net] of [['win', 1], ['flat', 0], ['loss', -3]] as const) {
+    w.filters.value.outcome = result
+    assert.deepEqual(w.tableTrades.value.map(t => t.net), [net])
+  }
+  w.navigateTo('slippage')
+  w.filters.value.slippageSide = 'open'
+  assert.equal(w.filtered.value.length, 3)
+  w.navigateTo('trades')
+  assert.equal(w.filters.value.outcome, 'loss')
+  w.resetFilters()
+  assert.equal(w.filtered.value.length, 3)
+  w.navigateTo('slippage')
+  assert.equal(w.filters.value.slippageSide, 'open')
+  w.resetFilters()
+  assert.equal(w.filters.value.slippageSide, 'both')
 })
 
 test('增量跨日合并保留旧挂单，用最新成交重算，备份恢复拒绝无效值', () => {
@@ -350,20 +410,40 @@ test('增量跨日合并保留旧挂单，用最新成交重算，备份恢复�
   assert.equal(parseSavedWorkspace(saved), null)
 })
 
-test('本地报告直接显示成交质量，品种重命名不覆盖原始数据或改变滑点，三个页面独立筛选', async (t) => {
+test('交易记录忽略已移除的旧滑点与开仓类型筛选，保留普通筛选', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const stored = JSON.stringify({
+    local: { trades: { filters: { from: '2026-01-01', orderKind: 'limit', slippage: 'unknown' } } },
+  })
+  const storage = {
+    getItem: (key: string) => key === 'metatrader-analyzer-view-preferences' ? stored : null,
+    setItem() {},
+    removeItem() {},
+  }
+  const w = scope.run(() => createTradeWorkspace({ storage }))!
+  w.navigateTo('trades')
+  w.trades.value = importTerminalSnapshot(snapshot()).trades
+  await nextTick()
+  assert.equal(w.filters.value.from, '2026-01-01')
+  assert.ok(!('orderKind' in w.filters.value) && !('slippage' in w.filters.value))
+  assert.equal(w.tableTrades.value.length, 1)
+})
+
+test('本地报告直接显示滑点统计，品种重命名不覆盖原始数据或改变滑点，三个页面独立筛选', async (t) => {
   const scope = effectScope()
   t.after(() => scope.stop())
   const w = scope.run(() => createTradeWorkspace({ storage: null }))!
   const base = importTerminalSnapshot(snapshot()).trades[0]
   w.page.value = 'trades'
   w.trades.value = [base, ...Array.from({ length: 20 }, (_, i) => ({
-    ...base, id: String(i), symbol: 'GBPUSD', openExecution: undefined, closeExecution: undefined,
+    ...base, id: String(i), symbol: 'GBPUSD', direction: base.direction === 'buy' ? 'sell' as const : 'buy' as const,
+    openExecution: undefined, closeExecution: undefined,
   }))]
   await nextTick()
   assert.equal(w.pageCount.value, 2)
   w.currentPage.value = 2
-  w.filters.value.slippage = 'negative'
-  w.filters.value.orderKind = 'stop'
+  w.filters.value.direction = base.direction
   await nextTick()
   assert.equal(w.currentPage.value, 1)
   assert.equal(w.tableTrades.value.length, 1)
@@ -373,16 +453,16 @@ test('本地报告直接显示成交质量，品种重命名不覆盖原始数�
   w.page.value = 'analysis'
   assert.equal(w.filtered.value.length, 21)
   w.filters.value.symbols = ['GBPUSD']
-  assert.equal(executionQuality(w.filtered.value, 'symbol').summary.samples, 0)
-  w.navigateTo('quality')
+  assert.equal(summarizeSlippage(w.filtered.value, 'symbol').summary.samples, 0)
+  w.navigateTo('slippage')
   await nextTick()
   assert.equal(w.filtered.value.length, 21)
-  assert.equal(executionQuality(w.filtered.value, 'symbol').summary.samples, 2)
+  assert.equal(summarizeSlippage(w.filtered.value, 'symbol').summary.samples, 2)
   w.navigateTo('symbols')
   w.rulePrefixes.value = ['XAU']
   w.ruleName.value = 'GOLD'
   await w.addRule(['global'])
-  w.navigateTo('quality')
+  w.navigateTo('slippage')
   await nextTick()
   w.filters.value.symbols = ['GOLD']
   assert.equal(w.filtered.value.length, 1)
@@ -392,40 +472,44 @@ test('本地报告直接显示成交质量，品种重命名不覆盖原始数�
   w.navigateTo('analysis')
   assert.deepEqual(w.filters.value.symbols, ['GBPUSD'])
   w.page.value = 'trades'
+  await nextTick()
+  assert.equal(w.filters.value.direction, base.direction)
   assert.equal(w.tableTrades.value.length, 1)
   w.resetFilters()
   assert.equal(w.tableTrades.value.length, 21)
 })
 
-test('中英文 Excel 导出和重新导入保留可计算的两侧及真实零值，空值不补零', async (t) => {
+test('交易记录导出只包含交易字段，重新导入保留原品种和成交价，不推测滑点', async (t) => {
   const first = importTerminalSnapshot(snapshot()).trades[0]
   const second = { ...first, id: '9', openPrice: 4000, openExecution: { ...first.openExecution!, delta: 0, amount: 0 }, closeExecution: undefined }
-  const stopLimit = { ...first, id: '10',
-    openExecution: { ...first.openExecution!, kind: 'stopLimit' as const, trigger: 4001 },
-    closeExecution: { kind: 'stopLimit' as const, trigger: 4009 } }
   let exported: Uint8Array | undefined
   const previous = language.value
   XLSX.set_fs({ writeFileSync: (_: string, bytes: Uint8Array) => { exported = bytes } })
   t.after(() => { XLSX.set_fs(undefined); setLanguage(previous) })
   for (const lang of ['zh', 'en'] as const) {
     setLanguage(lang)
-    exportExcel([{ ...first, originalSymbol: 'GOLD' }, second, stopLimit], 'slippage.xlsx')
+    exportExcel([{ ...first, originalSymbol: 'GOLD' }, second], 'trades.xlsx')
     assert.ok(exported)
     const workbook = XLSX.read(exported)
     const [header, row] = XLSX.utils.sheet_to_json<string[]>(workbook.Sheets[workbook.SheetNames[0]], { header: 1 })
     assert.equal(row[header.indexOf(lang === 'zh' ? '统一品种' : 'Mapped Symbol')], first.symbol)
+    assert.doesNotMatch(header.join('|'), /订单类型|滑点|点大小|参考价|触发价|order type|slippage|point|reference|trigger|impact/i)
+    assert.equal(header.length, row.length)
     const { trades } = await importFile(new Blob([new Uint8Array(exported)]))
-    const measured = trades.find((trade) => trade.id === first.id)!
-    const zero = trades.find((trade) => trade.id === second.id)!
-    assert.equal(measured.symbol, 'GOLD')
-    assert.equal(zero.symbol, second.symbol)
-    assert.deepEqual(measured.openExecution, first.openExecution)
-    assert.deepEqual(measured.closeExecution, first.closeExecution)
-    assert.equal(slipValue(zero.openExecution), 0)
-    assert.equal(zero.closeExecution, undefined)
-    const restored = trades.find((trade) => trade.id === stopLimit.id)!
-    assert.deepEqual(restored.openExecution, stopLimit.openExecution)
-    assert.deepEqual(restored.closeExecution, stopLimit.closeExecution)
-    assert.equal(slipValue(restored.closeExecution), undefined)
+    const reimported = trades.find((trade) => trade.id === first.id)!
+    assert.equal(reimported.symbol, 'GOLD')
+    assert.equal(reimported.openPrice, first.openPrice)
+    assert.equal(reimported.closePrice, first.closePrice)
+    assert.equal(trades.find((trade) => trade.id === second.id)?.symbol, second.symbol)
+    assert.equal(summarizeSlippage(trades, 'symbol').summary.samples, 0)
+    assert.equal(summarizeSlippage([first, second], 'symbol').summary.samples, 3)
+    const currencyLabel = lang === 'zh' ? '币种' : 'Currency'
+    assert.ok(!header.includes(currencyLabel))
+    exportExcel([{ ...first, sourceAccountId: 'a' }, { ...second, sourceAccountId: 'b' }],
+      'mixed.xlsx', undefined, new Map([['a', 'EUR'], ['b', 'USD']]))
+    const mixed = XLSX.read(exported)
+    const [columns, a, b] = XLSX.utils.sheet_to_json<string[]>(mixed.Sheets[mixed.SheetNames[0]], { header: 1 })
+    const index = columns.indexOf(currencyLabel)
+    assert.deepEqual([a[index], b[index]], ['EUR', 'USD'])
   }
 })

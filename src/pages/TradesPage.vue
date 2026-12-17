@@ -1,35 +1,25 @@
 <script setup lang="ts">
-import { translate } from "../i18n.ts"
-
 import { computed, watch } from 'vue'
-import { Download, Search } from 'lucide-vue-next'
+import { ArrowRightLeft, Download, Search } from 'lucide-vue-next'
+import { translate } from '../i18n.ts'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
 import { compareNullableNumber, compareText, useTableSort } from '../composables/useTableSort.ts'
-import { formatTradeNumber } from '../lib/reports/tradeNumbers.ts'
-import { orderLabel, pendingPrice, slipDetail, slipText, slipValue, tone } from '../lib/formatExecution.ts'
+import { confirmedOpeningTime } from '../lib/analytics/openingOverlap.ts'
+import { cleanTradeNumber, formatTradeNumber } from '../lib/reports/tradeNumbers.ts'
+import type { Trade } from '../types/trading.ts'
+import CompactValue from '../components/CompactValue.vue'
 import SortableTh from '../components/SortableTh.vue'
 import TradeFilters from '../components/analysis/TradeFilters.vue'
 
 type TradeSortKey =
-  | 'account'
-  | 'time'
-  | 'id'
-  | 'openTime'
-  | 'orderKind'
-  | 'pendingPrice'
-  | 'openExecution'
-  | 'closeExecution'
-  | 'openPrice'
-  | 'symbol'
-  | 'direction'
-  | 'volume'
-  | 'strategy'
-  | 'commission'
-  | 'swap'
-  | 'net'
+  | 'symbol' | 'account' | 'time' | 'id' | 'direction' | 'volume' | 'strategy'
+  | 'openTime' | 'openPrice' | 'closePrice' | 'commission' | 'fee' | 'swap' | 'net'
 
 const {
   trades,
+  groupAggregation,
+  compactCount,
+  count,
   search,
   currentPage,
   money,
@@ -42,71 +32,89 @@ const {
 
 const { sortKey, sortDir, toggleSort } = useTableSort<TradeSortKey>()
 
+const searchHint = computed(() => translate(isGroupView.value
+  ? '按账户、编号、品种、策略、备注或 Magic 搜索'
+  : '按编号、品种、策略、备注或 Magic 搜索'))
+const hasFees = computed(() => trades.value.some(t => Boolean(t.fee)))
+const columns = computed(() => {
+  const headers: { key: TradeSortKey; label: string; numeric?: boolean; ascending?: boolean }[] = [
+    { key: 'symbol', label: translate('品种'), ascending: true },
+    { key: 'account', label: translate('账户'), ascending: true },
+    { key: 'time', label: translate('平仓时间') },
+    { key: 'id', label: translate('持仓 / 订单号') },
+    { key: 'direction', label: translate('方向'), ascending: true },
+    { key: 'volume', label: translate('手数'), numeric: true },
+    { key: 'strategy', label: translate('策略'), ascending: true },
+    { key: 'openTime', label: translate('开仓时间') },
+    { key: 'openPrice', label: translate('开仓价'), numeric: true },
+    { key: 'closePrice', label: translate('平仓价'), numeric: true },
+    { key: 'commission', label: translate('手续费'), numeric: true },
+    { key: 'fee', label: translate('其他费用'), numeric: true },
+    { key: 'swap', label: translate('库存费'), numeric: true },
+    { key: 'net', label: translate('净盈亏'), numeric: true },
+  ]
+  return headers.filter(({ key }) =>
+    (key !== 'account' || isGroupView.value) && (key !== 'fee' || hasFees.value))
+})
+
 function displayStrategy(name: string) {
   return name === '未分配' ? translate(name) : name
+}
+function displayDirection(direction: Trade['direction']) {
+  return translate(direction === 'buy' ? '多单' : '空单')
+}
+
+const currencies = computed(() => {
+  const group = groupAggregation.value
+  return group?.mixedCurrency ? new Map(group.memberSummaries.map(m => [m.id, m.currency])) : undefined
+})
+function rowCurrency(t: Trade) {
+  return currencies.value?.get(t.sourceAccountId ?? '') ?? ''
+}
+function amount(t: Trade, field: 'commission' | 'fee' | 'swap' | 'net') {
+  const value = t[field] ?? 0
+  if (!currencies.value) return field === 'net' ? signed(value) : money(value)
+  const prefix = field === 'net' && value > 0 ? '+' : ''
+  return prefix + formatTradeNumber(value) + ' ' + rowCurrency(t)
 }
 
 const sortedTrades = computed(() => {
   const key = sortKey.value
   const dir = sortDir.value
-  if (!key || !dir) return tableTrades.value
-  return [...tableTrades.value].sort((a, b) => {
-    let cmp = 0
+  const list = tableTrades.value
+  if (!key || !dir) return list
+  // Confirm timestamps once per trade. The report may have filled a missing open time with the close time.
+  if (key === 'openTime') {
+    return list.map(trade => ({ trade, time: confirmedOpeningTime(trade) }))
+      .sort((a, b) => compareText(a.time, b.time, dir))
+      .map(({ trade }) => trade)
+  }
+  // Stable sorting preserves the default most-recent-close order for ties.
+  return [...list].sort((a, b) => {
     switch (key) {
       case 'account':
-        cmp = compareText(a.sourceAccountName, b.sourceAccountName, dir)
-        break
+        return compareText(a.sourceAccountName, b.sourceAccountName, dir)
       case 'time':
-        cmp = compareText(a.time, b.time, dir)
-        break
       case 'id':
-        cmp = compareText(a.id, b.id, dir)
-        break
-      case 'openTime':
-        cmp = compareText(a.openTime, b.openTime, dir)
-        break
-      case 'orderKind':
-        cmp = compareText(a.openExecution?.kind, b.openExecution?.kind, dir)
-        break
-      case 'pendingPrice':
-        cmp = compareNullableNumber(pendingPrice(a.openExecution), pendingPrice(b.openExecution), dir)
-        break
-      case 'openExecution':
-      case 'closeExecution': {
-        // Sort points and raw differences in separate blocks. Missing values always come last.
-        const left = slipValue(a[key])
-        const right = slipValue(b[key])
-        cmp = left !== undefined && right !== undefined && Boolean(a[key]?.point) !== Boolean(b[key]?.point)
-          ? a[key]?.point ? -1 : 1
-          : compareNullableNumber(left, right, dir)
-        break
-      }
-      case 'openPrice':
-        cmp = compareNullableNumber(a.openPrice, b.openPrice, dir)
-        break
       case 'symbol':
-        cmp = compareText(a.symbol, b.symbol, dir)
-        break
+        return compareText(a[key], b[key], dir)
       case 'direction':
-        cmp = compareText(a.direction, b.direction, dir)
-        break
-      case 'volume':
-        cmp = compareNullableNumber(a.volume, b.volume, dir)
-        break
+        return compareText(displayDirection(a.direction), displayDirection(b.direction), dir)
       case 'strategy':
-        cmp = compareText(displayStrategy(a.strategy), displayStrategy(b.strategy), dir)
-        break
+        return compareText(displayStrategy(a.strategy), displayStrategy(b.strategy), dir)
+      case 'openPrice':
+      case 'closePrice':
+        return compareNullableNumber(a[key] == null ? null : cleanTradeNumber(a[key]),
+          b[key] == null ? null : cleanTradeNumber(b[key]), dir)
+      case 'volume':
+        return compareNullableNumber(a.volume || undefined, b.volume || undefined, dir)
       case 'commission':
-        cmp = compareNullableNumber(a.commission, b.commission, dir)
-        break
+      case 'fee':
       case 'swap':
-        cmp = compareNullableNumber(a.swap, b.swap, dir)
-        break
       case 'net':
-        cmp = compareNullableNumber(a.net, b.net, dir)
-        break
+        return compareText(rowCurrency(a), rowCurrency(b), 'asc') ||
+          compareNullableNumber(a[key] ?? 0, b[key] ?? 0, dir)
     }
-    return cmp || compareText(a.time, b.time, 'desc')
   })
 })
 
@@ -118,6 +126,15 @@ const pagedRows = computed(() => {
 watch([sortKey, sortDir], () => {
   currentPage.value = 1
 })
+watch(hasFees, visible => {
+  if (!visible && sortKey.value === 'fee') {
+    sortKey.value = null
+    sortDir.value = null
+  }
+})
+watch(pageCount, n => {
+  if (currentPage.value > n) currentPage.value = n
+})
 </script>
 
 <template>
@@ -125,14 +142,21 @@ watch([sortKey, sortDir], () => {
   <section class="panel trades-panel">
     <div class="panel-title">
       <h2>
-        {{ translate('历史交易') }} <span class="count">{{ tableTrades.length }}</span>
+        <ArrowRightLeft :size="17" />{{ translate('历史交易') }}
+        <span class="count"><CompactValue :compact="compactCount(tableTrades.length)" :full="count(tableTrades.length)" /></span>
       </h2>
       <div class="table-actions">
         <div class="search">
-          <Search :size="16" /><input v-model="search" :aria-label="translate('搜索订单、品种或策略')"
-            :placeholder="translate('搜索订单、品种或策略')" />
+          <Search :size="16" />
+          <input
+            v-model="search"
+            type="search"
+            :aria-label="searchHint"
+            :title="searchHint"
+            :placeholder="translate('搜索交易')"
+          />
         </div>
-        <button class="button" type="button" :disabled="!tableTrades.length" @click="exportTrades(sortedTrades)">
+        <button class="button" type="button" :disabled="!tableTrades.length" @click="exportTrades(sortedTrades, currencies)">
           <Download :size="15" />{{ translate('导出结果') }}
         </button>
       </div>
@@ -142,142 +166,36 @@ watch([sortKey, sortDir], () => {
         <thead>
           <tr>
             <SortableTh
-              v-if="isGroupView"
-              :label="translate('账户')"
-              :active="sortKey === 'account'"
+              v-for="column in columns"
+              :key="column.key"
+              :class="{ 'trade-symbol': column.key === 'symbol' }"
+              :label="column.label"
+              :numeric="column.numeric"
+              :active="sortKey === column.key"
               :dir="sortDir"
-              @sort="toggleSort('account', 'asc')"
-            />
-            <SortableTh
-              :label="translate('平仓时间')"
-              :active="sortKey === 'time'"
-              :dir="sortDir"
-              @sort="toggleSort('time', 'desc')"
-            />
-            <SortableTh
-              :label="translate('持仓 / 订单')"
-              :active="sortKey === 'id'"
-              :dir="sortDir"
-              @sort="toggleSort('id', 'desc')"
-            />
-            <SortableTh
-              :label="translate('开仓时间')"
-              :active="sortKey === 'openTime'"
-              :dir="sortDir"
-              @sort="toggleSort('openTime', 'desc')"
-            />
-            <SortableTh
-              class="trade-symbol"
-              :label="translate('品种')"
-              :active="sortKey === 'symbol'"
-              :dir="sortDir"
-              @sort="toggleSort('symbol', 'asc')"
-            />
-            <SortableTh
-              :label="translate('方向')"
-              :active="sortKey === 'direction'"
-              :dir="sortDir"
-              @sort="toggleSort('direction', 'asc')"
-            />
-            <SortableTh
-              :label="translate('开仓类型')"
-              :active="sortKey === 'orderKind'"
-              :dir="sortDir"
-              @sort="toggleSort('orderKind', 'asc')"
-            />
-            <SortableTh
-              :label="translate('挂单价')"
-              :active="sortKey === 'pendingPrice'"
-              :dir="sortDir"
-              numeric
-              @sort="toggleSort('pendingPrice', 'desc')"
-            />
-            <SortableTh
-              :label="translate('开仓价 / 平仓价')"
-              :active="sortKey === 'openPrice'"
-              :dir="sortDir"
-              numeric
-              @sort="toggleSort('openPrice', 'desc')"
-            />
-            <SortableTh
-              :label="translate('开仓滑点')"
-              :active="sortKey === 'openExecution'"
-              :dir="sortDir"
-              numeric
-              @sort="toggleSort('openExecution', 'asc')"
-            />
-            <SortableTh
-              :label="translate('平仓滑点')"
-              :active="sortKey === 'closeExecution'"
-              :dir="sortDir"
-              numeric
-              @sort="toggleSort('closeExecution', 'asc')"
-            />
-            <SortableTh
-              :label="translate('手数')"
-              :active="sortKey === 'volume'"
-              :dir="sortDir"
-              numeric
-              @sort="toggleSort('volume', 'desc')"
-            />
-            <SortableTh
-              :label="translate('策略')"
-              :active="sortKey === 'strategy'"
-              :dir="sortDir"
-              @sort="toggleSort('strategy', 'asc')"
-            />
-            <SortableTh
-              :label="translate('手续费')"
-              :active="sortKey === 'commission'"
-              :dir="sortDir"
-              numeric
-              @sort="toggleSort('commission', 'desc')"
-            />
-            <SortableTh
-              :label="translate('库存费')"
-              :active="sortKey === 'swap'"
-              :dir="sortDir"
-              numeric
-              @sort="toggleSort('swap', 'desc')"
-            />
-            <SortableTh
-              :label="translate('净盈亏')"
-              :active="sortKey === 'net'"
-              :dir="sortDir"
-              numeric
-              @sort="toggleSort('net', 'desc')"
+              @sort="toggleSort(column.key, column.ascending ? 'asc' : 'desc')"
             />
           </tr>
         </thead>
         <tbody>
           <tr v-for="t in pagedRows" :key="(t.sourceAccountId || '') + ':' + t.id + ':' + t.time">
-            <td v-if="isGroupView" class="subtle">{{ t.sourceAccountName || '—' }}</td>
-            <td>{{ t.time.replace('T', ' ') }}</td>
-            <td class="subtle">{{ t.id }}</td>
-            <td>{{ t.openTime?.replace('T', ' ') || '—' }}</td>
             <td class="trade-symbol" :title="t.originalSymbol ? translate('原始品种：{symbol}', { symbol: t.originalSymbol }) : t.symbol">
               <b>{{ t.symbol }}</b>
             </td>
-            <td>
-              <span :class="['direction', t.direction]">{{
-                t.direction === 'buy' ? translate('多单') : translate('空单')
-              }}</span>
-            </td>
-            <td :title="slipDetail(t.openExecution)">{{ orderLabel(t.openExecution?.kind) }}</td>
-            <td class="numeric" :title="slipDetail(t.openExecution)">{{ formatTradeNumber(pendingPrice(t.openExecution)) }}</td>
-            <td>{{ formatTradeNumber(t.openPrice) }} / {{ formatTradeNumber(t.closePrice) }}</td>
-            <td class="numeric" :class="tone(t.openExecution?.delta)" :title="slipDetail(t.openExecution)">
-              {{ slipText(t.openExecution?.delta, t.openExecution?.point) }}
-            </td>
-            <td class="numeric" :class="tone(t.closeExecution?.delta)" :title="slipDetail(t.closeExecution)">
-              {{ slipText(t.closeExecution?.delta, t.closeExecution?.point) }}
-            </td>
+            <td v-if="isGroupView" class="subtle">{{ t.sourceAccountName || '—' }}</td>
+            <td>{{ t.time.replace('T', ' ') }}</td>
+            <td class="subtle">{{ t.id || '—' }}</td>
+            <td><span :class="['direction', t.direction]">{{ displayDirection(t.direction) }}</span></td>
             <td class="numeric">{{ formatTradeNumber(t.volume || undefined) }}</td>
             <td>{{ displayStrategy(t.strategy) }}</td>
-            <td class="numeric">{{ money(t.commission) }}</td>
-            <td class="numeric">{{ money(t.swap) }}</td>
-            <td class="numeric" :class="t.net >= 0 ? 'positive' : 'negative'">
-              {{ signed(t.net) }}
+            <td>{{ confirmedOpeningTime(t)?.replace('T', ' ') || '—' }}</td>
+            <td class="numeric">{{ formatTradeNumber(t.openPrice) }}</td>
+            <td class="numeric">{{ formatTradeNumber(t.closePrice) }}</td>
+            <td class="numeric">{{ amount(t, 'commission') }}</td>
+            <td v-if="hasFees" class="numeric">{{ amount(t, 'fee') }}</td>
+            <td class="numeric">{{ amount(t, 'swap') }}</td>
+            <td class="numeric" :class="{ positive: t.net > 0, negative: t.net < 0 }">
+              {{ amount(t, 'net') }}
             </td>
           </tr>
         </tbody>
@@ -291,7 +209,7 @@ watch([sortKey, sortDir], () => {
       }}
     </p>
     <div class="pagination">
-      <span>{{ translate('{count} 笔交易 · 每页 {pageSize} 笔', { count: tableTrades.length, pageSize: 20 }) }}</span>
+      <span>{{ translate('{count} 笔交易 · 每页 {pageSize} 笔', { count: count(tableTrades.length), pageSize: 20 }) }}</span>
       <div>
         <button
           class="button"

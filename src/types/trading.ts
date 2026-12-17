@@ -8,7 +8,7 @@ export type PageId =
   | 'symbols'
   | 'analysis'
   | 'correlation'
-  | 'quality'
+  | 'slippage'
   | 'settings'
 export type Direction = 'buy' | 'sell'
 export type CorrelationKey = 'strategy' | 'symbol' | 'strategySymbol' | 'account' | 'accountStrategy'
@@ -177,10 +177,10 @@ export interface InstrumentStrategySelection {
 export interface TradeFilters extends InstrumentStrategySelection {
   from: string
   to: string
+  outcome: 'win' | 'loss' | 'flat' | ''
+  slippageSide: 'both' | 'open' | 'close'
   direction: Direction | ''
   weekday: number | ''
-  orderKind: ExecutionKind | 'unknown' | ''
-  slippage: 'measured' | 'unknown' | 'positive' | 'negative' | 'zero' | ''
   /** 账户组视图下按成员账户 ID 多选筛选；空数组表示全部成员。 */
   accounts?: string[]
 }

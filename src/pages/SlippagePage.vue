@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import ExecutionQuality from '../components/analysis/ExecutionQuality.vue'
+import SlippageSummary from '../components/analysis/SlippageSummary.vue'
 import TradeFilters from '../components/analysis/TradeFilters.vue'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
 import { translate } from '../i18n.ts'
@@ -10,7 +10,7 @@ const { trades, report, activeBridgeSource, isGroupView, loadingHistory, refresh
 <template>
   <template v-if="trades.length">
     <TradeFilters />
-    <ExecutionQuality />
+    <SlippageSummary />
   </template>
   <div v-else class="panel page-empty" role="status">
     {{ translate(loadingHistory ? '正在读取本地历史…'

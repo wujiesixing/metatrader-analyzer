@@ -11,6 +11,7 @@ import { mt4TesterRows } from './mt4TesterReport.ts'
 import { language, translate } from '../../i18n.ts'
 import { balanceChange, buildBalanceLedger, compareDeals, isExternalCashFlow, roundLedgerAmount } from './balanceLedger.ts'
 import { confirmedOpeningTime } from '../analytics/openingOverlap.ts'
+import type { SlippageDimension, SlippageRow, SlippageSide } from '../analytics/slippage.ts'
 import { cleanTradeNumber } from './tradeNumbers.ts'
 import { executionKinds } from '../../types/trading.ts'
 import {
@@ -335,7 +336,7 @@ function readOrder(
   }
 }
 
-// Normalized MT4 tester operations and the application's own Excel export.
+// Normalized MT4 tester operations and reports containing explicit order references.
 function readReportedExecution(get: ReadCell, trade: LedgerRecord, closing: boolean) {
   const kind = executionKinds.find((item) => item === get(closing ? 'closeKind' : 'openKind'))
   if (!kind || !positive(trade.volume) || (!closing && (kind === 'sl' || kind === 'tp'))) return
@@ -1072,6 +1073,7 @@ export function exportExcel(
   trades: readonly Trade[],
   name = translate('交易明细.xlsx'),
   backtestPlatform?: ReportMetadata['platform'],
+  currencies?: ReadonlyMap<string, string>,
 ) {
   const wb = XLSX.utils.book_new()
   if (backtestPlatform) {
@@ -1090,19 +1092,10 @@ export function exportExcel(
         ...(includeAccount ? ['Account'] : []),
         'Open Time', 'Close Time', 'Order', 'Symbol', 'Type', 'Volume', 'Profit', 'Commission', 'Swap', 'Fee', 'Magic', 'Comment', 'Price', 'Close Price', 'Strategy',
       ]
-  const includeExecution = trades.some((t) => t.openExecution || t.closeExecution)
   const includeMappedSymbol = trades.some((t) => t.originalSymbol)
   if (includeMappedSymbol) headers.push(language.value === 'zh' ? '统一品种' : 'Mapped Symbol')
-  if (includeExecution) headers.push(...(language.value === 'zh'
-    ? ['开仓订单类型', '开仓触发价', '开仓参考价', '开仓滑点（价差）', '开仓点大小', '开仓滑点（点）', '开仓滑点金额',
-       '平仓订单类型', '平仓触发价', '平仓参考价', '平仓滑点（价差）', '平仓点大小', '平仓滑点（点）', '平仓滑点金额', '滑点币种']
-    : ['Opening Order Type', 'Open Trigger', 'Open Reference', 'Entry Slippage (price)', 'Open Point', 'Entry Slippage (points)', 'Open Impact',
-       'Closing Order Type', 'Close Trigger', 'Close Reference', 'Exit Slippage (price)', 'Close Point', 'Exit Slippage (points)', 'Close Impact', 'Impact Currency']))
+  if (currencies?.size) headers.push(translate('币种'))
   const numericCell = (value: number | null | undefined) => value == null ? '' : cleanTradeNumber(value)
-  const executionCells = (leg: Trade['openExecution']) => [
-    leg?.kind ?? '', numericCell(leg?.trigger), numericCell(leg?.reference), numericCell(leg?.delta), numericCell(leg?.point),
-    leg?.point && leg.delta !== undefined ? numericCell(leg.delta / leg.point) : '', numericCell(leg?.amount),
-  ]
   const rows = trades.map((t) => [
     ...(includeAccount ? [t.sourceAccountName ?? ''] : []),
     confirmedOpeningTime(t)?.replace('T', ' ') ?? '',
@@ -1111,10 +1104,7 @@ export function exportExcel(
     numericCell(t.profit), numericCell(t.commission), numericCell(t.swap), numericCell(t.fee || 0),
     t.magic, t.comment, numericCell(t.openPrice), numericCell(t.closePrice), t.strategy,
     ...(includeMappedSymbol ? [t.symbol] : []),
-    ...(includeExecution ? [
-      ...executionCells(t.openExecution), ...executionCells(t.closeExecution),
-      t.openExecution?.currency ?? t.closeExecution?.currency ?? '',
-    ] : []),
+    ...(currencies?.size ? [currencies.get(t.sourceAccountId ?? '') ?? ''] : []),
   ])
   XLSX.utils.book_append_sheet(
     wb,
@@ -1217,4 +1207,40 @@ export function exportDimensionStatsExcel(
     sheetTitle,
   )
   XLSX.writeFile(wb, options.filename ?? defaultFilename)
+}
+
+export function exportSlippageExcel(
+  rows: readonly SlippageRow[],
+  dimension: SlippageDimension,
+  side: SlippageSide = 'both',
+) {
+  const title = translate('滑点明细')
+  const dimensionLabel = { account: '账户', strategy: '策略', month: '平仓月份', hour: '平仓时段' }
+  const open = side !== 'close'
+  const close = side !== 'open'
+  const headers = [
+    ...(dimension === 'symbol' ? [] : [dimensionLabel[dimension]]),
+    '品种', ...(open ? ['开仓样本'] : []), ...(close ? ['平仓样本'] : []),
+    ...(open ? ['平均开仓滑点'] : []), ...(close ? ['平均平仓滑点'] : []), '最大不利滑点', '单位',
+    '有利占比', '零滑点占比', '不利占比', '估算净影响', '币种',
+  ].map(key => translate(key))
+  const body = rows.map(row => {
+    const point = row.point && row.point > 0 ? row.point : undefined
+    const value = (delta?: number) => delta === undefined ? null : cleanTradeNumber(delta / (point ?? 1))
+    const share = (count: number) => row.samples ? { t: 'n', v: count / row.samples, z: '0.00%' } : null
+    const label = row.label === '未分配' || row.label === '未知' ? translate(row.label) : row.label
+    return [
+      ...(dimension === 'symbol' ? [] : [label]),
+      row.symbol, ...(open ? [row.openings] : []), ...(close ? [row.closings] : []),
+      ...(open ? [value(row.avgOpen)] : []), ...(close ? [value(row.avgClose)] : []), value(row.worst),
+      translate(point ? '点' : '价差'), share(row.favorable), share(row.flat), share(row.adverse),
+      row.amount === undefined || !row.currency ? null : cleanTradeNumber(row.amount),
+      row.currency === null ? translate('多币种') : row.currency || null,
+    ]
+  })
+  const sheet = XLSX.utils.aoa_to_sheet([headers, ...body])
+  sheet['!cols'] = headers.map((header, index) => ({ wch: Math.max(index === 0 ? 24 : 16, header.length + 2) }))
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, sheet, title)
+  XLSX.writeFile(wb, title + '.xlsx')
 }

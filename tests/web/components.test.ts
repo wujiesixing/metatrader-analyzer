@@ -25,7 +25,7 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       FundsPage: 'funds',
       RulesPage: 'strategies',
       CorrelationPage: 'correlation',
-      QualityPage: 'quality',
+      SlippagePage: 'slippage',
       SettingsPage: 'settings',
     }
     for (const [name, id] of [...Object.entries(ids), ['RulesPage', 'symbols']]) {
@@ -68,7 +68,7 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
               ...w.trades.value[0], id: '2', openPrice: null, closePrice: 1.23456789, volume: 0,
             }]
           }
-          if (id === 'quality') {
+          if (id === 'slippage' || id === 'trades') {
             w.trades.value[0].openExecution = { kind: 'stop', reference: 3747.8, point: 0.01, delta: -0.03 }
           }
           if (id === 'dashboard')
@@ -134,14 +134,20 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
         assert.match(html, /汇总欧元/)
         assert.doesNotMatch(html, /策略名称|当前生效策略|仅策略页显示/)
       }
-      if (id === 'analysis') {
-        assert.doesNotMatch(html, /quality-panel|成交质量/)
+      if (id === 'dashboard' || id === 'analysis') {
+        assert.doesNotMatch(html, /account-strip|已筛选|slippage-panel/)
       }
-      if (id === 'quality') {
-        assert.match(html, /quality-stats/)
+      if (id === 'slippage') {
+        assert.match(html, /kpi-grid slippage-kpis/)
+        assert.ok(html.indexOf('slippage-kpis') < html.indexOf('slippage-panel'))
+        assert.match(html, /滑点明细/)
+        assert.match(html, /滑点覆盖率/)
+        assert.match(html, /搜索品种/)
+        assert.match(html, /统计范围/)
+        assert.match(html, /零滑点占比/)
         assert.match(html, /平均开仓滑点/)
         assert.match(html, /-3 点/)
-        assert.doesNotMatch(html, /terminal-refresh-panel|加载成交质量|更新成交质量|上次加载|组内最早加载时间/)
+        assert.doesNotMatch(html, /terminal-refresh-panel|上次加载|组内最早加载时间/)
       }
       if (id === 'correlation') {
         const reset = html.match(/<button\b[^>]*aria-label="重置相关性设置"[^>]*>/)?.[0]
@@ -149,10 +155,12 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
         assert.doesNotMatch(reset, /\bdisabled\b/)
       }
       if (id === 'trades') {
-        assert.doesNotMatch(html, /quality-link|成交质量/)
+        assert.doesNotMatch(html, /滑点|开仓类型|挂单价|触发价|参考价|估算影响/)
         assert.match(html, /title="原始品种：EURUSD"><b>汇总欧元<\/b>/)
-        assert.match(html, /<td>3747\.83 \/ 3753\.21<\/td>/)
-        assert.match(html, /<td>— \/ 1\.23456789<\/td>/)
+        assert.match(html, /净盈亏/)
+        assert.match(html, /平仓星期/)
+        assert.match(html, /<td class="numeric">3747\.83<\/td><td class="numeric">3753\.21<\/td>/)
+        assert.match(html, /<td class="numeric">—<\/td><td class="numeric">1\.23456789<\/td>/)
         assert.match(html, /<td class="numeric">0\.3<\/td>/)
         assert.match(html, /<td class="numeric">—<\/td>/)
         assert.doesNotMatch(html, /3747\.8299999999995|0\.30000000000000004/)

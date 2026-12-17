@@ -18,7 +18,7 @@ Review MT4 and MT5 trades and backtests in your browser. Compare performance by 
 ## Work with your data
 
 - Switch accounts and reports in **Analysis data**. By default, the app refreshes account data every minute and the current selection’s history every 10 minutes. Use **Refresh trade history** for an immediate full check.
-- [Execution quality](docs/USER_GUIDE.md#pending-prices-and-slippage) shows entry and exit slippage from the current trade history. Results update whenever that history changes.
+- [Slippage](docs/USER_GUIDE.md#slippage) compares entry and exit fills with their reference prices. Results update with trade history.
 - Selected terminals follow account switches. Account refresh updates automatic groups and leaves manual groups unchanged. Each account counts once, even across multiple terminals.
 - Trade data is processed and stored in your browser. [Export a backup](docs/USER_GUIDE.md#back-up-and-restore-data) before clearing site data or switching browsers.
 

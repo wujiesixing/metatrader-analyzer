@@ -19,7 +19,7 @@ import TradesPage from './pages/TradesPage.vue'
 import FundsPage from './pages/FundsPage.vue'
 import RulesPage from './pages/RulesPage.vue'
 import CorrelationPage from './pages/CorrelationPage.vue'
-import QualityPage from './pages/QualityPage.vue'
+import SlippagePage from './pages/SlippagePage.vue'
 import SettingsPage from './pages/SettingsPage.vue'
 
 const { page, mobile, accountsReady, activeAccountId } = provideTradeWorkspace()
@@ -31,7 +31,7 @@ const pages: Record<PageId, Component> = {
   strategies: RulesPage,
   symbols: RulesPage,
   correlation: CorrelationPage,
-  quality: QualityPage,
+  slippage: SlippagePage,
   settings: SettingsPage,
 }
 const currentPage = computed(() => pages[page.value] || DashboardPage)

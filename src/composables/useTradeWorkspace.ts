@@ -30,6 +30,7 @@ import { fullSyncDue } from '../lib/reports/snapshotMerge.ts'
 import { processSync } from '../lib/reports/processSync.ts'
 import { isCurrency, isRecord } from '../lib/workspaceValidation.ts'
 import type { DimensionStatExportRow } from '../lib/reports/importer.ts'
+import type { SlippageDimension, SlippageRow, SlippageSide } from '../lib/analytics/slippage.ts'
 import { pageToPath, parsePageFromPath } from '../lib/router.ts'
 import type { AccountIdentity, LocalAccount, SavedBridgeSource } from '../lib/metatrader/localAccounts.ts'
 import { readAccountBackup, sanitizeAccountForBackup } from '../lib/metatrader/accountBackup.ts'
@@ -836,18 +837,20 @@ export function createTradeWorkspace({
   function loadReportImporter() {
     return loadPageModule(() => import('../lib/reports/importer.ts'))
   }
-  async function exportExcel(list: readonly Trade[], filename?: string, platform?: MetaTraderPlatform) {
+  async function exportExcel(
+    list: readonly Trade[], filename?: string, platform?: MetaTraderPlatform, currencies?: ReadonlyMap<string, string>,
+  ) {
     try {
       const importer = await loadReportImporter()
-      importer?.exportExcel(list, filename, platform)
+      importer?.exportExcel(list, filename, platform, currencies)
     } catch {
       notify(translate('无法导出 Excel 文件。'))
     }
   }
-  function exportTrades(list: readonly Trade[]) {
+  function exportTrades(list: readonly Trade[], currencies?: ReadonlyMap<string, string>) {
     const platform = report.value?.kind === 'backtest' ? report.value.platform : undefined
     const filename = platform ? `${platform.toUpperCase()} ${translate('回测交易')}.xlsx` : undefined
-    return exportExcel(list, filename, platform)
+    return exportExcel(list, filename, platform, currencies)
   }
   async function exportCashflows(list: readonly LedgerRecord[]) {
     try {
@@ -865,6 +868,14 @@ export function createTradeWorkspace({
     try {
       const importer = await loadReportImporter()
       importer?.exportDimensionStatsExcel(list, { dimension, totalTrades })
+    } catch {
+      notify(translate('无法导出 Excel 文件。'))
+    }
+  }
+  async function exportSlippage(rows: readonly SlippageRow[], dimension: SlippageDimension, side: SlippageSide = 'both') {
+    try {
+      const importer = await loadReportImporter()
+      importer?.exportSlippageExcel(rows, dimension, side)
     } catch {
       notify(translate('无法导出 Excel 文件。'))
     }
@@ -2102,6 +2113,7 @@ export function createTradeWorkspace({
     exportTrades,
     exportCashflows,
     exportDimensionStats,
+    exportSlippage,
     exportExcel,
     accountsReady: library.ready,
     activeAccountId: library.activeId,

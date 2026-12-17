@@ -41,8 +41,8 @@ try {
       if (!ok || requests) throw new Error(w.terminalError.value || 'unexpected history read')
       await w.refreshTerminal()
       if (w.activeRefreshError.value) throw new Error(w.activeRefreshError.value)
-      w.navigateTo('quality')
-      const quality = w.filtered.value.length
+      w.navigateTo('slippage')
+      const slippage = w.filtered.value.length
       const store = createLocalAccountStorage()
       const { accounts } = await store.load()
       const meta = accounts.find(item => item.id === w.activeAccountId.value)
@@ -64,7 +64,7 @@ try {
         throw new Error('Backup incomplete or contains transient data')
       }
       await w.removeAccount(meta.id)
-      if (w.filtered.value.length) throw new Error('Cleared trades still visible on execution quality page')
+      if (w.filtered.value.length) throw new Error('Cleared trades still visible on slippage page')
       let staleRejected = false
       try { await store.save([account]) } catch { staleRejected = true }
       const next = await createLocalAccountStorage().load()
@@ -72,17 +72,17 @@ try {
       while (!finalWorkspace.accountsReady.value) await new Promise(done => setTimeout(done, 10))
       if (!await finalWorkspace.restoreBackup(archive) || finalWorkspace.activeBridgeSource.value?.syncCursor ||
           finalWorkspace.trades.value.length !== account.workspace.trades.length) throw new Error('Restore lost history or accepted a cursor')
-      finalWorkspace.navigateTo('quality')
-      if (finalWorkspace.filtered.value.length !== quality) throw new Error('Restore lost execution quality data')
+      finalWorkspace.navigateTo('slippage')
+      if (finalWorkspace.filtered.value.length !== slippage) throw new Error('Restore lost slippage data')
       return {
         requests, index: meta.deferred?.count, deferred: !meta.workspace.trades.length,
         count: account.workspace.trades.length, raw: raw?.deals?.length, balance: account.workspace.report?.balance,
-        quality, staleRejected, cleared: !next.accounts.find(it => it.id === meta.id)?.deferred,
+        slippage, staleRejected, cleared: !next.accounts.find(it => it.id === meta.id)?.deferred,
       }
     }, sample)
     const count = stream ? 1001 : 1
     assert.deepEqual(result, { requests: 1, index: count, deferred: true, count, raw: 1 + 2 * count, balance: 100 + count * 10,
-      quality: count, staleRejected: true, cleared: true })
+      slippage: count, staleRejected: true, cleared: true })
     console.log(stream ? 'NDJSON' : 'JSON', result)
     await context.close()
   }

@@ -7,23 +7,20 @@ import DateRangeFields from './DateRangeFields.vue'
 import FilterPanel from './FilterPanel.vue'
 import InstrumentStrategyFilters from './InstrumentStrategyFilters.vue'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
-import { orderLabel } from '../../lib/formatExecution.ts'
 import { weekdays } from '../../config/trading.ts'
 
 const { filters, filterFacets, resetFilters, isGroupView, page } = useTradeWorkspace()
-
-const openingTypes = computed(() => [
-  { value: '', label: translate('全部类型') },
-  ...(['stop', 'limit', 'stopLimit', 'market', 'mixed'] as const).map((value) => ({ value, label: orderLabel(value) })),
-  { value: 'unknown', label: translate('未知') },
-])
-const slippageOptions = computed(() => [
+const byClose = computed(() => page.value === 'trades' || page.value === 'slippage')
+const outcomeOptions = computed(() => [
   { value: '', label: translate('全部') },
-  { value: 'measured', label: translate('可计算') },
-  { value: 'positive', label: translate('有利滑点') },
-  { value: 'negative', label: translate('不利滑点') },
-  { value: 'zero', label: translate('零滑点') },
-  { value: 'unknown', label: translate('无法计算') },
+  { value: 'win', label: translate('盈利') },
+  { value: 'loss', label: translate('亏损') },
+  { value: 'flat', label: translate('持平') },
+])
+const sideOptions = computed(() => [
+  { value: 'both', label: translate('开仓与平仓') },
+  { value: 'open', label: translate('仅开仓') },
+  { value: 'close', label: translate('仅平仓') },
 ])
 
 const accountFilterOptions = computed(() =>
@@ -52,10 +49,10 @@ const weekdayOptions = computed(() => [
 </script>
 
 <template>
-  <FilterPanel @reset="resetFilters">
-    <DateRangeFields v-model:from="filters.from" v-model:to="filters.to" />
+  <FilterPanel :class="{ 'closed-trade-filters': byClose }" @reset="resetFilters">
+    <DateRangeFields v-model:from="filters.from" v-model:to="filters.to" :by-close="byClose" />
     <AppSelect
-      v-if="isGroupView && accountFilterOptions.length > 1"
+      v-if="isGroupView && (accountFilterOptions.length > 1 || selectedAccounts.length)"
       :label="translate('成员账户')"
       v-model="selectedAccounts"
       :options="accountFilterOptions"
@@ -75,24 +72,24 @@ const weekdayOptions = computed(() => [
       :placeholder="translate('全部方向')"
     />
     <AppSelect
-      :label="translate('星期')"
+      :label="translate(byClose ? '平仓星期' : '星期')"
       v-model="filters.weekday"
       :options="weekdayOptions"
       :placeholder="translate('全部')"
     />
-    <template v-if="page === 'trades'">
-      <AppSelect
-        v-model="filters.orderKind"
-        :label="translate('开仓类型')"
-        :options="openingTypes"
-        :placeholder="translate('全部类型')"
-      />
-      <AppSelect
-        v-model="filters.slippage"
-        :label="translate('滑点')"
-        :options="slippageOptions"
-        :placeholder="translate('全部')"
-      />
-    </template>
+    <AppSelect
+      v-if="page === 'trades'"
+      v-model="filters.outcome"
+      :label="translate('净盈亏')"
+      :options="outcomeOptions"
+      :placeholder="translate('全部')"
+    />
+    <AppSelect
+      v-if="page === 'slippage'"
+      v-model="filters.slippageSide"
+      :label="translate('统计范围')"
+      :options="sideOptions"
+      :placeholder="translate('开仓与平仓')"
+    />
   </FilterPanel>
 </template>
