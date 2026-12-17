@@ -11,6 +11,7 @@ import type {
 } from '../../types/trading.ts'
 import type { LocalAccount } from '../metatrader/localAccounts.ts'
 import { accountDetail, savedAccountName } from '../metatrader/localAccounts.ts'
+import { classifyWithRules } from './strategyRules.ts'
 import { compareDeals, isExternalCashFlow, roundLedgerAmount } from '../reports/balanceLedger.ts'
 import { equitySeriesFromTrades } from './twr.ts'
 
@@ -50,17 +51,6 @@ export interface GroupAggregation {
   linkedCount: number
   liveCount: number
   hasAnyNewActivity: boolean
-}
-
-export function classifyWithRules<T extends Trade>(
-  trade: T,
-  ...ruleLayers: readonly (readonly StrategyRule[])[]
-): T {
-  for (const layer of ruleLayers) {
-    const rule = layer.find((item) => item.prefixes.some((prefix) => trade.comment.startsWith(prefix)))
-    if (rule) return { ...trade, strategy: rule.name }
-  }
-  return trade
 }
 
 export function hasMemberNewActivity(account: LocalAccount, live: LiveAccountSnapshot | undefined): boolean {

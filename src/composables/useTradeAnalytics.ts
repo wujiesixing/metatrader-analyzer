@@ -3,6 +3,7 @@ import type { Ref } from 'vue'
 import { language, translate } from '../i18n.ts'
 import type { WorkspaceState, KpiItem, StrategyRule, Trade } from '../types/trading.ts'
 import { metrics, monthlyPnlHeatmap } from '../lib/analytics/statistics.ts'
+import { classifyWithRules } from '../lib/analytics/strategyRules.ts'
 import {
   collectInstrumentStrategyFacets,
   instrumentStrategyScope,
@@ -43,14 +44,9 @@ export function useTradeAnalytics(
     currentPage,
     report,
   } = state
-  // 按保存顺序用开仓备注前缀匹配策略（当前账户规则优先，全局通用规则兜底）。
   // 账户组模式下每个成员已在聚合前按 分组 -> 成员 -> 全局 顺序归类完成。
   function classify<T extends Trade>(trade: T): T {
-    if (preclassified.value) return trade
-    const match = (list: readonly StrategyRule[]) =>
-      list.find((rule) => rule.prefixes.some((prefix) => trade.comment.startsWith(prefix)))
-    const rule = match(rules.value) ?? match(globalRules.value)
-    return { ...trade, strategy: rule?.name || trade.strategy }
+    return classifyWithRules(trade, rules.value, globalRules.value)
   }
   const resolved = computed(() => preclassified.value ? trades.value : trades.value.map(classify))
   const resolvedOpen = computed(() => {

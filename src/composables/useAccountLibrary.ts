@@ -1,8 +1,10 @@
+import { cloneRule, matchesPattern, matchesRule, ruleFields, sameRule, type RuleAssignment } from '../lib/analytics/strategyRules.ts'
 import { computed, markRaw, reactive, ref } from 'vue'
 import type { AccountGroup, SavedWorkspace, StorageAdapter, StrategyRule } from '../types/trading.ts'
 import type { RawBridgeSnapshot } from '../lib/reports/snapshotMerge.ts'
 import { withConnectionMembers } from '../lib/metatrader/bridgeRoster.ts'
 import {
+  accountLabel,
   canJoinGroup,
   createLocalAccountStorage,
   defaultAccountId,
@@ -16,9 +18,10 @@ import { isRecord, isRule } from '../lib/workspaceValidation.ts'
 import { translate } from '../i18n.ts'
 
 const storageKey = 'metatrader-analyzer-accounts'
-
-export function canCopyRule(from: string, to: string) {
-  return Boolean(from && to && from !== to && from !== 'global' && to !== 'global')
+const ruleConflict = {
+  prefixes: '前缀「{value}」已由「{name}」匹配。',
+  suffixes: '后缀「{value}」已由「{name}」匹配。',
+  exactMatches: '完整备注「{value}」已由「{name}」匹配。',
 }
 
 export function emptyWorkspace(): SavedWorkspace {
@@ -124,7 +127,7 @@ export function useAccountLibrary(
     for (const account of entries) accounts.set(account.id, optimizeAccount(account))
     for (const group of groupEntries) groups.set(group.id, withConnectionMembers(group, entries))
     if (restoredGlobalRules !== undefined) {
-      globalRules.value = restoredGlobalRules.map((rule) => ({ name: rule.name, prefixes: [...rule.prefixes] }))
+      globalRules.value = restoredGlobalRules.map(cloneRule)
     }
     if (selectedId !== undefined) activeId.value = availableId(accounts, groups, selectedId)
   }
@@ -235,7 +238,7 @@ export function useAccountLibrary(
     for (const group of options.groups ?? []) groups.set(group.id, group)
     for (const id of options.removedGroupIds ?? []) groups.delete(id)
     if (options.globalRules !== undefined) {
-      globalRules.value = options.globalRules.map((rule) => ({ name: rule.name, prefixes: [...rule.prefixes] }))
+      globalRules.value = options.globalRules.map(cloneRule)
     }
     if (selection !== undefined) activeId.value = selection
   }
@@ -249,36 +252,73 @@ export function useAccountLibrary(
     return accounts.get(id)?.workspace.rules
   }
 
-  function ruleTransferProblem(from: string, to: string, rule: StrategyRule) {
-    const source = rulesFor(from)
-    const destination = rulesFor(to)
-    if (!source || !destination || from === to ||
-        (to !== 'global' && !isGroupId(to) && !canSelectAccount(accounts.get(to)!))) {
-      return translate('请选择其他作用域。')
+  function ruleChangeProblem(ids: string[], next?: StrategyRule, source?: RuleAssignment) {
+    if (source) {
+      for (const id of source.ids) {
+        const matches = rulesFor(id)?.filter((item) => item.name === source.rule.name)
+        if (matches?.length !== 1 || !sameRule(matches[0], source.rule)) {
+          return translate('原规则已变更，请重新选择。')
+        }
+      }
     }
-    const matches = source.filter((item) => item.name === rule.name)
-    if (matches.length !== 1 || matches[0].prefixes.length !== rule.prefixes.length ||
-        matches[0].prefixes.some((value, i) => value !== rule.prefixes[i])) {
-      return translate('原规则已变更，请重新选择。')
-    }
-    for (const existing of destination) {
-      if (existing.name === rule.name) return translate('目标已有同名规则，请先重命名。')
-      const conflict = rule.prefixes.find((prefix) => existing.prefixes.some((value) => prefix.startsWith(value)))
-      if (conflict) return translate('前缀「{prefix}」已由「{name}」匹配。', { prefix: conflict, name: existing.name })
+    if (!next) return source?.ids.length && !ids.length ? '' : translate('原规则已变更，请重新选择。')
+    if (!ids.length || (ids.includes('global') && ids.length !== 1)) return translate('请选择有效的分组或账户。')
+
+    for (const id of ids) {
+      const destination = rulesFor(id)
+      const retained = source?.ids.includes(id)
+      if (!destination ||
+          (!retained && id !== 'global' && !isGroupId(id) && !canSelectAccount(accounts.get(id)!))) {
+        return translate('请选择有效的分组或账户。')
+      }
+      function conflict(message: string) {
+        if (ids.length < 2) return message
+        const target = groups.get(id)?.name ?? accountLabel(accounts.get(id)!)
+        return translate('「{target}」：{message}', { target, message })
+      }
+      for (const existing of destination) {
+        if (retained && existing.name === source?.rule.name) continue
+        if (existing.name === next.name) return conflict(translate('目标已有同名规则，请先重命名。'))
+        for (const field of ruleFields) {
+          const occupied = next[field]?.find((pattern) => {
+            if (retained && source?.rule[field]?.includes(pattern)) return false
+            if (!source || retained) return existing[field]?.includes(pattern)
+            return field === 'exactMatches'
+              ? matchesRule(pattern, existing)
+              : existing[field]?.some((value) => matchesPattern(pattern, field, value))
+          })
+          if (occupied) return conflict(translate(ruleConflict[field], { value: occupied, name: existing.name }))
+        }
+      }
     }
     return ''
   }
 
-  async function transferRule(from: string, to: string, rule: StrategyRule, mode: 'copy' | 'move') {
-    if (mode === 'copy' && !canCopyRule(from, to)) return translate('涉及全局规则时只能移动。')
-    const problem = ruleTransferProblem(from, to, rule)
+  // Validate every target before changing anything. A single metadata transaction
+  // replaces the retained entries in place, removes deselected ones and adds new ones.
+  async function saveRuleChange(
+    targetIds: string[], rule?: StrategyRule, source?: RuleAssignment,
+  ) {
+    const ids = [...new Set(targetIds)]
+    const problem = ruleChangeProblem(ids, rule, source)
     if (problem) return problem
 
-    // Persist both scopes in the same transaction. Keep histories and group membership intact.
+    const next = rule && cloneRule(rule)
+    if (next) {
+      if (ids.length > 1) next.assignmentId = source?.rule.assignmentId ?? crypto.randomUUID()
+      else delete next.assignmentId
+    }
     const updates: LocalAccount[] = []
     const changedGroups: AccountGroup[] = []
     const options: StorageSaveOptions = { metaOnly: true, groups: changedGroups }
-    function stage(id: string, rules: StrategyRule[]) {
+    const targets = new Set(ids)
+    for (const id of new Set([...(source?.ids ?? []), ...ids])) {
+      const rules = [...rulesFor(id)!]
+      const index = source?.ids.includes(id) ? rules.findIndex((item) => item.name === source.rule.name) : -1
+      if (next && targets.has(id)) {
+        if (index >= 0) rules[index] = cloneRule(next)
+        else rules.push(cloneRule(next))
+      } else if (index >= 0) rules.splice(index, 1)
       if (id === 'global') options.globalRules = rules
       else if (isGroupId(id)) {
         changedGroups.push({ ...groups.get(id)!, rules: rules.length ? rules : undefined, updatedAt: Date.now() })
@@ -287,14 +327,12 @@ export function useAccountLibrary(
         updates.push({ ...current, workspace: { ...current.workspace, rules } })
       }
     }
-    if (mode === 'move') stage(from, rulesFor(from)!.filter((item) => item.name !== rule.name))
-    stage(to, [...rulesFor(to)!, { name: rule.name, prefixes: [...rule.prefixes] }])
     await put(updates, undefined, options)
     return ''
   }
 
   async function saveGlobalRules(nextRules: StrategyRule[]) {
-    const cleaned = nextRules.map((rule) => ({ name: rule.name, prefixes: [...rule.prefixes] }))
+    const cleaned = nextRules.map(cloneRule)
     await put([], undefined, { globalRules: cleaned })
   }
 
@@ -408,8 +446,8 @@ export function useAccountLibrary(
     put,
     saveGroup,
     saveGlobalRules,
-    ruleTransferProblem,
-    transferRule,
+    rulesFor,
+    saveRuleChange,
     deleteGroup,
     remove,
     select,

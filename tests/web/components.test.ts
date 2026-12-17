@@ -108,6 +108,14 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       const html = await renderToString(app)
       assert.ok(html.length > 100, `${name} rendered content`)
       assert.deepEqual(warnings, [], `${name} rendered without warnings`)
+      if (id === 'strategies') {
+        assert.match(html, /<form class="filters panel rule-editor"/)
+        assert.match(html, /请选择目标/)
+        assert.match(html, /class="saved-data-empty">尚未添加策略规则。/)
+        assert.match(html, /<button\b[^>]*type="submit"[^>]*disabled/)
+        assert.match(html, /新建规则\s*<\/button>/)
+        assert.doesNotMatch(html, /<table|当前生效策略|其他策略/)
+      }
       if (id === 'correlation') {
         const reset = html.match(/<button\b[^>]*aria-label="重置相关性设置"[^>]*>/)?.[0]
         assert.ok(reset)
@@ -226,24 +234,68 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
     assert.ok(!html.includes('<span class="tag">导入的报告</span>'))
 
     const { default: StrategiesPage } = await server.ssrLoadModule('/src/pages/StrategiesPage.vue')
-    const { default: RuleTransferDialog } = await server.ssrLoadModule('/src/components/RuleTransferDialog.vue')
-    const rule = { name: '突破', prefixes: ['EA_'] }
+    const rule = { name: '突破', prefixes: ['EA_'], suffixes: ['_FIXED'], exactMatches: ['EA1'] }
     const rulesHtml = await renderToString(createSSRApp({
       setup() {
-        provideTradeWorkspace(createTradeWorkspace({ storage: {
+        const w = provideTradeWorkspace(createTradeWorkspace({ storage: {
           getItem: (key: string) => key === 'metatrader-analyzer-accounts'
-            ? JSON.stringify({ accounts: [linked], activeId: id, globalRules: [rule] }) : null,
+            ? JSON.stringify({
+              accounts: [{ ...linked, workspace: { ...linked.workspace, rules: [{ name: '账户策略', prefixes: ['A_'] }] } }],
+              groups: [{ id: 'group:demo', name: '实盘组合', accountIds: [id], rules: [{ name: '组策略', suffixes: ['_RB'] }] }],
+              activeId: id, globalRules: [rule],
+            }) : null,
           setItem() {},
         } }))
-        return () => [h(StrategiesPage), h(RuleTransferDialog, { sourceId: 'global', sourceLabel: '全局通用规则', rule })]
+        w.ruleTargets.value = ['global']
+        w.ruleName.value = '精确测试'
+        w.ruleExactMatches.value = ['The Gold Reaper 8008']
+        return () => h(StrategiesPage)
       },
     }))
-    assert.match(rulesHtml, /更改「突破」的作用域/)
-    assert.match(rulesHtml, /来自「全局通用规则」/)
-    assert.match(rulesHtml, /目标作用域 · 请选择目标/)
-    assert.match(rulesHtml, /移动/)
-    assert.doesNotMatch(rulesHtml, /复制/)
-
+    assert.doesNotMatch(rulesHtml, /role="tablist"|更改规则作用域|复制|移动|全部规则|仅当前/)
+    assert.equal(rulesHtml.match(/class="table-wrap saved-data-table rule-table-wrap"/g)?.length, 2)
+    assert.doesNotMatch(rulesHtml, /<h3|saved-data-empty/)
+    assert.equal(rulesHtml.match(/新建规则\s*<\/button>/g)?.length, 1)
+    const tables = [...rulesHtml.matchAll(/<table\b.*?<\/table>/gs)].map(([table]) => table)
+    assert.equal(tables.length, 2)
+    assert.match(tables[0], /<thead><tr><th scope="col">当前生效策略<\/th>/)
+    assert.match(tables[1], /<thead><tr><th scope="col">其他策略<\/th>/)
+    const ownerCells = [...rulesHtml.matchAll(/<td class="rule-owner-cell">(.*?)<\/td>/gs)].map(([, cell]) => cell)
+    assert.equal(ownerCells.length, 3)
+    const ownerClasses = ownerCells.map((cell) => cell.match(/<span class="([^"]+)"/)?.[1].split(' ').sort())
+    assert.deepEqual(ownerClasses, [
+      ['rule-remark-chip', 'tag'],
+      ['global-rule', 'rule-remark-chip', 'tag'],
+      ['group-rule', 'rule-remark-chip', 'tag'],
+    ])
+    assert.match(ownerCells[0], /title="[^"]*Example-Live[^"]*">Example linked account<\/span>/)
+    assert.match(ownerCells[1], />全局<\/span>/)
+    assert.match(ownerCells[2], />实盘组合<\/span>/)
+    assert.doesNotMatch(ownerCells.join(''), />(账户|分组|报告)<\/span>/)
+    assert.match(tables[0], /账户策略.*突破/s)
+    assert.match(tables[1], /组策略/)
+    const form = rulesHtml.match(/<form.*?<\/form>/s)?.[0] ?? ''
+    assert.match(form, /归属.*?匹配条件.*?策略名称/s)
+    assert.doesNotMatch(form, /所属分组|所属账户/)
+    assert.match(form, /<form class="filters panel rule-editor" aria-label="新建规则"/)
+    assert.match(form, /新建规则\s*<\/button>/)
+    assert.match(form, /归属 · 全局通用/)
+    assert.equal(form.match(/class="app-select-trigger"/g)?.length, 2)
+    assert.doesNotMatch(form, /inline-editor|inline-form|清除筛选/)
+    assert.ok(rulesHtml.indexOf(form) < rulesHtml.indexOf('当前生效策略'))
+    assert.match(rulesHtml, /重置\s*<\/button>/)
+    assert.equal(rulesHtml.match(/class="comment-picker app-select/g)?.length, 1)
+    assert.match(rulesHtml, /匹配条件 · The Gold Reaper 8008/)
+    const saveButton = rulesHtml.match(/<button\b[^>]*type="submit"[^>]*>/)?.[0]
+    assert.ok(saveButton && !saveButton.includes('disabled'), '只选完整备注时也能保存')
+    assert.match(rulesHtml, /<td class="saved-data-count">3<\/td>/)
+    const cells = [...rulesHtml.matchAll(/<td class="rule-remarks-cell">(.*?)<\/td>/gs)]
+    assert.equal(cells.length, 3)
+    const globalPatterns = cells[1][1]
+    assert.match(globalPatterns, /rule-pattern prefixes".*?<b>前缀<\/b>\s*<span>EA_<\/span>/s)
+    assert.match(globalPatterns, /rule-pattern suffixes".*?<b>后缀<\/b>\s*<span>_FIXED<\/span>/s)
+    assert.match(globalPatterns, /class="tag rule-remark-chip"[^>]*>EA1<\/span>/)
+    assert.doesNotMatch(globalPatterns, /精确匹配|rule-pattern exactMatches/)
     const fetchBefore = globalThis.fetch
     globalThis.fetch = async () => Response.json({
       bridgeId: linked.bridgeSource.bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,

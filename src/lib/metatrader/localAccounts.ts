@@ -1,3 +1,4 @@
+import { cloneRule } from '../analytics/strategyRules.ts'
 import { toRaw } from 'vue'
 import {
   isMetaTraderPlatform,
@@ -175,7 +176,7 @@ export function readGroup(value: unknown): AccountGroup | null {
   if (value.rules !== undefined) {
     if (!Array.isArray(value.rules) || !value.rules.every(isRule)) return null
     if (value.rules.length) {
-      rules = value.rules.map((rule) => ({ name: rule.name, prefixes: [...rule.prefixes] }))
+      rules = value.rules.map(cloneRule)
     }
   }
   const now = Date.now()
@@ -364,7 +365,7 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
       }
     })
     const globalRules: StrategyRule[] = Array.isArray(storedGlobalRules)
-      ? storedGlobalRules.filter(isRule).map((rule) => ({ name: rule.name, prefixes: [...rule.prefixes] }))
+      ? storedGlobalRules.filter(isRule).map(cloneRule)
       : []
     return {
       accounts: merged.map(readAccount).filter((row): row is LocalAccount => row !== null),

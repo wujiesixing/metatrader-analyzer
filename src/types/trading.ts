@@ -139,7 +139,12 @@ export interface ImportResult {
 }
 export interface StrategyRule {
   name: string
-  prefixes: string[]
+  /** Shared only by the targets selected together in one rule editor. */
+  assignmentId?: string
+  /** Any one condition on the opening comment selects this strategy. */
+  prefixes?: string[]
+  suffixes?: string[]
+  exactMatches?: string[]
 }
 export interface InstrumentStrategySelection {
   /** 空数组表示选取当前条件下的全部选项。 */

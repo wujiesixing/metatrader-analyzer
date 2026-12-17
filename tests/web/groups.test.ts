@@ -1032,10 +1032,10 @@ test('账户组支持独立配置策略规则：组规则优先、成员规则�
   const accA = w.activeAccountId.value
   w.ruleName.value = '成员黄金'
   w.rulePrefixes.value = ['GOLD_']
-  w.addRule()
+  await w.addRule([w.activeAccountId.value])
   w.ruleName.value = '成员专属'
   w.rulePrefixes.value = ['MEMBER_']
-  w.addRule()
+  await w.addRule([w.activeAccountId.value])
 
   await w.loadFile(new File([makeHtml('302 (USD, Broker-2)', ['GOLD_B'])], 'b.html', { type: 'text/html' }))
   const accB = w.activeAccountId.value
@@ -1049,7 +1049,7 @@ test('账户组支持独立配置策略规则：组规则优先、成员规则�
   // 在分组视图直接配置分组策略规则：覆盖 GOLD_，未覆盖的 MEMBER_ 仍回退成员自身规则。
   w.ruleName.value = '组级黄金聚合'
   w.rulePrefixes.value = ['GOLD_']
-  w.addRule()
+  await w.addRule([w.activeAccountId.value])
   assert.equal(w.rules.value.length, 1)
   assert.deepEqual(w.resolved.value.map((trade) => trade.strategy).sort(), ['成员专属', '组级黄金聚合', '组级黄金聚合'])
   assert.equal(w.archivedGroups.value.length, 1)
@@ -1179,7 +1179,7 @@ test('每个组、账户、报告的每页筛选条件独立保留，切换页�
   assert.equal(reopened.fundsFilters.value.search, 'wire')
 })
 
-test('全局通用策略规则按公共前缀跨账号自动生效，支持分层覆盖与 v4 备份恢复', async (t) => {
+test('前缀、后缀和完整备注按分组、账号、全局依次匹配并支持 v4 备份恢复', async (t) => {
   const scope = effectScope()
   const storage = browserStorage()
   t.after(() => scope.stop())
@@ -1199,26 +1199,29 @@ test('全局通用策略规则按公共前缀跨账号自动生效，支持分�
   await w.loadFile(new File([makeHtml('502 (USD, Broker-2)', ['BTCUSD_RB2_11_NEW', 'DE40_E_FIXED'])], 'b.html', { type: 'text/html' }))
   const accB = w.activeAccountId.value
 
-  // 跨所有账户汇总全部开仓备注计数
-  assert.equal(w.allCommentCounts.value.length, 4)
+  // 选中全局通用后才跨所有账户汇总开仓备注。
+  assert.deepEqual(w.ruleCommentCounts.value, [])
+  w.ruleTargets.value = ['global']
+  assert.equal(w.ruleCommentCounts.value.length, 4)
 
   // 添加全局公共前缀规则（一次配置，所有账户含未来新版本 BTCUSD_RB2_11_NEW 自动命中）
   w.ruleName.value = 'BTC突破系列'
   w.rulePrefixes.value = ['BTCUSD_RB2_']
-  w.addRule('global')
-  w.ruleName.value = '德指系列'
-  w.rulePrefixes.value = ['DE40_']
-  w.addRule('global')
+  await w.addRule()
+  w.ruleTargets.value = ['global']
+  w.ruleName.value = '固定系列'
+  w.ruleSuffixes.value = ['_FIXED']
+  await w.addRule()
 
   // 单账户 B（未配专属规则）直接命中全局规则
-  assert.deepEqual(w.resolved.value.map((trade) => trade.strategy), ['BTC突破系列', '德指系列'])
+  assert.deepEqual(w.resolved.value.map((trade) => trade.strategy), ['BTC突破系列', '固定系列'])
 
-  // 切到单账户 A：同样自动命中全局规则；为其配置账户专属规则覆盖 DE40_
+  // BTC 同时命中两条全局规则，以先保存的为准。账户规则可以覆盖全局后缀。
   await w.switchAccount(accA)
-  assert.deepEqual(w.resolved.value.map((trade) => trade.strategy), ['BTC突破系列', '德指系列'])
+  assert.deepEqual(w.resolved.value.map((trade) => trade.strategy), ['BTC突破系列', '固定系列'])
   w.ruleName.value = 'A专属德指'
-  w.rulePrefixes.value = ['DE40_']
-  w.addRule('current')
+  w.ruleExactMatches.value = ['DE40_B_FIXED']
+  await w.addRule([w.activeAccountId.value])
   assert.deepEqual(w.resolved.value.map((trade) => trade.strategy), ['BTC突破系列', 'A专属德指'])
 
   // 账户组视图：分组专属 > 成员专属 > 全局通用
@@ -1226,19 +1229,22 @@ test('全局通用策略规则按公共前缀跨账号自动生效，支持分�
   assert.ok(grp)
   assert.deepEqual(
     w.resolved.value.map((trade) => trade.strategy).sort(),
-    ['A专属德指', 'BTC突破系列', 'BTC突破系列', '德指系列'],
+    ['A专属德指', 'BTC突破系列', 'BTC突破系列', '固定系列'],
   )
   w.ruleName.value = '组级统一BTC'
-  w.rulePrefixes.value = ['BTCUSD_RB2_']
-  w.addRule('current')
+  w.rulePrefixes.value = ['BTCUSD_RB2_07']
+  w.ruleSuffixes.value = ['_11_NEW']
+  await w.addRule([w.activeAccountId.value])
   assert.deepEqual(
     w.resolved.value.map((trade) => trade.strategy).sort(),
-    ['A专属德指', '德指系列', '组级统一BTC', '组级统一BTC'],
+    ['A专属德指', '固定系列', '组级统一BTC', '组级统一BTC'],
   )
 
   // 刷新重开 + v4 全量备份恢复均完整保留 globalRules
   const reopened = scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
   assert.equal(reopened.globalRules.value.length, 2)
+  assert.deepEqual(reopened.globalRules.value[1].suffixes, ['_FIXED'])
+  assert.deepEqual(reopened.rules.value[0].suffixes, ['_11_NEW'])
 
   const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document')
   const originalCreateURL = URL.createObjectURL
@@ -1259,9 +1265,11 @@ test('全局通用策略规则按公共前缀跨账号自动生效，支持分�
   const fresh = scope.run(() => createTradeWorkspace({ storage: browserStorage(), confirm: () => true }))!
   assert.equal(await fresh.restoreBackup(exportedBlob), true)
   assert.equal(fresh.globalRules.value.length, 2)
+  assert.deepEqual(fresh.globalRules.value, reopened.globalRules.value)
+  assert.deepEqual(fresh.rules.value, reopened.rules.value)
   assert.deepEqual(
     fresh.resolved.value.map((trade) => trade.strategy).sort(),
-    ['A专属德指', '德指系列', '组级统一BTC', '组级统一BTC'],
+    ['A专属德指', '固定系列', '组级统一BTC', '组级统一BTC'],
   )
 
   await fresh.clearGlobalRules()

@@ -36,7 +36,7 @@ test('同号异服的 Excel 数据分别保存，更新历史时保留同一账�
     w.account.value = '账户甲'
     w.ruleName.value = '策略甲'
     w.rulePrefixes.value = ['EA_']
-    w.addRule()
+    await w.addRule([w.activeAccountId.value])
     await w.loadFile(report('Broker-B', 55, false))
     assert.equal(w.activeAccountId.value, b)
     assert.equal(w.rules.value.length, 0)
@@ -183,7 +183,7 @@ test('MT4/MT5 回测与同账号的账户历史独立保存，重新打开仍标
       assert.equal(workspace.accountOptions.value.find((option) => option.id === liveId)?.backtest, '')
       workspace.ruleName.value = 'Live strategy'
       workspace.rulePrefixes.value = ['Live']
-      workspace.addRule()
+      await workspace.addRule([workspace.activeAccountId.value])
       assert.equal(workspace.rules.value.length, 1)
 
       await workspace.loadFile(workbookFile(example.backtest.map((row) => [...row]), filename))

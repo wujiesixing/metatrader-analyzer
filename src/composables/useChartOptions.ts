@@ -3,6 +3,7 @@ import { format } from 'echarts/core'
 import type { EChartsOption } from 'echarts'
 import type { WorkspaceState, GroupValue } from '../types/trading.ts'
 import type { useTradeAnalytics } from './useTradeAnalytics.ts'
+import { splitTooltip } from '../lib/analytics/splitTooltip.ts'
 import { useCorrelationMatrix } from './useCorrelationMatrix.ts'
 import { correlationLayout, type CorrelationViewport } from '../lib/analytics/correlationViewport.ts'
 import { group, exploratorySampleThreshold, metrics, monthlyMatrix } from '../lib/analytics/statistics.ts'
@@ -284,29 +285,8 @@ export function useChartOptions(
       grid: { ...base.grid, top: 42, right: 28 },
       tooltip: {
         ...base.tooltip,
-        // 悬停时不接收鼠标，点击才能落到图表上并固定提示。
-        enterable: false,
-        extraCssText: tooltipSize + 'max-height:320px;overflow-y:auto;overscroll-behavior:contain;padding:0;',
-        formatter: (params) => {
-          const list = Array.isArray(params) ? params : [params]
-          const first = list[0] as { name?: unknown } | undefined
-          const date = format.encodeHTML(String(first?.name ?? ''))
-          const rows = list.map((item) => {
-            const raw = item?.value
-            const value = typeof raw === 'number' ? raw : Number(raw ?? 0)
-            const text =
-              kind === 'growth' ? `${formatNum(value)}%` : money(value)
-            const color =
-              typeof item?.color === 'string' ? item.color : '#7698ff'
-            const name = format.encodeHTML(String(item?.seriesName ?? ''))
-            return `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${color};margin-right:6px"></span>${name} ${text}`
-          })
-          // 日期贴在滚动容器顶部，背景盖住内边距，滚上去的策略不会露在日期上面。
-          return (
-            `<div style="position:sticky;top:0;z-index:1;background:#20293a;padding:8px 12px 6px">${date}</div>` +
-            `<div style="padding:2px 12px 8px">${rows.join('<br/>')}</div>`
-          )
-        },
+        ...splitTooltip((value) => kind === 'growth' ? formatNum(value) + '%' : money(value)),
+        extraCssText: tooltipSize + 'padding:0;overflow:hidden;',
       },
       xAxis: { ...base.xAxis, data: days },
       yAxis: {

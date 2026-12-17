@@ -350,7 +350,7 @@ function scaledDeal(
     fee: roundLedgerAmount(fee),
     net: roundLedgerAmount(profit + commission + swap + fee),
     comment: deal.comment,
-    strategy: deal.comment || '未分配',
+    strategy: deal.comment.trim() || '未分配',
   }
 }
 /**
@@ -642,8 +642,12 @@ export function parseRows(rows: unknown[][], snapshot?: ReportMetadata): ImportR
         skipped++
         continue
       }
-      const rawComment = String(get('comment') ?? '').trim()
-      const comment = rawComment || (mt4Cash ? String(get('volume') ?? '').trim() : '')
+      // Keep trade comment boundaries for literal prefix/suffix matching.
+      // Whitespace-only report cells still mean the opening comment is absent.
+      const rawComment = String(get('comment') ?? '')
+      const comment = isCash
+        ? rawComment.trim() || (mt4Cash ? String(get('volume') ?? '').trim() : '')
+        : rawComment.trim() ? rawComment : ''
       const price = mt4Cash ? undefined : get('price'),
         closePrice = mt4Cash ? undefined : get('closePrice')
       const positionId = String(get('positionId') ?? '').trim()
@@ -652,8 +656,8 @@ export function parseRows(rows: unknown[][], snapshot?: ReportMetadata): ImportR
       target.push({
         id: String(
           get('id') ?? get('orderId') ?? `row-${target.length}`,
-        ),
-        orderId: String(get('orderId') ?? ''),
+        ).trim(),
+        orderId: String(get('orderId') ?? '').trim(),
         ...(positionId ? { positionId } : {}),
         ...(typeof timeMsc === 'number' ? { timeMsc } : {}),
         time,
@@ -672,7 +676,7 @@ export function parseRows(rows: unknown[][], snapshot?: ReportMetadata): ImportR
         fee,
         net: roundLedgerAmount(profit + commission + swap + fee),
         magic: String(get('magic') ?? '').trim(),
-        strategy: comment || '未分配',
+        strategy: comment.trim() || '未分配',
         comment,
         openPrice: optionalNumber(price),
         closePrice: optionalNumber(closePrice),
@@ -710,7 +714,7 @@ export function parseRows(rows: unknown[][], snapshot?: ReportMetadata): ImportR
       (snapshot ? ordersById.get(t.orderId) ?? openingsByPosition.get(t.positionId ?? '') : undefined)
     if (!t.comment && source?.comment) {
       t.comment = source.comment
-      t.strategy = source.comment
+      t.strategy = source.comment.trim()
     }
     if (!t.magic && source?.magic) t.magic = source.magic
     const openingDeal = t.id ? openingByOrder.get(t.id) : undefined
@@ -826,7 +830,7 @@ function decodeHtmlEntities(value: string): string {
 }
 
 function htmlCellText(value: string) {
-  return decodeHtmlEntities(value.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '')).trim()
+  return decodeHtmlEntities(value.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, ''))
 }
 
 function htmlRows(text: string): unknown[][] {
@@ -856,12 +860,12 @@ function htmlRows(text: string): unknown[][] {
     for (const [row, widths] of merged)
       for (const [index, blanks] of widths.reverse()) row.splice(index + 1, 0, ...Array<string>(blanks).fill(''))
     const heading = /<div\b[^>]*>\s*<b>([\s\S]*?)<\/b>\s*<\/div>\s*<br\b[^>]*>/i.exec(text)?.[1]
-    const company = heading ? htmlCellText(heading) : ''
+    const company = heading ? htmlCellText(heading).trim() : ''
     if (company) rows.unshift(['Company:', company])
   } else {
     const preamble = text.slice(0, /<table\b/i.exec(text)?.index ?? 0)
     const headings = Array.from(preamble.matchAll(/<div\b[^>]*>\s*<b>([\s\S]*?)<\/b>\s*<\/div>/gi),
-      (match) => htmlCellText(match[1]))
+      (match) => htmlCellText(match[1]).trim())
     if (['strategy tester report', '策略测试报告'].includes(norm(headings[0])) && headings[1])
       rows.unshift(['Expert:', headings[1]])
   }

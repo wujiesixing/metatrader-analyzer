@@ -155,7 +155,7 @@ test('UTF-16 HTML报告可以导入，并保持历史持仓优先口径', async 
       </tr>
       <tr>
         <td>2025.01.01 10:00:00</td><td>2</td><td>EURUSD</td><td>buy</td><td>in</td>
-        <td>0.1</td><td>1.1</td><td>1</td><td>-1</td><td>0</td><td>0</td><td>999</td><td>EA</td>
+        <td>0.1</td><td>1.1</td><td>1</td><td>-1</td><td>0</td><td>0</td><td>999</td><td>&nbsp;EA  1 </td>
       </tr>
     </table>
   `
@@ -170,6 +170,8 @@ test('UTF-16 HTML报告可以导入，并保持历史持仓优先口径', async 
   assert.equal(result.dealMode, false)
   assert.equal(result.trades.length, 1)
   assert.equal(result.trades[0].net, 8)
+  assert.equal(result.trades[0].comment, ' EA  1 ')
+  assert.equal(result.trades[0].strategy, 'EA  1')
 })
 test('无账本时用报告余额反推起始资金', () => {
   const r = parseRows([

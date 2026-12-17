@@ -28,6 +28,8 @@ const props = withDefaults(
     maxTags?: number
     /** 按名称和详情检索，多选时可以全选当前结果。 */
     searchable?: boolean
+    /** 搜索多选中的独立选项，与所有复选项互斥。 */
+    exclusiveValue?: string | number
     searchPlaceholder?: string
     emptyText?: string
   }>(),
@@ -50,7 +52,7 @@ const emit = defineEmits<{
 
 const query = ref('')
 const {
-  open, root, trigger, panel: panelEl, search: searchEl, nativePopover, closeAndFocus, onFocusOut, onKeydown,
+  open, root, trigger, panel: panelEl, search: searchEl, nativePopover, toggle, closeAndFocus, onFocusOut, onKeydown,
 } = useDropdown(() => Math.max(props.panelMinWidth, props.searchable ? 260 : 0))
 const id = useId()
 const currentOption = computed(() => props.options.find((item) => item.value === props.modelValue))
@@ -94,11 +96,6 @@ watch(open, (value) => {
 })
 watch(() => props.disabled, (disabled) => { if (disabled) open.value = false })
 
-function toggle() {
-  if (props.disabled) return
-  open.value = !open.value
-}
-
 function selectOne(option: SelectOption) {
   if (option.disabled) return
   emit('update:modelValue', option.value)
@@ -107,9 +104,13 @@ function selectOne(option: SelectOption) {
 
 function toggleMulti(option: SelectOption) {
   if (option.disabled || !Array.isArray(props.modelValue)) return
-  const next = props.modelValue.includes(option.value)
-    ? props.modelValue.filter((v) => v !== option.value)
-    : [...props.modelValue, option.value]
+  if (option.value === props.exclusiveValue) {
+    emit('update:modelValue', [option.value])
+    closeAndFocus()
+    return
+  }
+  const next = props.modelValue.filter((v) => v !== props.exclusiveValue && v !== option.value)
+  if (!props.modelValue.includes(option.value)) next.push(option.value)
   emit('update:modelValue', next)
 }
 
@@ -179,9 +180,10 @@ function toggleAllFiltered() {
               type="search"
               :placeholder="translate(searchPlaceholder)"
               :aria-label="translate(searchPlaceholder)"
+              @keydown.enter="!$event.isComposing && $event.preventDefault()"
             />
           </div>
-          <div v-if="multiple" class="comment-picker-actions">
+          <div v-if="multiple && exclusiveValue === undefined" class="comment-picker-actions">
             <button
               type="button"
               class="comment-picker-select-all"
@@ -194,24 +196,38 @@ function toggleAllFiltered() {
           </div>
         </div>
         <template v-if="multiple && searchable">
-          <div class="comment-picker-options">
-            <label
-              v-for="option in filteredOptions"
-              :key="String(option.value)"
-              class="app-select-option"
-              :class="{
-                disabled: option.disabled,
-                active: selectedValues.includes(option.value),
-              }"
-            >
-              <input
-                type="checkbox"
-                :checked="selectedValues.includes(option.value)"
-                :disabled="option.disabled"
-                @change="toggleMulti(option)"
-              />
-              <span class="comment-picker-text">{{ option.label }}</span>
-            </label>
+          <div class="comment-picker-options" :class="{ 'exclusive-options': exclusiveValue !== undefined }">
+            <template v-for="(option, index) in filteredOptions" :key="String(option.value)">
+              <div
+                v-if="option.section && option.section !== filteredOptions[index - 1]?.section"
+                class="app-select-section"
+              >{{ option.section }}</div>
+              <button
+                v-if="option.value === exclusiveValue" type="button" class="app-select-option single"
+                :class="{ active: selectedValues.includes(option.value) }"
+                :disabled="option.disabled" :aria-pressed="selectedValues.includes(option.value)"
+                @click="toggleMulti(option)"
+              >
+                <span class="select-text">{{ option.label }}</span>
+                <Check v-if="selectedValues.includes(option.value)" :size="15" />
+              </button>
+              <label
+                v-else class="app-select-option"
+                :class="{ disabled: option.disabled, active: selectedValues.includes(option.value) }"
+              >
+                <input
+                  type="checkbox"
+                  :checked="selectedValues.includes(option.value)"
+                  :disabled="option.disabled"
+                  @change="toggleMulti(option)"
+                />
+                <span v-if="option.detail" class="select-text">
+                  <span>{{ option.label }}</span>
+                  <small>{{ option.detail }}</small>
+                </span>
+                <span v-else class="comment-picker-text">{{ option.label }}</span>
+              </label>
+            </template>
             <p v-if="!filteredOptions.length" class="comment-picker-empty">
               {{ query.trim() ? translate(emptyText) : translate('暂无选项') }}
             </p>

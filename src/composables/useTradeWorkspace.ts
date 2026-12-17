@@ -71,6 +71,8 @@ import {
   hasAccountData,
   useAccountLibrary,
 } from './useAccountLibrary.ts'
+import { collectAssignments } from '../lib/analytics/strategyRules.ts'
+import { useStrategyRules } from './useStrategyRules.ts'
 import { useTradeAnalytics } from './useTradeAnalytics.ts'
 import { useChartOptions } from './useChartOptions.ts'
 import { useViewPreferences } from './useViewPreferences.ts'
@@ -636,6 +638,7 @@ export function createTradeWorkspace({
     .sort(compareSavedAccounts)
     .map((item) => ({
       id: item.id,
+      name: savedAccountName(item),
       label: accountLabel(item),
       linked: Boolean(item.bridgeSource),
       rules: item.workspace.rules,
@@ -651,23 +654,19 @@ export function createTradeWorkspace({
       current: group.id === library.activeId.value,
     })))
 
-  const ruleName = ref(''),
-    rulePrefixes = ref<string[]>([]),
-    editingRuleName = ref('')
-
-  const allCommentCounts = computed(() => {
-    const map = new Map<string, number>()
-    for (const item of library.accounts.values()) {
-      for (const trade of item.workspace.trades) {
-        const comment = (trade.comment || '').trim()
-        if (!comment) continue
-        map.set(comment, (map.get(comment) ?? 0) + 1)
-      }
+  const ruleTables = computed(() => {
+    const currentId = library.activeId.value
+    const rows = collectAssignments([...archivedGroups.value, ...archivedAccounts.value])
+    return {
+      current: [
+        ...rows.filter((row) => row.ids.includes(currentId)),
+        ...globalRules.value.map((rule) => ({ ids: ['global'], rule })),
+      ],
+      other: rows.filter((row) => !row.ids.includes(currentId)),
     }
-    return [...map.entries()]
-      .map(([value, count]) => ({ value, count }))
-      .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value))
   })
+  const strategyRules = useStrategyRules(library, busy, refreshingHistoryIds, notify, confirm)
+  const { ruleName, cancelEditRule } = strategyRules
 
   const state: WorkspaceState = {
     sourceMode,
@@ -1625,55 +1624,6 @@ export function createTradeWorkspace({
     }
   }
 
-  function addRule(scope: 'current' | 'global' = 'current') {
-    const name = ruleName.value.trim()
-    const selected = [...new Set(rulePrefixes.value.map((prefix) => prefix.trim()).filter(Boolean))]
-    if (!name || !selected.length) return
-    const prev = editingRuleName.value
-    const target = scope === 'global' ? globalRules : rules
-    target.value = [
-      ...target.value.filter((r) => r.name !== name && (!prev || r.name !== prev)),
-      { name, prefixes: selected },
-    ]
-    ruleName.value = ''
-    rulePrefixes.value = []
-    editingRuleName.value = ''
-    notify(translate(prev ? '策略规则已更新' : '策略规则已保存'))
-  }
-
-  async function transferRule(from: string, to: string, rule: StrategyRule, mode: 'copy' | 'move') {
-    if (busy.value || !library.ready.value || refreshingHistoryIds.has(from) || refreshingHistoryIds.has(to)) {
-      return translate('请稍后重试。')
-    }
-    busy.value = true
-    try {
-      const problem = await library.transferRule(from, to, rule, mode)
-      if (problem) return problem
-      if (mode === 'move' && editingRuleName.value === rule.name) cancelEditRule()
-      notify(translate(mode === 'move' ? '已移动规则「{name}」。' : '已复制规则「{name}」。', { name: rule.name }))
-      return ''
-    } catch {
-      return translate('未能保存规则变更。')
-    } finally {
-      busy.value = false
-    }
-  }
-
-  function startEditRule(r: StrategyRule) {
-    editingRuleName.value = r.name
-    ruleName.value = r.name
-    rulePrefixes.value = [...r.prefixes]
-  }
-  function cancelEditRule() {
-    editingRuleName.value = ''
-    ruleName.value = ''
-    rulePrefixes.value = []
-  }
-  function removeRule(name: string, scope: 'current' | 'global' = 'current') {
-    const target = scope === 'global' ? globalRules : rules
-    target.value = target.value.filter((r) => r.name !== name)
-    if (editingRuleName.value === name) cancelEditRule()
-  }
   async function clearGlobalRules() {
     if (busy.value || !library.globalRules.value.length || !confirm(translate('删除全部全局通用策略规则？'))) return
     busy.value = true
@@ -1686,20 +1636,6 @@ export function createTradeWorkspace({
     } finally {
       busy.value = false
     }
-  }
-  function ruleLabel(r: StrategyRule) {
-    if (r.prefixes.length === 1) return translate('备注 {value}', { value: r.prefixes[0] })
-    return translate('备注 {count} 条', { count: r.prefixes.length })
-  }
-  /** 已被同作用域内其他规则占用的备注（编辑中的规则除外，便于回显勾选） */
-  function claimedComments(exceptName = '', scope: 'current' | 'global' = 'current') {
-    const set = new Set<string>()
-    const list = scope === 'global' ? library.globalRules.value : rules.value
-    for (const r of list) {
-      if (exceptName && r.name === exceptName) continue
-      for (const prefix of r.prefixes) set.add(prefix)
-    }
-    return set
   }
 
   function downloadBackup(scope: 'current' | 'all') {
@@ -2021,11 +1957,9 @@ export function createTradeWorkspace({
     createGroup,
     updateGroup,
     deleteGroup,
-    addRule,
-    transferRule,
-    ruleTransferProblem: library.ruleTransferProblem,
+    ...strategyRules,
+    ruleTables,
     globalRules,
-    allCommentCounts,
     clearGlobalRules,
     downloadBackup,
     restoreBackup,
@@ -2042,13 +1976,6 @@ export function createTradeWorkspace({
     exportCashflows,
     exportDimensionStats,
     exportExcel,
-    rulePrefixes,
-    editingRuleName,
-    ruleLabel,
-    startEditRule,
-    cancelEditRule,
-    removeRule,
-    claimedComments,
     accountsReady: library.ready,
     activeAccountId: library.activeId,
     activeIdentity,

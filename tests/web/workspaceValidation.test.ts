@@ -34,6 +34,19 @@ test('没有关联报告的账户快照可正常恢复', () => {
   assert.deepEqual(result.rules[0].prefixes, ['EA_'])
   assert.equal(result.trades.length, 2)
 })
+test('前缀、后缀和精确匹配可单独或组合恢复，拒绝空规则及格式错误的条件', () => {
+  const parseRule = (patterns: object) => parseSavedWorkspace({ ...saved(), rules: [{ name: 'EA', ...patterns }] })
+  for (const patterns of [{ suffixes: ['_L'] }, { prefixes: [], suffixes: ['_L'] }, { exactMatches: ['GOLD'] },
+    { prefixes: [' ', 'EA '], suffixes: [' END', '  '] },
+    { prefixes: ['L_'], suffixes: ['_S'], exactMatches: ['EA'] }]) {
+    assert.deepEqual(parseRule(patterns)?.rules, [{ name: 'EA', ...patterns }])
+  }
+  for (const patterns of [{}, { prefixes: [], suffixes: [] }, { suffixes: [''] }, { suffixes: null },
+    { exactMatches: [] }, { exactMatches: [' '] }, { exactMatches: 'EA' }, { prefixes: ['EA'], exactMatches: [null] },
+    { suffixes: '_L' }, { prefixes: ['EA'], suffixes: [42] }, { prefixes: 'EA', suffixes: ['_L'] }]) {
+    assert.equal(parseRule(patterns), null)
+  }
+})
 test('拒绝错误交易、账户参数和策略规则，不把未知JSON直接断言为模型', () => {
   assert.equal(parseSavedWorkspace(null), null)
   assert.equal(parseSavedWorkspace({ ...saved(), initial: '1000' }), null)

@@ -1,3 +1,4 @@
+import { cloneRule } from '../analytics/strategyRules.ts'
 import type { AccountGroup, StrategyRule } from '../../types/trading.ts'
 import { isRecord, isRule } from '../workspaceValidation.ts'
 import { copyBridgeRoute, readAccount, readGroup, type LocalAccount } from './localAccounts.ts'
@@ -64,7 +65,7 @@ export function readAccountBackup(value: unknown): AccountBackup | null {
   if (value.version === 4 && value.globalRules !== undefined) {
     if (!Array.isArray(value.globalRules) || !value.globalRules.every(isRule)) return null
     for (const rule of value.globalRules) {
-      globalRules.push({ name: rule.name, prefixes: [...rule.prefixes] })
+      globalRules.push(cloneRule(rule))
     }
   }
 

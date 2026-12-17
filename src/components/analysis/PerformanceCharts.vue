@@ -17,9 +17,6 @@ const {
   filters,
   analysisDateSpan,
   drawdown,
-  splitStrategies,
-  splitSymbols,
-  splitAccounts,
   performanceSplit,
   isGroupView,
   performanceMode,
@@ -196,11 +193,7 @@ function setChartView(view: unknown) {
             </span>
           </template>
         </div>
-        <Chart
-          :option="balanceOption"
-          :height="420"
-          :pin-tooltip="splitStrategies || splitSymbols || splitAccounts"
-        />
+        <Chart :option="balanceOption" :height="420" pin-tooltip />
         <DateRangeSlider
           v-if="analysisDateSpan.min && analysisDateSpan.max"
           :min="analysisDateSpan.min"

@@ -31,7 +31,7 @@ Open the app and choose how to add your trade history. [MetaTrader Analyzer](htt
 - **You have a report or want to export one.** Start with [Import a report](#import-a-report).
 - **MT4 or MT5 is running on this computer or a Windows VPS.** Select **Connect MT4/MT5** and follow the [MetaTrader Analyzer Bridge setup](#connect-mt4mt5).
 
-The app selects the data you just loaded. In the sidebar, open **Account overview** for a summary or **Trades** to check the individual records. Use **Analysis data** to switch between saved reports and terminal accounts.
+The app selects the data you just loaded. In the sidebar, open **Overview** for a summary or **Trades** to check the individual records. Use **Analysis data** to switch between saved reports and terminal accounts.
 
 ## Import a report
 
@@ -122,7 +122,7 @@ The website identifies each connected account by **platform (MT4 or MT5), broker
 
 If several selected terminals on one bridge use the same account, it appears once, identified by platform, account number and broker server. The bridge checks each terminal independently. If a history read fails, it tries another selected terminal for the same account.
 
-Manage accounts and groups in **Settings → Data & groups**. Both types of groups can have their own rules under **Strategies**. These rules apply only in the group view.
+Manage accounts and groups in **Settings → Data & groups**. Both types of groups can have their own rules under **Strategy**. These rules apply only in the group view.
 
 - **Automatic groups** follow one connection. Account refresh syncs membership with the accounts on selected terminals and reports additions and removals. A temporary disconnect or unreadable login preserves the previous member. To sync immediately, select **Get terminal accounts** or **Update members** in **Settings → Data & groups**. Trade history refresh leaves membership unchanged. You cannot rename, edit or delete automatic groups directly. Removing a connection dissolves its group.
 - **Manual groups** can combine accounts from different connections, statements and backtests. An account can belong to several groups. You can rename a manual group, change its members or delete the group while keeping the underlying data.
@@ -201,15 +201,18 @@ Select **Restore backup** to recover an earlier single-entry backup or a current
 
 - Chinese and English report headers are supported. HTML reports are decoded locally and times are displayed as exported.
 - MT4 history uses closed market orders for trade statistics and reads cash movements separately. MT5 uses closed positions for trade statistics. MT5 deals and orders supply opening comments, balance changes and cash flows. When a report has only deals, opening and closing deals reconstruct positions and combine partial closes. An exit deal without its opening record still contributes its reported result. Its position side is inferred from the close. Unknown opening details and the closed volume of an unmatched reversal are left blank.
-- Use **Account overview**, **Trades**, **Cash movements**, **Performance**, and **Correlation** to analyze the loaded account. Filters cover dates, instruments, strategies, direction and weekday.
+- Use **Overview**, **Trades**, **Cash movements**, **Performance**, and **Correlation** to analyze the loaded account. Filters cover dates, instruments, strategies, direction and weekday.
+- When you split a **Performance** chart by account, strategy or instrument, the tooltip ranks values for the selected date from highest to lowest and highlights the line nearest the pointer. With at least two visible lines, click the plot to pin the tooltip and scroll the list. Hidden lines and cash flow markers do not count. While the tooltip is pinned, click any visible line to update the date and highlighted row. Click empty space in the chart or anywhere outside it to dismiss the tooltip.
 - Export filtered trades as Excel with the original trade comment and resolved strategy in separate columns. Print the report or save it as a PDF. In **Settings → Data & groups**, delete individual reports or clear trades for linked accounts. Clearing a linked account keeps its entry, connection, settings, and strategy rules. Use **Refresh trade history** to load its trades again. **Clear all data** applies each action to the corresponding entries.
 
 The importer matches historical position tickets to opening orders for strategy comments. Closing stop-loss and take-profit comments are excluded from strategy matching. Magic stays blank when it is absent from the source.
 
 ### Group and compare strategies
 
-1. In **Strategies**, enter a name and open **Comment prefix**. Search for opening comments and select one or more matches. **Select all results** selects the displayed matches. Choose **Done**, then **Save rule**.
-2. Choose a rule from its scope or **All rules**, then select a destination. If the source or destination is global, only **Move** is available. Between groups, accounts and reports, **Copy** keeps the original and **Move** removes it. A duplicate name or a prefix already matched at the destination leaves both scopes unchanged.
+In **Strategy**, **Active strategies** shows rules assigned directly to the selected account or group, plus global rules. **Other strategies** lists the rest. Each rule appears once. Empty tables are hidden. In a group view, group rules take priority, followed by member account rules and then global rules.
+
+1. Open **Scope** at the top of the page. Search by group, account or server and check any combination of groups, accounts and imported reports. Selecting **All accounts and groups** clears individual selections. Checking a specific target turns off global scope. Use the edit button in a row to change the rule at the top of the page. If any target has a conflict, no changes are saved.
+2. Under **Match conditions**, enter a prefix or suffix, or select a full opening comment for an exact match. **Select shown comments** only selects the full comments displayed. Any condition can match. Matching is case-sensitive and the first matching rule in each scope wins. Spaces count in prefixes and suffixes. The prefix `EA ` matches `EA GOLD` and excludes `EAGOLD`. The suffix ` FIXED` matches `BTC FIXED` and excludes `BTC_FIXED`. Exact matching ignores spaces at the start and end of the full comment. An exact match for `EA_1` excludes `EA_10`. Selecting a prefix or suffix fills in a blank strategy name. You can change it before saving.
 3. In **Correlation**, use **Start date** and **End date** to select an inclusive date range. **Net P&L** filters by close date. **Opening overlap** filters by confirmed opening date and includes open positions. **Instruments** and **Strategy** support multiple selections and narrow each other's options. Leave a filter empty to include all available values. Choose a grouping by strategy, instrument, or both. Use **Reset correlation settings** to restore the defaults.
 4. **Net P&L** starts with Spearman, daily aggregation, and **5** shared periods. **Minimum shared periods** accepts **3 or more** for Spearman and Pearson. For **P&L direction**, **Minimum comparable periods** accepts **1 or more**. Press Enter or leave the field to recalculate.
 5. Hover over a cell to see how many periods the two groups share. Drag the handles on the color scale to show cells within a selected range. The limits and matrix cells use the same precision, with up to two decimal places for coefficients and one for percentages. Scroll horizontally or vertically inside a large matrix to see more groups. If the chart has no results between groups, check the message above it for too few groups, insufficient shared periods, or constant P&L. Select **Calendar week** or **Calendar month** to compare longer periods.

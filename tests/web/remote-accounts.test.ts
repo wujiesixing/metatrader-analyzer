@@ -711,7 +711,7 @@ test('同一个账户的报告与桥接历史独立保存，只有桥接历史�
 
     workspace.ruleName.value = 'Report strategy'
     workspace.rulePrefixes.value = ['Example']
-    workspace.addRule()
+    await workspace.addRule([workspace.activeAccountId.value])
     const key = 'metatrader-analyzer-accounts'
     const previous = JSON.parse(items.get(key)!).accounts.find((item: { id: string }) => item.id === reportAccountId(a))
     assert.ok(previous)
@@ -801,7 +801,7 @@ test('单独或批量清除交易数据，保留已连接账户并删除仅导�
   workspace.initial.value = 2000
   workspace.ruleName.value = 'Example rule'
   workspace.rulePrefixes.value = ['EA_']
-  workspace.addRule()
+  await workspace.addRule([workspace.activeAccountId.value])
   await nextTick()
 
   const html = `

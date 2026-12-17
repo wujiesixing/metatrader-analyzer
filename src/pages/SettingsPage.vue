@@ -212,7 +212,7 @@ function commitNumberInput(event: KeyboardEvent) {
   </section>
 
   <section class="panel form-panel" aria-labelledby="saved-data-heading">
-    <div class="saved-data-heading">
+    <div class="editor-heading">
       <div>
         <h2 id="saved-data-heading">{{ translate('数据与分组') }}</h2>
         <p class="panel-lead">
@@ -321,8 +321,8 @@ function commitNumberInput(event: KeyboardEvent) {
       </table>
     </div>
 
-    <form v-if="isSelectingGroup" class="group-inline-bar" @submit.prevent="submitGroupForm">
-      <div class="group-inline-bar-head">
+    <form v-if="isSelectingGroup" class="inline-editor" @submit.prevent="submitGroupForm">
+      <div class="inline-editor-heading">
         <strong>{{ groupEditorMode === 'edit' ? translate('编辑分组') : translate('新建分组') }}</strong>
         <span class="subtle">{{ translate('请在下方数据列表中勾选成员（已选 {count} 项）', { count: groupFormMemberIds.length }) }}</span>
       </div>
@@ -559,22 +559,6 @@ function commitNumberInput(event: KeyboardEvent) {
 </template>
 
 <style scoped>
-.saved-data-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px 16px;
-  margin-bottom: 14px;
-}
-.saved-data-heading h2,
-.saved-data-empty {
-  margin-bottom: 0;
-}
-.panel-lead {
-  margin-top: 4px;
-  margin-bottom: 0;
-}
 .saved-data-header-actions {
   display: flex;
   flex-wrap: wrap;
@@ -590,16 +574,6 @@ function commitNumberInput(event: KeyboardEvent) {
   margin-top: 3px;
   white-space: nowrap;
 }
-.saved-data-count {
-  text-align: right;
-  white-space: nowrap;
-}
-.saved-data-empty {
-  color: var(--muted);
-}
-.group-list-table {
-  margin-bottom: 14px;
-}
 .group-list-table td:first-child {
   white-space: nowrap;
 }
@@ -612,20 +586,6 @@ function commitNumberInput(event: KeyboardEvent) {
 }
 .group-list-table .rule-remarks-wrap {
   min-width: 320px;
-}
-.group-inline-bar {
-  margin-bottom: 14px;
-  padding: 12px 14px;
-  border-radius: 8px;
-  border: 1px solid rgba(129, 228, 201, 0.32);
-  background: rgba(129, 228, 201, 0.06);
-}
-.group-inline-bar-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-  margin-bottom: 10px;
 }
 .select-col {
   width: 48px;

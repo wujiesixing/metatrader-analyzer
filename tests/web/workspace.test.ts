@@ -7,6 +7,7 @@ import { compareNullableNumber, compareText, useTableSort } from '../../src/comp
 import { createPwaInstallState, isIosSafariBrowser, isStandaloneDisplay, type BeforeInstallPromptEvent } from '../../src/composables/usePwaInstall.ts'
 import { pageToPath, parsePageFromPath } from '../../src/lib/router.ts'
 import { correlationLayout, correlationViewport } from '../../src/lib/analytics/correlationViewport.ts'
+import { visibleLineIndices } from '../../src/lib/analytics/splitTooltip.ts'
 import { parseRows } from '../../src/lib/reports/importer.ts'
 import { language, setLanguage, translate } from '../../src/i18n.ts'
 
@@ -23,6 +24,129 @@ function setup() {
   assert.ok(workspace)
   return { workspace, scope, values, storage }
 }
+
+test('前缀、后缀和精确匹配分别判断，命中任一项即可，编辑后保留同层规则顺序', async (t) => {
+  const { workspace: w, scope } = setup()
+  t.after(() => scope.stop())
+  const trade = (comment: string, i: number): Trade => ({
+    id: String(i), time: '2026-01-02T12:00:00', symbol: 'EURUSD', direction: 'buy', volume: 1,
+    commission: 0, swap: 0, profit: 1, net: 1, magic: '', strategy: '原始', comment,
+  })
+  w.trades.value = ['EA_FIXED', 'BTC_FIXED', '_FIXED_EXTRA', 'x_fixed', '止盈组', '', 'EA_NEW'].map(trade)
+  const { report } = parseRows([['时间', '品种', '类型', '利润'], ['2026.01.02', 'EURUSD', 'buy', 1]])
+  w.report.value = { ...report, openPositions: [{ ...trade('OPEN_FIXED', 8), openTime: '2026-01-02T12:00:00', openingCost: 0 }] }
+  w.ruleName.value = '固定'
+  w.ruleSuffixes.value = ['_FIXED', '_FIXED', '组', '']
+  await w.addRule([w.activeAccountId.value])
+  assert.deepEqual(w.rules.value, [{ name: '固定', suffixes: ['_FIXED', '组'] }])
+  assert.equal(w.resolvedOpen.value[0].strategy, '固定')
+  w.ruleTargets.value = [w.activeAccountId.value]
+  assert.ok(w.ruleCommentCounts.value.some((item) => item.value === 'OPEN_FIXED'))
+  assert.ok(w.claimedComments('suffixes').has('_FIXED'))
+  assert.ok(!w.claimedComments('prefixes').has('_FIXED'))
+  w.ruleName.value = '系列'
+  w.rulePrefixes.value = ['EA_']
+  await w.addRule([w.activeAccountId.value])
+  const assigned = () => w.resolved.value.map((item) => item.strategy)
+  assert.deepEqual(assigned(), ['固定', '固定', '原始', '原始', '固定', '原始', '系列'])
+  w.ruleName.value = '系列'
+  w.ruleSuffixes.value = ['_NEW']
+  await w.addRule([w.activeAccountId.value])
+  assert.deepEqual(w.rules.value[1], { name: '系列', prefixes: ['EA_'] })
+  w.cancelEditRule()
+  w.openRuleEditor(w.ruleTables.value.current[0])
+  assert.deepEqual(w.rulePrefixes.value, [])
+  assert.deepEqual(w.ruleSuffixes.value, ['_FIXED', '组'])
+  assert.equal(w.claimedComments('suffixes').size, 0)
+  w.ruleName.value = '组合'
+  w.rulePrefixes.value = ['止盈']
+  w.ruleSuffixes.value = ['_FIXED']
+  w.ruleExactMatches.value = [' _FIXED_EXTRA ', '_FIXED_EXTRA', '']
+  await w.addRule([w.activeAccountId.value])
+  assert.deepEqual(assigned(), ['组合', '组合', '组合', '原始', '组合', '原始', '系列'])
+  assert.equal(w.ruleLabel(w.rules.value[0]), '前缀「止盈」 · 后缀「_FIXED」 · _FIXED_EXTRA')
+  assert.equal(w.trades.value[0].strategy, '原始')
+  w.openRuleEditor(w.ruleTables.value.current[0])
+  assert.deepEqual(w.ruleSuffixes.value, ['_FIXED'])
+  assert.deepEqual(w.ruleExactMatches.value, ['_FIXED_EXTRA'])
+  assert.equal(w.claimedComments('exactMatches').size, 0)
+  w.cancelEditRule()
+  assert.deepEqual(w.ruleSuffixes.value, [])
+  assert.deepEqual(w.rulePrefixes.value, [])
+  assert.deepEqual(w.ruleExactMatches.value, [])
+  w.ruleTargets.value = [w.activeAccountId.value]
+  assert.ok(w.claimedComments('exactMatches').has('_FIXED_EXTRA'))
+
+  w.trades.value = ['BOT_1', 'BOT_10', 'ABOT_1', 'bot_1', ' BOT_1 '].map(trade)
+  w.ruleName.value = '完整'
+  w.ruleExactMatches.value = ['BOT_1', 'OPEN_FIXED']
+  await w.addRule([w.activeAccountId.value])
+  assert.deepEqual(assigned(), ['完整', '原始', '原始', '原始', '完整'])
+  assert.equal(w.resolvedOpen.value[0].strategy, '组合', '精确匹配不抢先前的规则')
+  await w.removeRule(w.ruleTables.value.current[0])
+  assert.equal(w.resolvedOpen.value[0].strategy, '完整')
+  assert.deepEqual(w.rules.value[1], { name: '完整', exactMatches: ['BOT_1', 'OPEN_FIXED'] })
+})
+
+test('前后缀的首尾和连续空格在保存、编辑和实际归类时有效，空串无效', async (t) => {
+  const { workspace: w, scope } = setup()
+  t.after(() => scope.stop())
+  const comments = ['EA X', 'EAX', 'Y END', 'YEND', ' EA', 'B ', 'A  B', 'A B', 'X', '']
+  const { trades } = parseRows([
+    ['时间', '持仓', '品种', '类型', '利润', '备注'],
+    ...comments.map((comment, i) => ['2025.01.01 10:00:00', i + 1, 'EURUSD', 'buy', 1, comment]),
+  ])
+  assert.deepEqual(trades.map((trade) => trade.comment), comments)
+  w.trades.value = trades
+  w.ruleTargets.value = ['global']
+  w.rulePrefixes.value = ['EA ', 'A  ', ' ', 'EA ', '']
+  w.ruleSuffixes.value = [' END', ' ']
+  assert.equal(w.ruleName.value, 'EA')
+  await w.addRule()
+  w.openRuleEditor(w.ruleTables.value.current[0])
+  assert.deepEqual(w.rulePrefixes.value, ['EA ', 'A  ', ' '])
+  assert.deepEqual(w.ruleSuffixes.value, [' END', ' '])
+  w.ruleName.value = '有空格'
+  await w.addRule()
+  assert.deepEqual(w.resolved.value.filter((trade) => trade.strategy === '有空格').map((trade) => trade.comment),
+    ['EA X', 'Y END', ' EA', 'B ', 'A  B'])
+})
+
+test('常驻策略表单必须指定归属，重名保留草稿，保存、重置和删除后清空', async (t) => {
+  const { workspace: w, scope } = setup()
+  t.after(() => scope.stop())
+  assert.deepEqual(w.ruleTargets.value, [])
+  w.ruleName.value = '黄金'
+  w.rulePrefixes.value = ['AU_']
+  await w.addRule()
+  assert.deepEqual(w.globalRules.value, [])
+  w.ruleTargets.value = ['global']
+  await w.addRule()
+  assert.deepEqual(w.ruleTargets.value, [])
+  assert.equal(w.ruleName.value, '')
+  w.ruleTargets.value = ['global']
+  w.ruleName.value = '黄金'
+  w.ruleSuffixes.value = ['_USD']
+  await w.addRule()
+  assert.match(w.ruleError.value, /同名/)
+  assert.deepEqual(w.ruleTargets.value, ['global'])
+  assert.deepEqual(w.ruleSuffixes.value, ['_USD'])
+  w.cancelEditRule()
+  assert.equal(w.ruleError.value, '')
+  assert.deepEqual(w.ruleTargets.value, [])
+  assert.deepEqual(w.ruleSuffixes.value, [])
+  w.openRuleEditor(w.ruleTables.value.current[0])
+  assert.deepEqual(w.ruleTargets.value, ['global'])
+  assert.deepEqual(w.rulePrefixes.value, ['AU_'])
+  w.ruleName.value = '黄金系列'
+  await w.addRule()
+  assert.deepEqual(w.globalRules.value, [{ name: '黄金系列', prefixes: ['AU_'] }])
+  assert.equal(w.originalRule.value, undefined)
+  w.openRuleEditor(w.ruleTables.value.current[0])
+  await w.removeRule(w.ruleTables.value.current[0])
+  assert.equal(w.originalRule.value, undefined)
+  assert.deepEqual(w.ruleTargets.value, [])
+})
 
 test('汇总数字按语言缩写，并保留可查看的完整金额', (t) => {
   const { workspace: w, scope } = setup()
@@ -331,7 +455,7 @@ test('切换页面共享策略规则与筛选，交易数据变化仍可保存�
       strategy: '未分配',
       comment: '区间样本',
     }))
-    w.addRule()
+    await w.addRule([w.activeAccountId.value])
     w.viewStrategy('突破EA')
     assert.equal(w.page.value, 'analysis')
     assert.ok(w.stats.value.count > 0)
@@ -514,6 +638,8 @@ test('绩效分析拆分策略时同图分色、各自从起始资金累计', ()
       }[]
     }
     const balance = linesOf(w.balanceOption.value.series)
+    assert.deepEqual(visibleLineIndices(w.balanceOption.value.series), [0, 1])
+    assert.deepEqual(visibleLineIndices(w.balanceOption.value.series, { 甲: false }), [1])
     assert.deepEqual(
       balance.map((s) => s.name),
       ['甲', '乙'],
@@ -536,6 +662,7 @@ test('绩效分析拆分策略时同图分色、各自从起始资金累计', ()
     w.filters.value = { ...w.filters.value, from: '2026-01-03', to: '2026-01-03' }
     assert.equal(w.stats.value.count, 1)
     assert.equal(w.activeTrades.value[0]?.strategy, '乙')
+    assert.deepEqual(visibleLineIndices(w.balanceOption.value.series), [0], '拆分后只剩一条线')
     assert.deepEqual(w.analysisDateSpan.value, {
       min: '2026-01-02',
       max: '2026-01-03',
@@ -559,6 +686,11 @@ test('绩效分析拆分策略时同图分色、各自从起始资金累计', ()
     )
     assert.deepEqual(symbolLines[0].data, [50000, 49950])
     assert.deepEqual(symbolLines[1].data, [50200, 50200])
+
+    w.performanceSplit.value = 'none'
+    assert.deepEqual(visibleLineIndices(w.balanceOption.value.series), [0], '余额图不计入出入金散点和基线')
+    w.performanceMode.value = 'growth'
+    assert.deepEqual(visibleLineIndices(w.balanceOption.value.series), [0, 1], '合计成长图有成长线和趋势线')
 
     // 校验品种/策略/账户三维度统计（含单笔期望与恢复因子）。
     w.trades.value = [

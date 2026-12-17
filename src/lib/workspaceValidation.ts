@@ -6,6 +6,7 @@ import type {
   SavedWorkspace,
   StrategyRule,
 } from '../types/trading.ts'
+import { cloneRule, ruleFields } from './analytics/strategyRules.ts'
 import { isMetaTraderPlatform } from '../types/trading.ts'
 export function isCurrency(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Z][A-Z0-9]{2,7}$/.test(value)
@@ -121,12 +122,18 @@ function isReport(value: unknown): value is AccountReport {
   )
 }
 export function isRule(value: unknown): value is StrategyRule {
-  return (
-    isRecord(value) &&
-    typeof value.name === 'string' && value.name.trim() !== '' &&
-    Array.isArray(value.prefixes) && value.prefixes.length > 0 &&
-    value.prefixes.every((prefix) => typeof prefix === 'string' && prefix.trim() !== '')
-  )
+  if (!isRecord(value) || typeof value.name !== 'string' || !value.name.trim()) return false
+  if (value.assignmentId !== undefined && (typeof value.assignmentId !== 'string' || !value.assignmentId.trim())) return false
+  let count = 0
+  for (const field of ruleFields) {
+    const items = value[field]
+    if (items === undefined) continue
+    if (!Array.isArray(items) || !items.every((item) =>
+      typeof item === 'string' && (field === 'exactMatches' ? item.trim() : item).length > 0,
+    )) return false
+    count += items.length
+  }
+  return count > 0
 }
 /** JSON/文件来自运行时：先校验，再交给带类型的响应式状态，不能直接断言为可信数据。 */
 export function parseSavedWorkspace(value: unknown): SavedWorkspace | null {
@@ -148,7 +155,7 @@ export function parseSavedWorkspace(value: unknown): SavedWorkspace | null {
     trades: value.trades,
     initial: value.initial,
     currency: value.currency,
-    rules: value.rules,
+    rules: value.rules.map(cloneRule),
     account: value.account,
     sourceMode: value.sourceMode,
     report: value.report,
