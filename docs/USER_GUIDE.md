@@ -2,7 +2,7 @@
 
 [Project home](../README.md) · [简体中文](USER_GUIDE_zh.md)
 
-Analyze MetaTrader 4 and MetaTrader 5 trade history in your browser. Your trade history, account settings, and strategy rules are saved in that browser.
+Analyze MetaTrader 4 and MetaTrader 5 trade history in your browser. Your trade history, account settings, strategy rules and instrument rules are saved in that browser.
 
 ## Contents
 
@@ -20,6 +20,8 @@ Analyze MetaTrader 4 and MetaTrader 5 trade history in your browser. Your trade 
 - [Terminal status and email alerts](#terminal-status-and-email-alerts)
 - [Back up and restore data](#back-up-and-restore-data)
 - [Analyze trades](#analyze-trades)
+  - [Pending prices and slippage](#pending-prices-and-slippage)
+  - [Map broker symbols](#map-broker-symbols)
   - [Group and compare strategies](#group-and-compare-strategies)
   - [How statistics are calculated](#how-statistics-are-calculated)
 - [License](#license)
@@ -40,7 +42,7 @@ The app selects the data you just loaded. In the sidebar, open **Overview** for 
    - **MT5**. Open **View → Toolbox → History**. Right-click to set the date range and use **Report** to save HTML or Excel where available. [MT5 history reports](https://www.metatrader5.com/en/terminal/help/trading_advanced/history_report)
    - **Strategy Tester**. After a single backtest, save the MT4 results or report as HTML. For MT5, use the test results to export a `ReportTester` file in HTML or Excel. [MT4 testing results](https://www.metatrader4.com/en/trading-platform/help/autotrading/tester/tester_results) · [MT5 strategy testing](https://www.metatrader5.com/en/terminal/help/algotrading/testing)
 2. On MetaTrader Analyzer, select **Import report**, then choose or drop in the file. The app accepts `.xlsx`, `.xls`, `.csv`, `.html`, and `.htm`.
-3. When the dialog closes, open **Trades** to verify your records. Imported files carry an **Imported report** label under **Analysis data**. An identifiable account report updates its previous import on reimport and keeps that entry's strategy rules. A bridge connection for the same account has its own entry. Reports without both the broker server and account number are saved as separate entries.
+3. When the dialog closes, open **Trades** to verify your records. Imported files carry an **Imported report** label under **Analysis data**. An identifiable account report updates its previous import on reimport and keeps that entry's strategy and instrument rules. A bridge connection for the same account has its own entry. Reports without both the broker server and account number are saved as separate entries.
 
 Strategy tester reports appear under **Analysis data** as separate entries marked **MT4 Backtest** or **MT5 Backtest**. The label stays with Excel exports and JSON backups when you import them again.
 
@@ -82,7 +84,9 @@ The bridge starts in the stopped state on first use. Later launches restore the 
 
 Select **Check for updates** at the bottom right of the desktop app at any time, even after choosing **Later** or disabling startup checks. Select **Update now** to download the new executable. The app verifies its SHA-256 against the download manifest, replaces the executable in place and restarts. If startup fails, the updater attempts to restore the previous executable. On Wine, the existing launcher continues to use the same prefix. A matching checksum confirms that the download matches the manifest. It cannot establish that the file is safe.
 
-For version 1.1.0 or earlier, download the current package, exit the old app from the tray, and open the new one to get in-app updates. Update the standalone Python script and source checkout manually. A second launch of the desktop app brings the existing window forward. After manually moving the executable, open it from its new location and start the bridge to update the sign-in path.
+The v2 updater checks for free space on the executable and temporary storage volumes before downloading and installing. If both folders are on the same volume, it combines their requirements. If space is low, it keeps the current version. Free space on the indicated drive and retry.
+
+If the app has no built-in updater, close it from the tray, then download and open the latest version. Update the standalone Python script and source checkout manually. A second launch of the desktop app brings the existing window forward. After manually moving the executable, open it from its new location and start the bridge to update the sign-in path.
 
 ### Set up the MT4 reader
 
@@ -90,7 +94,9 @@ For version 1.1.0 or earlier, download the current package, exit the old app fro
 2. In each MT4 terminal you want to share, refresh **Navigator → Indicators** and manually attach **MetaTraderAnalyzerReader** to one chart on first use. Follow this step whether you opened the terminal yourself or the bridge started it. [MT4 custom indicators](https://www.metatrader4.com/en/trading-platform/help/autotrading/custom_indicators/custom_indicators_setup)
 3. Sign in to the account you want to share. Under **Account History**, select **All History** for the full history available to the terminal. Leave the reader chart and terminal open while reading the account. [MQL4 history scope](https://docs.mql4.com/en/trading/ordershistorytotal)
 
-The MT4 reader is a read-only indicator. It sends a local heartbeat so the bridge can check whether the reader is active and the broker is connected. It reads trade history on demand from the terminal.
+**Upgrading to v2** — Update the bridge first and install the new reader through **MT4 reader setup**. In each selected MT4 terminal, remove the previous indicator from the chart, refresh **Navigator → Indicators**, and attach reader **2.00** to one chart. Replacing the file alone can leave the previous reader running on the chart. If the app warns about an outdated reader, reattach the new indicator to sync history even if the live balance is still visible.
+
+The MT4 reader is a read-only indicator. It sends local heartbeats so the bridge can check the reader and broker connection. It scans history only on request. Large histories transfer one page at a time, waiting for the bridge to consume each page before sending the next.
 
 ### Set up the MT5 connection
 
@@ -118,15 +124,15 @@ Accounts already identified by the bridge can appear while their terminals are o
 
 **A selected terminal automatically shares the next account you sign in to**, for both local and remote connections. Uncheck the terminal before switching if you want to keep the next account private. Once the bridge confirms the new login, it updates the binding. The previous account keeps its own history and rules.
 
-The website identifies each connected account by **platform (MT4 or MT5), broker server, and account number**. The same account on multiple terminals or bridges shares one history, display name, and set of strategy rules. Imported reports remain separate.
+The website identifies each connected account by **platform (MT4 or MT5), broker server, and account number**. The same account on multiple terminals or bridges shares one history, display name, and set of strategy and instrument rules. Imported reports remain separate.
 
-If several selected terminals on one bridge use the same account, it appears once, identified by platform, account number and broker server. The bridge checks each terminal independently. If a history read fails, it tries another selected terminal for the same account.
+If several selected terminals on one bridge use the same account, it appears once. The bridge checks each terminal independently. If a read fails before the transfer begins, it can try another selected terminal for that account. An interrupted transfer is discarded. A temporarily unconfirmed login leaves other terminals free to update.
 
-Manage accounts and groups in **Settings → Data & groups**. Both types of groups can have their own rules under **Strategy**. These rules apply only in the group view.
+Manage accounts and groups in **Settings → Data & groups**. Both types of groups can have their own rules under **Strategy** and **Instrument**. These rules apply only in the group view.
 
 - **Automatic groups** follow one connection. Account refresh syncs membership with the accounts on selected terminals and reports additions and removals. A temporary disconnect or unreadable login preserves the previous member. To sync immediately, select **Get terminal accounts** or **Update members** in **Settings → Data & groups**. Trade history refresh leaves membership unchanged. You cannot rename, edit or delete automatic groups directly. Removing a connection dissolves its group.
 - **Manual groups** can combine accounts from different connections, statements and backtests. An account can belong to several groups. You can rename a manual group, change its members or delete the group while keeping the underlying data.
-- **Clear data** clears a linked account's history and keeps its connection, settings and strategy rules. If there is no history, **Remove local record** deletes the account's local settings and rules and removes it from groups after confirmation. The terminal selection stays unchanged. The next account refresh restores selected accounts to the list and their automatic group.
+- **Clear data** clears a linked account's history and keeps its connection, settings, strategy rules and instrument rules. If there is no history, **Remove local record** deletes the account's local settings and rules and removes it from groups after confirmation. The terminal selection stays unchanged. The next account refresh restores selected accounts to the list and their automatic group.
 - **Delete** removes an imported report or an account no longer shared by any connection, including its local data.
 
 ### How automatic HTTPS works
@@ -143,7 +149,7 @@ With Wine, remote access uses the host's firewall. On macOS, allow incoming conn
 
 For MT4, the script installs its bundled reader when it can identify the data folder. Once installed, manually attach **MetaTraderAnalyzerReader** to one chart for first-time setup. If installation needs to be done manually, download **MT4 reader** from the connection dialog and place it in the terminal's `MQL4/Indicators` folder. [MT4 reader setup](#set-up-the-mt4-reader)
 
-Download **Python script** from **Connect MT4/MT5** and open PowerShell in the download folder. Use 64-bit Python 3.13 on Windows, as used for the packaged bridge. The script listens on `127.0.0.1:8765`. Replace `VERSION` with the version in the downloaded filename and use your own terminal paths. Repeat `--terminal` for additional terminals or `--origin` for additional allowed websites. Use the pairing code printed on first launch to connect from the website. The script reuses its code on later launches. Use `--reset-pairing-code` to replace it.
+Download **Python script** from **Connect MT4/MT5** and open PowerShell in the download folder. Use 64-bit Python 3.13 on Windows, as used for the packaged bridge. The script listens on `127.0.0.1:8765`. Use your own terminal paths. Repeat `--terminal` for additional terminals or `--origin` for additional allowed websites. Use the pairing code printed on first launch to connect from the website. The script reuses its code on later launches. Use `--reset-pairing-code` to replace it.
 
 ```powershell
 python -m pip install MetaTrader5==5.0.6231 uvicorn==0.55.0
@@ -159,17 +165,18 @@ Both automatic updates are enabled by default. In **Settings → Auto-refresh & 
 | Account data | 60 seconds | 30 seconds | Automatic group membership, bridge and selected terminal status, balance, equity, and floating P/L |
 | Trade history | 10 minutes | 1 minute | The current linked account or linked members of the current group, including open positions |
 
-Scheduled updates pause while the tab is hidden or the connection or import dialog is open. Imported reports stay unchanged. The refresh icons at the top of the page work even when automatic updates are off.
+Scheduled updates pause while the tab is hidden or the connection or import dialog is open. Returning to the page runs one round of due updates. Imported reports stay unchanged. The refresh icons at the top of the page work even when automatic updates are off.
 
-Getting accounts reads live metrics only. Switching accounts or groups shows saved history. Different bridges can sync in parallel. Each bridge processes group members one at a time.
+**Get terminal accounts** requests the account list, status and live metrics only. Switching accounts or groups shows saved history first. If automatic history updates are on, the app separately syncs accounts that are new or due for refresh. Different bridges can sync in parallel. Each bridge processes group members one at a time. If a member fails to update, its saved history remains available.
 
-Scheduled account checks monitor all saved connections for status and membership changes. Refreshing an automatic group or one of its members reads only from its own bridge. For a single account or manual group, the website tries connections in saved order until one succeeds. A connection failure moves the bridge to the end of the list. A failed history read affects only that account. Successful reads restore the original priority. Switching bridges triggers a full history check.
+Scheduled account checks monitor all saved connections for status and membership changes. Refreshing an automatic group or one of its members reads only from its own bridge. For a single account or manual group, the website tries connections in saved order until one succeeds. A connection failure moves the bridge to the end of the list. A failed history read affects only that account. Successful reads restore the original priority. If a bridge is busy, try again later. Switching bridges triggers a full history check.
 
-- **Manual refresh** reads all available trade history. Hover over the history refresh icon to see the last sync and last full sync.
-- **Automatic refresh** reads the full history on the first sync and on the first scheduled sync at least 24 hours after the last full read. Between full reads, it rechecks the 24 hours before the latest saved history event, reads newer records and replaces open positions. Older corrections that leave totals and balances unchanged may only appear after a full read.
-- **Validation** checks the account, time range, ticket IDs, record counts and opening balance. MT5 counts orders and deals separately. MT4 counts closed trades and cash or credit entries, excluding cancelled pending orders. If an incremental merge fails validation, the site requests one full read. An account mismatch, older snapshot or unexpectedly shorter full history leaves the saved data and strategy rules intact. Check the terminal's history range and select **All History** before retrying.
+- **Manual refresh** verifies all available trade history. Hover over the history refresh icon to see the last sync and last full check.
+- **Automatic refresh** verifies the full history on first sync and on the first due refresh at least 24 hours after the last full check. Between full checks, it rechecks the 24 hours before the last saved event’s second, checks newer records and refreshes open positions. Verified unchanged data may be omitted from the transfer. Older corrections that leave totals and balances unchanged may only appear after a full check.
+- **Validation** checks the account, time range, ticket IDs, record counts and balances. MT5 counts orders and deals separately. If a total is zero but the terminal returns records, the bridge rereads separate intervals and compares tickets and contents. MT4 counts closed trades and cash or credit entries, excluding cancelled pending orders. If an incremental merge fails validation, the site tries one full read.
+- **Failed updates** preserve the account’s saved data, strategy rules and instrument rules. If the history range shrank, select **All History** in the terminal and retry. If a transfer was interrupted, refresh again. The browser saves only complete, verified results.
 
-Use the latest website, bridge and reader together. For MT4, update the reader through **MT4 reader setup**, remove the old indicator from the chart and manually attach the new one. After restoring a backup or changing terminals, the next sync reads the full history.
+Use the v2 website, bridge and [MT4 reader](#set-up-the-mt4-reader) together. The first sync after upgrading, restoring a backup, restarting the bridge or changing terminals may require a full check. Large accounts can take longer.
 
 ## Terminal status and email alerts
 
@@ -193,7 +200,7 @@ The app password is encrypted under the Windows user account or Wine profile. Th
 
 ## Back up and restore data
 
-Under **Settings → Backup and restore**, **Back up current data** exports the selected entry. When you have several saved entries, **Back up all data** exports them in one JSON file. The file includes trades, cash movements, strategy rules, account settings, and bridge associations. Pairing codes are stored separately from backups. Use your pairing code to reconnect after moving to another browser or site address.
+Under **Settings → Backup and restore**, **Back up current data** exports the selected entry. **Back up all data** exports every saved entry and global rules in one JSON file, including accounts you have not opened in this session. The file includes trades, cash movements, strategy and instrument rules, account settings and bridge associations. It excludes pairing codes, sync tokens and raw sync data. Use your pairing code to reconnect after moving to another browser or site address.
 
 Select **Restore backup** to recover an earlier single-entry backup or a current JSON backup. The app validates the file and asks before replacing matching entries. Entries absent from the backup remain available.
 
@@ -203,7 +210,7 @@ Select **Restore backup** to recover an earlier single-entry backup or a current
 - MT4 history uses closed market orders for trade statistics and reads cash movements separately. MT5 uses closed positions for trade statistics. MT5 deals and orders supply opening comments, balance changes and cash flows. When a report has only deals, opening and closing deals reconstruct positions and combine partial closes. An exit deal without its opening record still contributes its reported result. Its position side is inferred from the close. Unknown opening details and the closed volume of an unmatched reversal are left blank.
 - Use **Overview**, **Trades**, **Cash movements**, **Performance**, and **Correlation** to analyze the loaded account. Filters cover dates, instruments, strategies, direction and weekday.
 - When you split a **Performance** chart by account, strategy or instrument, the tooltip ranks values for the selected date from highest to lowest and highlights the line nearest the pointer. With at least two visible lines, click the plot to pin the tooltip and scroll the list. Hidden lines and cash flow markers do not count. While the tooltip is pinned, click any visible line to update the date and highlighted row. Click empty space in the chart or anywhere outside it to dismiss the tooltip.
-- Export filtered trades as Excel with the original trade comment and resolved strategy in separate columns. Print the report or save it as a PDF. In **Settings → Data & groups**, delete individual reports or clear trades for linked accounts. Clearing a linked account keeps its entry, connection, settings, and strategy rules. Use **Refresh trade history** to load its trades again. **Clear all data** applies each action to the corresponding entries.
+- Export filtered trades as Excel with the original trade comment and resolved strategy in separate columns. Print the report or save it as a PDF. In **Settings → Data & groups**, delete individual reports or clear trades for linked accounts. Clearing a linked account keeps its entry, connection, settings, strategy rules and instrument rules. Use **Refresh trade history** to load its trades again. **Clear all data** applies each action to the corresponding entries.
 
 The importer matches historical position tickets to opening orders for strategy comments. Closing stop-loss and take-profit comments are excluded from strategy matching. Magic stays blank when it is absent from the source.
 
@@ -213,8 +220,18 @@ In **Trades**, filter by entry type or slippage. Either side can match, so a tra
 
 - For a buy, subtract the fill from the reference. For a sell, subtract the reference from the fill. Use the actual deal direction for exits. Positive is favorable. A buy stop at 4000 filled at 4000.35 has −35 points of slippage when one point equals 0.01.
 - Stops and limits use their order price. Stop limits use the limit price after activation. Market orders need an explicit requested price. Stop loss and take profit need a confirmed trigger and matching price. MT4 statements and bridge history typically lack the original pending price. MT4 tester reports can supply matching placement, modification and fill events. A dash means the reference or fill is unavailable.
-- **Performance → Execution quality** follows the page filters. A trade qualifies for coverage if either side can be measured. Entry and exit count independently. Partial fills are weighted by volume. A missing reference excludes that entire side. Confirmed zero slippage counts in means and percentages. Month and hour use the reported closing time.
+- Open **Analysis → Execution quality** to review slippage for the selected account, group or imported report. This page uses the same history as **Trades** and has its own filters. Opening it makes no extra request to the bridge.
+- Results update automatically when trade history changes. For a linked account, select **Refresh trade history** to include the latest fills. If a group member fails to sync, its last saved history remains in use.
+- A trade qualifies for coverage if either side can be measured. Entry and exit count independently. Partial fills are weighted by volume. A missing reference excludes that entire side. Confirmed zero slippage counts in means and percentages. Month and hour use the reported closing time.
 - Each symbol is calculated separately. When point sizes are unavailable or inconsistent, results use price differences. Estimated cash impact uses volume, tick size and tick value at sync time. Historical conversion rates may differ. Totals exclude missing amounts and never combine currencies. Slippage is already reflected in fills and does not change reported net P&L.
+
+### Map broker symbols
+
+When brokers use different symbols for the same instrument, open **Management → Instrument**. Choose **All accounts and groups** or select specific groups, accounts and reports. Under **Match conditions**, check `GOLD` and `XAUUSD.m`, enter `XAUUSD` as the instrument name and select **Create rule**. Filters, performance, correlation and execution quality will group these symbols with existing `XAUUSD` trades.
+
+Each rule tests the original broker symbol. An exact match, prefix or suffix is enough. Matches are case-sensitive. Group rules take priority over member account rules, followed by global rules. The first matching rule in saved order wins within each scope. The resulting name is never matched again.
+
+Search **Trades** by either name or hover over the instrument to see its original symbol. Excel exports keep the original **Symbol** and add **Mapped Symbol** when a rule changes a name. Prices, volumes and contract units stay unchanged.
 
 ### Group and compare strategies
 

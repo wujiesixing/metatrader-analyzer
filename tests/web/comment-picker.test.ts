@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { nextTick, ref } from 'vue'
-import { useCommentPicker } from '../../src/composables/useCommentPicker.ts'
-import type { RuleField } from '../../src/lib/analytics/strategyRules.ts'
+import { useRulePicker } from '../../src/composables/useRulePicker.ts'
+import type { RuleField } from '../../src/lib/analytics/classificationRules.ts'
 
 function setup(excluded: Partial<Record<RuleField, string[]>> = {}) {
   const comments = ref([
@@ -10,7 +10,7 @@ function setup(excluded: Partial<Record<RuleField, string[]>> = {}) {
     { value: 'X_EA_1', count: 2 }, { value: 'Other', count: 1 },
   ])
   const selected = { prefixes: ref<string[]>([]), suffixes: ref<string[]>([]), exactMatches: ref<string[]>([]) }
-  const picker = useCommentPicker(comments, selected, (field) => new Set(excluded[field]))
+  const picker = useRulePicker(comments, selected, (field) => new Set(excluded[field]))
   return { comments, ...selected, ...picker }
 }
 

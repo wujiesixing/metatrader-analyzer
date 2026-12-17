@@ -1,3 +1,4 @@
+import { wireRoster } from './bridgeFixtures.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'vite'
@@ -22,11 +23,12 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       AnalysisPage: 'analysis',
       TradesPage: 'trades',
       FundsPage: 'funds',
-      StrategiesPage: 'strategies',
+      RulesPage: 'strategies',
       CorrelationPage: 'correlation',
+      QualityPage: 'quality',
       SettingsPage: 'settings',
     }
-    for (const [name, id] of Object.entries(ids)) {
+    for (const [name, id] of [...Object.entries(ids), ['RulesPage', 'symbols']]) {
       const { default: Page } = await server.ssrLoadModule(
         `/src/pages/${name}.vue`,
       )
@@ -55,10 +57,19 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
               comment: '示例策略',
             },
           ]
+          if (id === 'symbols' || id === 'trades') {
+            w.rules.value = [
+              { kind: 'symbol', name: '汇总欧元', exactMatches: ['EURUSD'] },
+              { name: '仅策略页显示', prefixes: ['EA_'] },
+            ]
+          }
           if (id === 'trades') {
             w.trades.value = [...w.trades.value, {
               ...w.trades.value[0], id: '2', openPrice: null, closePrice: 1.23456789, volume: 0,
             }]
+          }
+          if (id === 'quality') {
+            w.trades.value[0].openExecution = { kind: 'stop', reference: 3747.8, point: 0.01, delta: -0.03 }
           }
           if (id === 'dashboard')
             w.report.value = {
@@ -116,12 +127,30 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
         assert.match(html, /新建规则\s*<\/button>/)
         assert.doesNotMatch(html, /<table|当前生效策略|其他策略/)
       }
+      if (id === 'symbols') {
+        assert.match(html, /<form class="filters panel rule-editor"/)
+        assert.match(html, /品种名称/)
+        assert.match(html, /当前生效品种/)
+        assert.match(html, /汇总欧元/)
+        assert.doesNotMatch(html, /策略名称|当前生效策略|仅策略页显示/)
+      }
+      if (id === 'analysis') {
+        assert.doesNotMatch(html, /quality-panel|成交质量/)
+      }
+      if (id === 'quality') {
+        assert.match(html, /quality-stats/)
+        assert.match(html, /平均开仓滑点/)
+        assert.match(html, /-3 点/)
+        assert.doesNotMatch(html, /terminal-refresh-panel|加载成交质量|更新成交质量|上次加载|组内最早加载时间/)
+      }
       if (id === 'correlation') {
         const reset = html.match(/<button\b[^>]*aria-label="重置相关性设置"[^>]*>/)?.[0]
         assert.ok(reset)
         assert.doesNotMatch(reset, /\bdisabled\b/)
       }
       if (id === 'trades') {
+        assert.doesNotMatch(html, /quality-link|成交质量/)
+        assert.match(html, /title="原始品种：EURUSD"><b>汇总欧元<\/b>/)
         assert.match(html, /<td>3747\.83 \/ 3753\.21<\/td>/)
         assert.match(html, /<td>— \/ 1\.23456789<\/td>/)
         assert.match(html, /<td class="numeric">0\.3<\/td>/)
@@ -233,7 +262,7 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
     assert.ok(/aria-label="更新交易历史数据"/.test(html), 'Top status bar offers manual refresh icon for trade history')
     assert.ok(!html.includes('<span class="tag">导入的报告</span>'))
 
-    const { default: StrategiesPage } = await server.ssrLoadModule('/src/pages/StrategiesPage.vue')
+    const { default: RulesPage } = await server.ssrLoadModule('/src/pages/RulesPage.vue')
     const rule = { name: '突破', prefixes: ['EA_'], suffixes: ['_FIXED'], exactMatches: ['EA1'] }
     const rulesHtml = await renderToString(createSSRApp({
       setup() {
@@ -249,7 +278,7 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
         w.ruleTargets.value = ['global']
         w.ruleName.value = '精确测试'
         w.ruleExactMatches.value = ['The Gold Reaper 8008']
-        return () => h(StrategiesPage)
+        return () => h(RulesPage)
       },
     }))
     assert.doesNotMatch(rulesHtml, /role="tablist"|更改规则作用域|复制|移动|全部规则|仅当前/)
@@ -297,13 +326,13 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
     assert.match(globalPatterns, /class="tag rule-remark-chip"[^>]*>EA1<\/span>/)
     assert.doesNotMatch(globalPatterns, /精确匹配|rule-pattern exactMatches/)
     const fetchBefore = globalThis.fetch
-    globalThis.fetch = async () => Response.json({
-      bridgeId: linked.bridgeSource.bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1,
+    globalThis.fetch = async () => Response.json(wireRoster({
+      bridgeId: linked.bridgeSource.bridgeId,
       sources: [
         { id: 'a', label: 'MT5-1', platform: 'mt5', status: 'disconnected', login: '123', server: 'Example-Live', checkedAt: 3 },
       ],
       pending: [{ id: 'b', label: 'MT5-2', platform: 'mt5', status: 'mt5_ipc_unavailable', checkedAt: 3 }],
-    })
+    }))
     try {
       const profiles = JSON.stringify([{ ...linked.bridgeSource, rememberPairingCode: true, pairingCode: 'f'.repeat(43) }])
       const warningsApp = createSSRApp({

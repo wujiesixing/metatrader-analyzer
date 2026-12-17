@@ -1,4 +1,4 @@
-import { cloneRule } from '../analytics/strategyRules.ts'
+import { cloneRule } from '../analytics/classificationRules.ts'
 import { toRaw } from 'vue'
 import {
   isMetaTraderPlatform,
@@ -6,7 +6,7 @@ import {
   type AccountReport,
   type MetaTraderPlatform,
   type SavedWorkspace,
-  type StrategyRule,
+  type ClassificationRule,
 } from '../../types/trading.ts'
 import type { RawBridgeSnapshot } from '../reports/snapshotMerge.ts'
 import { isRecord, isRule, parseSavedWorkspace } from '../workspaceValidation.ts'
@@ -19,7 +19,17 @@ export interface AccountIdentity {
   platform?: MetaTraderPlatform
 }
 
+interface HistoryIndex {
+  count: number
+  hasData: boolean
+  platform?: AccountReport['platform']
+  kind?: AccountReport['kind']
+  currency?: string
+  server?: string
+}
+
 export interface LocalAccount {
+  deferred?: HistoryIndex
   id: string
   identity?: AccountIdentity
   bridgeSource?: SavedBridgeSource
@@ -27,6 +37,7 @@ export interface LocalAccount {
 }
 
 export interface BridgeRoute extends BridgeSource {
+  bindingRevision?: string
   terminalOrder?: number
 }
 
@@ -35,8 +46,8 @@ export interface SavedBridgeSource extends BridgeRoute {
   otherRoutes?: BridgeRoute[]
   captured?: number
   lastFullSync?: number
-  snapshotSince?: number
-  snapshotEtag?: string
+  syncCursor?: string
+  lastSync?: number
   historyCount?: number
 }
 
@@ -48,7 +59,7 @@ export function isGroupId(id: string) {
 }
 
 export function canJoinGroup(account: LocalAccount) {
-  if (account.bridgeSource) return true
+  if (account.bridgeSource || account.deferred?.hasData) return true
   if (account.id === defaultAccountId && !account.workspace.report && !account.workspace.trades.length) return false
   return account.workspace.report !== null || account.workspace.trades.length > 0
 }
@@ -78,11 +89,11 @@ export function accountDisplay(identity: AccountIdentity) {
 /** The default name already includes platform and login. Keep both visible after a rename. */
 export function accountDetail(item: LocalAccount) {
   const { identity, workspace } = item
-  if (!identity) return workspace.report?.server
+  if (!identity) return workspace.report?.server ?? item.deferred?.server
   return savedAccountName(item) === accountReference(identity) ? identity.server : accountDisplay(identity)
 }
 
-export function backtestLabel(report: AccountReport | null) {
+export function backtestLabel(report: Pick<AccountReport, 'kind' | 'platform'> | null) {
   return report?.kind === 'backtest' && report.platform
     ? translate('{platform} 回测', { platform: report.platform.toUpperCase() })
     : ''
@@ -96,7 +107,7 @@ export function savedAccountName({ workspace, identity }: LocalAccount) {
 export function accountLabel(item: LocalAccount) {
   const { workspace, identity } = item
   const name = savedAccountName(item)
-  if (!identity) return [name, backtestLabel(workspace.report)].filter(Boolean).join(' · ')
+  if (!identity) return [name, backtestLabel(item.deferred ?? workspace.report)].filter(Boolean).join(' · ')
   const login = accountReference(identity)
   const details = `${login} · ${identity.server || translate('服务器未知')}`
   return name && name !== login
@@ -120,9 +131,10 @@ function restoreBacktestReport(workspace: SavedWorkspace): SavedWorkspace {
 
 // Copy only routing fields. In particular, an alternate route must not carry
 // nested routes, snapshot validators or pairing credentials.
-export function copyBridgeRoute({ address, bridgeId, sourceId, platform, terminalOrder }: BridgeRoute): BridgeRoute {
+export function copyBridgeRoute({ address, bridgeId, sourceId, platform, terminalOrder, bindingRevision }: BridgeRoute): BridgeRoute {
   return {
     address, bridgeId, sourceId, platform,
+    ...(bindingRevision ? { bindingRevision } : {}),
     ...(terminalOrder !== undefined ? { terminalOrder } : {}),
   }
 }
@@ -130,9 +142,10 @@ export function copyBridgeRoute({ address, bridgeId, sourceId, platform, termina
 function readBridgeRoute(value: unknown): BridgeRoute | undefined {
   const source = readBridgeSource(value)
   if (!source || !isRecord(value)) return
-  const { terminalOrder } = value
+  const { terminalOrder, bindingRevision } = value
   return {
     ...source,
+    ...(typeof bindingRevision === 'string' && bindingRevision.length <= 128 && bindingRevision ? { bindingRevision } : {}),
     ...(typeof terminalOrder === 'number' && Number.isInteger(terminalOrder) && terminalOrder >= 0 && terminalOrder < 100
       ? { terminalOrder } : {}),
   }
@@ -141,17 +154,17 @@ function readBridgeRoute(value: unknown): BridgeRoute | undefined {
 function readSavedBridgeSource(value: unknown): SavedBridgeSource | undefined {
   const source = readBridgeRoute(value)
   if (!source || !isRecord(value)) return
-  const { captured, snapshotEtag, historyCount, lastFullSync, snapshotSince } = value
-  if (captured !== undefined && (typeof captured !== 'number' || !Number.isSafeInteger(captured) || captured <= 0)) return
+  const { captured, syncCursor, historyCount, lastFullSync, lastSync } = value
+  if (captured !== undefined && (typeof captured !== 'number' || !Number.isSafeInteger(captured * 1000) || captured <= 0)) return
   const otherRoutes = Array.isArray(value.otherRoutes) ? value.otherRoutes.map(readBridgeRoute)
     .filter((route): route is BridgeRoute => route?.platform === source.platform && route.address !== source.address) : []
   return {
     ...source,
     ...(value.detached === true ? { detached: true } : otherRoutes.length ? { otherRoutes } : {}),
     ...(captured !== undefined ? { captured } : {}),
-    ...(typeof lastFullSync === 'number' && Number.isSafeInteger(lastFullSync) && lastFullSync > 0 ? { lastFullSync } : {}),
-    ...(typeof snapshotSince === 'number' && Number.isSafeInteger(snapshotSince) && snapshotSince > 0 ? { snapshotSince } : {}),
-    ...(typeof snapshotEtag === 'string' && snapshotEtag.length > 0 && snapshotEtag.length <= 128 ? { snapshotEtag } : {}),
+    ...(source.bindingRevision && typeof syncCursor === 'string' && typeof lastFullSync === 'number' && Number.isSafeInteger(lastFullSync) && lastFullSync > 0 ? { lastFullSync } : {}),
+    ...(source.bindingRevision && typeof syncCursor === 'string' && typeof lastSync === 'number' && Number.isSafeInteger(lastSync) && lastSync > 0 ? { lastSync } : {}),
+    ...(typeof syncCursor === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(syncCursor) ? { syncCursor } : {}),
     ...(typeof historyCount === 'number' && Number.isSafeInteger(historyCount) && historyCount >= 0 ? { historyCount } : {}),
   }
 }
@@ -235,7 +248,7 @@ function requestResult<T>(request: IDBRequest<T>) {
 function transactionComplete(transaction: IDBTransaction) {
   return new Promise<void>((resolve, reject) => {
     transaction.oncomplete = () => resolve()
-    transaction.onabort = () => reject(transaction.error)
+    transaction.onabort = () => reject(transaction.error ?? new Error(translate('本地数据已变化，请刷新页面。')))
   })
 }
 
@@ -247,6 +260,8 @@ interface AccountHistoryRecord {
 }
 
 interface StoredAccountMeta {
+  revision?: string
+  summary?: HistoryIndex
   id: string
   identity?: AccountIdentity
   bridgeSource?: SavedBridgeSource
@@ -257,7 +272,7 @@ export interface StorageSaveOptions {
   metaOnly?: boolean
   groups?: AccountGroup[]
   removedGroupIds?: readonly string[]
-  globalRules?: StrategyRule[]
+  globalRules?: ClassificationRule[]
   rawSnapshots?: ReadonlyMap<string, RawBridgeSnapshot | null>
 }
 
@@ -279,6 +294,16 @@ function stripProxies<T>(value: T): T {
 
 export function createLocalAccountStorage(factory = globalThis.indexedDB) {
   if (!factory) return null
+  // A version is acknowledged only after the transaction has committed. A stale
+  // tab must never overwrite a restore, deletion or a newer synchronization.
+  const versions = new Map<string, string | undefined>()
+  function checkVersion(store: IDBObjectStore, id: string) {
+    const request = store.get(id)
+    request.onsuccess = () => {
+      const live = request.result as StoredAccountMeta | undefined
+      if (Boolean(live) !== versions.has(id) || live?.revision !== versions.get(id)) store.transaction.abort()
+    }
+  }
   let connecting: Promise<IDBDatabase> | undefined
   function open() {
     connecting ??= new Promise<IDBDatabase>((resolve, reject) => {
@@ -332,48 +357,72 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
     const database = await open()
     const transaction = database.transaction(['accounts', 'accountHistory', 'groups', 'settings'])
     const settings = transaction.objectStore('settings')
-    const [rows, histories, groupRows, activeId, storedGlobalRules] = await Promise.all([
+    const [rows, groupRows, activeId, storedGlobalRules] = await Promise.all([
       requestResult(transaction.objectStore('accounts').getAll()),
-      requestResult(transaction.objectStore('accountHistory').getAll()),
       requestResult(transaction.objectStore('groups').getAll()),
       requestResult(settings.get('activeAccount')),
       requestResult(settings.get('globalRules')),
     ])
-    const historyById = new Map<string, AccountHistoryRecord>()
+    const merged: LocalAccount[] = []
+    // After upgrading an unindexed database, read one record at a time. The first
+    // successful metadata write records its count without rewriting its history.
     const rawSnapshots = new Map<string, RawBridgeSnapshot>()
-    for (const item of histories) {
-      if (isRecord(item) && typeof item.id === 'string') {
-        const record = item as unknown as AccountHistoryRecord
-        historyById.set(item.id, record)
-        if (record.rawSnapshot && isRecord(record.rawSnapshot) &&
-            (record.rawSnapshot.platform === 'mt4' || record.rawSnapshot.platform === 'mt5')) {
-          rawSnapshots.set(item.id, record.rawSnapshot)
-        }
+    for (const row of rows as StoredAccountMeta[]) {
+      if (!isRecord(row) || typeof row.id !== 'string' || !isRecord(row.workspace)) continue
+      versions.set(row.id, row.revision)
+      const summary = row.summary
+      if (summary && Number.isSafeInteger(summary.count) && summary.count >= 0 && typeof summary.hasData === 'boolean') {
+        const account = readAccount({ ...row, workspace: { ...row.workspace, trades: [], report: null } })
+        if (account) merged.push(summary.hasData ? { ...account, deferred: summary } : account)
+        continue
+      }
+      const { account, raw } = await loadHistory(row)
+      if (!account) continue
+      await save([account], undefined, [], { metaOnly: true })
+      if (account.workspace.report || account.workspace.trades.length) {
+        merged.push({ ...account, deferred: historyIndex(account), workspace: { ...account.workspace, trades: [], report: null } })
+      } else {
+        merged.push(account)
+        if (raw) rawSnapshots.set(account.id, raw)
       }
     }
-    const merged = rows.map((row: unknown) => {
-      if (!isRecord(row) || typeof row.id !== 'string' || !isRecord(row.workspace)) return row
-      if (Array.isArray(row.workspace.trades) && 'report' in row.workspace) return row
-      const history = historyById.get(row.id)
-      return {
-        ...row,
-        workspace: {
-          ...row.workspace,
-          trades: history?.trades ?? [],
-          report: history?.report ?? null,
-        },
-      }
-    })
-    const globalRules: StrategyRule[] = Array.isArray(storedGlobalRules)
+    const globalRules: ClassificationRule[] = Array.isArray(storedGlobalRules)
       ? storedGlobalRules.filter(isRule).map(cloneRule)
       : []
     return {
-      accounts: merged.map(readAccount).filter((row): row is LocalAccount => row !== null),
+      accounts: merged,
       groups: groupRows.map(readGroup).filter((row): row is AccountGroup => row !== null),
       activeId: typeof activeId === 'string' ? activeId : undefined,
       globalRules,
       rawSnapshots,
     }
+  }
+
+  function historyIndex(account: LocalAccount): HistoryIndex {
+    if (account.deferred) return account.deferred
+    const { report, trades } = account.workspace
+    return {
+      hasData: Boolean(report || trades.length), count: trades.length,
+      kind: report?.kind, platform: report?.platform, currency: report?.currency, server: report?.server,
+    }
+  }
+
+  async function loadHistory(meta: StoredAccountMeta) {
+    const db = await open()
+    const tx = db.transaction(['accounts', 'accountHistory'])
+    const [current, history] = await Promise.all([
+      requestResult(tx.objectStore('accounts').get(meta.id)),
+      requestResult<AccountHistoryRecord | undefined>(tx.objectStore('accountHistory').get(meta.id)),
+    ])
+    if (!current || current.revision !== versions.get(meta.id)) throw new Error(translate('本地数据已变化，请刷新页面。'))
+    const account = readAccount({ ...meta, workspace: {
+      ...meta.workspace, trades: history?.trades ?? meta.workspace.trades ?? [], report: history?.report ?? meta.workspace.report ?? null,
+    } })
+    const raw = history?.rawSnapshot
+    if (meta.summary?.hasData && (!history || !account || history.trades.length !== meta.summary.count)) {
+      throw new Error(translate('无法读取本地历史，请刷新页面。'))
+    }
+    return { account, raw: account?.bridgeSource?.syncCursor && raw?.platform === account.bridgeSource.platform ? raw : undefined }
   }
 
   async function save(
@@ -388,12 +437,14 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
       const { trades: _trades, report: _report, ...metaWorkspace } = toRaw(rawAccount.workspace)
       return stripProxies({
         id: rawAccount.id,
+        revision: crypto.randomUUID(),
+        summary: historyIndex(rawAccount),
         ...(rawAccount.identity ? { identity: rawAccount.identity } : {}),
         ...(rawAccount.bridgeSource ? { bridgeSource: rawAccount.bridgeSource } : {}),
         workspace: metaWorkspace,
       }) as StoredAccountMeta
     })
-    const historyRecords: AccountHistoryRecord[] = metaOnly ? [] : accounts.map((account) => {
+    const historyRecords: AccountHistoryRecord[] = metaOnly ? [] : accounts.filter(account => !account.deferred).map((account) => {
       const rawAccount = toRaw(account)
       const rawWorkspace = toRaw(rawAccount.workspace)
       const rawSnap = rawSnapshots?.get(rawAccount.id)
@@ -414,6 +465,7 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
     const groupStore = transaction.objectStore('groups')
     const settingsStore = transaction.objectStore('settings')
     try {
+      for (const id of new Set([...metaRecords.map(row => row.id), ...removedIds])) checkVersion(accountStore, id)
       for (const meta of metaRecords) accountStore.put(meta)
       for (const history of historyRecords) historyStore.put(history)
       for (const id of removedIds) {
@@ -430,7 +482,9 @@ export function createLocalAccountStorage(factory = globalThis.indexedDB) {
       throw e
     }
     await complete
+    for (const row of metaRecords) versions.set(row.id, row.revision)
+    for (const id of removedIds) versions.delete(id)
   }
 
-  return { load, save }
+  return { load, save, loadHistory }
 }

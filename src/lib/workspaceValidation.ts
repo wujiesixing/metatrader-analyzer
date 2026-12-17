@@ -4,9 +4,9 @@ import type {
   OpenPosition,
   AccountReport,
   SavedWorkspace,
-  StrategyRule,
+  ClassificationRule,
 } from '../types/trading.ts'
-import { cloneRule, ruleFields } from './analytics/strategyRules.ts'
+import { cloneRule, ruleFields } from './analytics/classificationRules.ts'
 import { executionKinds, isMetaTraderPlatform } from '../types/trading.ts'
 export function isCurrency(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Z][A-Z0-9]{2,7}$/.test(value)
@@ -35,6 +35,7 @@ function hasTradeFields(value: unknown): value is Record<string, unknown> {
     ['net', 'profit', 'commission', 'swap', 'volume'].every((k) =>
       finite(value[k]),
     ) &&
+    (value.originalSymbol === undefined || typeof value.originalSymbol === 'string') &&
     (value.fee === undefined || finite(value.fee)) &&
     validExecution(value.openExecution) && validExecution(value.closeExecution) &&
     (value.openTime === undefined || typeof value.openTime === 'string') &&
@@ -44,7 +45,7 @@ function hasTradeFields(value: unknown): value is Record<string, unknown> {
     )
   )
 }
-function isTrade(value: unknown): value is Trade {
+export function isTrade(value: unknown): value is Trade {
   return (
     hasTradeFields(value) &&
     (value.direction === 'buy' || value.direction === 'sell')
@@ -131,8 +132,9 @@ function isReport(value: unknown): value is AccountReport {
         )))
   )
 }
-export function isRule(value: unknown): value is StrategyRule {
+export function isRule(value: unknown): value is ClassificationRule {
   if (!isRecord(value) || typeof value.name !== 'string' || !value.name.trim()) return false
+  if (value.kind !== undefined && value.kind !== 'strategy' && value.kind !== 'symbol') return false
   if (value.assignmentId !== undefined && (typeof value.assignmentId !== 'string' || !value.assignmentId.trim())) return false
   let count = 0
   for (const field of ruleFields) {

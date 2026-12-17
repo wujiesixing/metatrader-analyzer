@@ -1,11 +1,11 @@
 import { computed, ref, watch, type Ref } from 'vue'
-import { matchesPattern, type RuleField } from '../lib/analytics/strategyRules.ts'
+import { matchesPattern, type RuleField } from '../lib/analytics/classificationRules.ts'
 
-type CommentCount = { value: string; count: number }
+type ValueCount = { value: string; count: number }
 const pageSize = 80
 
-export function useCommentPicker(
-  comments: Readonly<Ref<readonly CommentCount[]>>,
+export function useRulePicker(
+  candidates: Readonly<Ref<readonly ValueCount[]>>,
   selected: Record<RuleField, Ref<string[]>>,
   claimed: (field: RuleField) => ReadonlySet<string>,
 ) {
@@ -24,7 +24,7 @@ export function useCommentPicker(
       for (const value of query.value ? [query.value] : values) {
         let remarks = 0
         let count = 0
-        for (const item of comments.value) {
+        for (const item of candidates.value) {
           if (!matchesPattern(item.value, field, value)) continue
           remarks++
           count += item.count
@@ -38,11 +38,11 @@ export function useCommentPicker(
 
   const exact = selected.exactMatches
   const selectedExact = computed(() => new Set(exact.value))
-  // Exact matches use normalized full comments. Affixes above use the original
+  // Exact matches use normalized full values. Affixes above use the original
   // text, including any leading and trailing spaces.
-  const fullComments = computed(() => {
+  const fullValues = computed(() => {
     const counts = new Map<string, number>()
-    for (const item of comments.value) {
+    for (const item of candidates.value) {
       const value = item.value.trim()
       if (value) counts.set(value, (counts.get(value) ?? 0) + item.count)
     }
@@ -51,8 +51,8 @@ export function useCommentPicker(
   const available = computed(() => {
     const excluded = claimed('exactMatches')
     // A saved exact condition must remain editable even after the trade history changes.
-    const options = exact.value.filter((value) => !fullComments.value.has(value)).map((value) => ({ value, count: 0 }))
-    for (const [value, count] of fullComments.value) {
+    const options = exact.value.filter((value) => !fullValues.value.has(value)).map((value) => ({ value, count: 0 }))
+    for (const [value, count] of fullValues.value) {
       if (!excluded.has(value) || selectedExact.value.has(value)) options.push({ value, count })
     }
     return options

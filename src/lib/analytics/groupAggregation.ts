@@ -6,12 +6,12 @@ import type {
   LiveAccountSnapshot,
   MetaTraderPlatform,
   OpenPosition,
-  StrategyRule,
+  ClassificationRule,
   Trade,
 } from '../../types/trading.ts'
 import type { LocalAccount } from '../metatrader/localAccounts.ts'
 import { accountDetail, savedAccountName } from '../metatrader/localAccounts.ts'
-import { classifyWithRules } from './strategyRules.ts'
+import { createTradeClassifier } from './classificationRules.ts'
 import { compareDeals, isExternalCashFlow, roundLedgerAmount } from '../reports/balanceLedger.ts'
 import { equitySeriesFromTrades } from './twr.ts'
 
@@ -176,11 +176,12 @@ export function aggregateAccountGroup(
   group: AccountGroup,
   members: readonly LocalAccount[],
   liveAccounts: ReadonlyMap<string, LiveAccountSnapshot>,
-  globalRules: readonly StrategyRule[] = [],
+  globalRules: readonly ClassificationRule[] = [],
+  history?: GroupAggregation,
 ): GroupAggregation {
-  const trades: Trade[] = []
-  const openPositions: OpenPosition[] = []
-  const cashflows: LedgerRecord[] = []
+  const trades: Trade[] = history?.trades ?? []
+  const openPositions: OpenPosition[] = history?.report?.openPositions ?? []
+  const cashflows: LedgerRecord[] = history?.report?.cashflows ?? []
   const memberSummaries: GroupMemberSummary[] = []
   const currencySet = new Set<string>()
 
@@ -214,28 +215,33 @@ export function aggregateAccountGroup(
     const memberCurrency = live?.currency || report?.currency || workspace.currency || 'USD'
     if (hasHistory || live) currencySet.add(memberCurrency)
 
-    const memberTrades = workspace.trades.map((trade) => ({
-      ...classifyWithRules(trade, groupRules, workspace.rules, globalRules),
-      sourceAccountId: member.id,
-      sourceAccountName: name,
-    }))
-    trades.push(...memberTrades)
+    let memberNet = history?.memberSummaries[memberSummaries.length]?.net ?? 0
+    if (!history) {
+      const classify = createTradeClassifier(groupRules, workspace.rules, globalRules)
+      const memberTrades = workspace.trades.map((trade) => ({
+        ...classify(trade),
+        sourceAccountId: member.id,
+        sourceAccountName: name,
+      }))
+      for (const trade of memberTrades) trades.push(trade)
 
-    const memberOpen = (report?.openPositions ?? []).map((pos) => ({
-      ...classifyWithRules(pos, groupRules, workspace.rules, globalRules),
-      sourceAccountId: member.id,
-      sourceAccountName: name,
-    }))
-    openPositions.push(...memberOpen)
+      const memberOpen = (report?.openPositions ?? []).map((pos) => ({
+        ...classify(pos),
+        sourceAccountId: member.id,
+        sourceAccountName: name,
+      }))
+      for (const position of memberOpen) openPositions.push(position)
 
-    if (report?.cashflows.length) {
-      for (const cf of report.cashflows) {
-        cashflows.push({
-          ...cf,
-          sourceAccountId: member.id,
-          sourceAccountName: name,
-        })
+      if (report?.cashflows.length) {
+        for (const cf of report.cashflows) {
+          cashflows.push({
+            ...cf,
+            sourceAccountId: member.id,
+            sourceAccountName: name,
+          })
+        }
       }
+      memberNet = roundLedgerAmount(memberTrades.reduce((sum, trade) => sum + trade.net, 0))
     }
 
     const effectiveBalance = live?.balance ?? report?.balance ?? report?.ledgerEndBalance
@@ -271,7 +277,6 @@ export function aggregateAccountGroup(
       latestDate = report.date
     }
 
-    const memberNet = roundLedgerAmount(memberTrades.reduce((sum, trade) => sum + trade.net, 0))
     const newActivity = hasMemberNewActivity(member, live)
     if (newActivity) hasAnyNewActivity = true
 
@@ -293,20 +298,22 @@ export function aggregateAccountGroup(
       live: Boolean(live),
       liveCaptured: live?.captured,
       historyCaptured: bridgeSource?.captured,
-      tradeCount: memberTrades.length,
+      tradeCount: workspace.trades.length,
       net: memberNet,
       hasNewActivity: newActivity,
     })
   }
 
-  trades.sort((a, b) => a.time.localeCompare(b.time))
-  cashflows.sort(compareDeals)
+  if (!history) {
+    trades.sort((a, b) => a.time.localeCompare(b.time))
+    cashflows.sort(compareDeals)
+  }
 
   const currencies = [...currencySet]
   const mixedCurrency = currencies.length > 1
   const currency = currencies[0] ?? members[0]?.workspace.currency ?? 'USD'
-  const mergedLedger = mergeMemberBalanceCurves(members)
-  const initial = resolveGroupInitial(members, mergedLedger?.periodStart, mergedLedger?.balanceCurve, cashflows)
+  const mergedLedger = history ? undefined : mergeMemberBalanceCurves(members)
+  const initial = history?.initial ?? resolveGroupInitial(members, mergedLedger?.periodStart, mergedLedger?.balanceCurve, cashflows)
   const hasData = hasBalance || trades.length > 0 || cashflows.length > 0
 
   const report: AccountReport | null = hasData
@@ -319,6 +326,8 @@ export function aggregateAccountGroup(
         ...(hasFloating ? { floating: roundLedgerAmount(totalFloating) } : {}),
         ...(hasInitialDeposit ? { initialDeposit: roundLedgerAmount(totalInitialDeposit) } : {}),
         initial,
+        ...(history?.report?.balanceCurve ? { periodStart: history.report.periodStart, balanceCurve: history.report.balanceCurve,
+          ledgerEndBalance: history.report.ledgerEndBalance, balanceSource: history.report.balanceSource } : {}),
         ...(mergedLedger
           ? {
               periodStart: mergedLedger.periodStart,
@@ -328,15 +337,15 @@ export function aggregateAccountGroup(
             }
           : {}),
         cashflows,
-        cashflowNet: roundLedgerAmount(cashflows.reduce((sum, entry) => sum + entry.net, 0)),
+        cashflowNet: history?.report?.cashflowNet ?? roundLedgerAmount(cashflows.reduce((sum, entry) => sum + entry.net, 0)),
         openPositions,
-        openingCosts: roundLedgerAmount(openPositions.reduce((sum, pos) => sum + pos.openingCost, 0)),
-        closedNet: roundLedgerAmount(trades.reduce((sum, trade) => sum + trade.net, 0)),
-        closedProfit: roundLedgerAmount(trades.reduce((sum, trade) => sum + trade.profit, 0)),
-        closedCommission: roundLedgerAmount(trades.reduce((sum, trade) => sum + trade.commission, 0)),
-        closedSwap: roundLedgerAmount(trades.reduce((sum, trade) => sum + trade.swap, 0)),
-        hasMagic: trades.some((trade) => trade.magic !== ''),
-        strategyMatched: trades.filter((trade) => trade.comment).length,
+        openingCosts: history?.report?.openingCosts ?? roundLedgerAmount(openPositions.reduce((sum, pos) => sum + pos.openingCost, 0)),
+        closedNet: history?.report?.closedNet ?? roundLedgerAmount(trades.reduce((sum, trade) => sum + trade.net, 0)),
+        closedProfit: history?.report?.closedProfit ?? roundLedgerAmount(trades.reduce((sum, trade) => sum + trade.profit, 0)),
+        closedCommission: history?.report?.closedCommission ?? roundLedgerAmount(trades.reduce((sum, trade) => sum + trade.commission, 0)),
+        closedSwap: history?.report?.closedSwap ?? roundLedgerAmount(trades.reduce((sum, trade) => sum + trade.swap, 0)),
+        hasMagic: history?.report?.hasMagic ?? trades.some((trade) => trade.magic !== ''),
+        strategyMatched: history?.report?.strategyMatched ?? trades.filter((trade) => trade.comment).length,
       }
     : null
 

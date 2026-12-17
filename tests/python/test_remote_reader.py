@@ -119,10 +119,12 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
             "query_string": query, "headers": headers, "client": client,
         }, None, send)
         response_headers = dict(sent[0]["headers"])
-        raw_body = sent[1]["body"]
+        raw_body = b"".join(msg["body"] for msg in sent[1:])
         if response_headers.get(b"content-encoding") == b"gzip":
             import gzip as _gzip
             raw_body = _gzip.decompress(raw_body)
+        if b"ndjson" in response_headers.get(b"content-type", b""):
+            return sent[0]["status"], response_headers, raw_body.splitlines(keepends=True)
         return sent[0]["status"], response_headers, json.loads(raw_body or b"null")
 
     async def test_preflight_auth_and_methods(self):
@@ -140,19 +142,19 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         status, headers, _ = await self.request(origin="https://other.example")
         self.assertEqual(status, 403)
         self.assertNotIn(b"access-control-allow-origin", headers)
-        self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot", method="POST"))[0], 405)
+        self.assertEqual((await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync", method="POST"))[0], 405)
         self.assertEqual(self.api.connections, [])
 
     async def test_roster_and_snapshot_use_the_current_protocol(self):
         status, _, roster = await self.request(BRIDGE_ROUTE)
         self.assertEqual(status, 200)
-        self.assertEqual(roster["protocol"], "metatrader-analyzer-bridge")
+        self.assertEqual(roster["protocol"], 2)
         self.assertEqual((await self.request(BRIDGE_ROUTE, token=False))[0], 401)
         self.assertEqual((await self.request(BRIDGE_ROUTE, method="POST"))[0], 405)
-        status, _, snapshot = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
+        status, _, snapshot = await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync")
         self.assertEqual(status, 200, snapshot)
-        self.assertEqual(snapshot["sourceId"], account_source_id(self.a))
-        self.assertEqual(snapshot["snapshot"]["format"], "metatrader-analyzer-snapshot")
+        self.assertEqual(snapshot["accountId"], account_source_id(self.a))
+        self.assertEqual(snapshot["history"]["mode"], "replaceAll")
 
     def configure_websites(self, addresses, local):
         common = dict(bridge_id=self.app.bridge_id, access_digest=token_digest(self.token), terminals=self.terminals)
@@ -186,7 +188,8 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
                 status, headers, _ = await self.request(BRIDGE_ROUTE, method="OPTIONS", token=False, origin=origin, **transport)
                 self.assertEqual(status, 204)
                 self.assertEqual(headers[b"access-control-allow-origin"], b"*")
-                self.assertEqual(headers[b"access-control-allow-headers"], b"Authorization")
+                self.assertEqual(headers[b"access-control-allow-headers"],
+                                 b"Authorization, X-Sync-Cursor, X-Sync-Mode, X-Sync-Retry, X-Roster-Revision")
                 self.assertNotIn(b"access-control-allow-credentials", headers)
                 self.assertEqual((await self.request(BRIDGE_ROUTE, origin=origin, token=False, **transport))[0], 401)
                 self.assertEqual((await self.request(BRIDGE_ROUTE, origin=origin, token="x" * 43, **transport))[0], 401)
@@ -211,22 +214,22 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         )
         status, _, roster = await self.request(BRIDGE_ROUTE, host="[::1]:9180", scheme="http")
         self.assertEqual(status, 200)
-        self.assertEqual(roster["sources"][0]["login"], "123")
+        self.assertEqual(roster["accounts"][0]["login"], "123")
         self.assertEqual((await self.request(BRIDGE_ROUTE, host="vps.example:9180", scheme="http"))[0], 403)
 
     async def test_independent_fixed_accounts(self):
         status, headers, data = await self.request()
         self.assertEqual(status, 200)
         self.assertEqual(headers[b"cache-control"], b"no-store")
-        self.assertEqual([row["status"] for row in data["sources"]], ["ready", "ready"])
-        self.assertNotIn("terminal", data["sources"][0])
+        self.assertEqual([row["health"][0]["status"] for row in data["accounts"]], ["ready", "ready"])
+        self.assertNotIn("terminal", data["accounts"][0])
         selected = (self.a, self.b)
-        responses = await asyncio.gather(*(self.request(f"{BRIDGE_ROUTE}/{account_source_id(source)}/snapshot") for source in selected))
+        responses = await asyncio.gather(*(self.request(f"/v2/accounts/{account_source_id(source)}/sync") for source in selected))
         for index, (source, (status, _, data)) in enumerate(zip(selected, responses)):
             self.assertEqual(status, 200)
-            self.assertEqual(data["sourceId"], account_source_id(source))
-            self.assertEqual(data["snapshot"]["account"]["server"], source.server)
-            self.assertEqual(data["snapshot"]["account"]["balance"], 100 + index)
+            self.assertEqual(data["accountId"], account_source_id(source))
+            self.assertEqual(data["identity"]["server"], source.server)
+            self.assertEqual(data["check"]["balance"], 100 + index)
         self.assertIsNone(self.api.active)
 
     async def test_roster_distinguishes_mt5_health_and_preserves_bound_identity(self):
@@ -245,18 +248,18 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
                 self.api.accounts[self.a.terminal] = active_account
                 status, _, roster = await self.request()
                 self.assertEqual(status, 200)
-                row = roster["sources"][0]
-                self.assertEqual((row["status"], row["login"], row["server"]),
+                row = roster["accounts"][0]
+                self.assertEqual((row["health"][0]["status"], row["login"], row["server"]),
                                  (expected, self.a.login, self.a.server))
         with patch.object(self.api, "initialize", return_value=False):
             self.terminals.health.clear()
             _, _, roster = await self.request()
-            self.assertEqual(roster["sources"][0]["status"], "mt5_ipc_unavailable")
-            status, _, error = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
+            self.assertEqual(roster["accounts"][0]["health"][0]["status"], "mt5_ipc_unavailable")
+            status, _, error = await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync")
             self.assertEqual((status, error["code"]), (409, "mt5_ipc_unavailable"))
         with patch.object(self.terminals, "processes", side_effect=OSError("Process scan failed")):
             _, _, roster = await self.request()
-            self.assertEqual(roster["sources"][0]["status"], "terminal_unavailable")
+            self.assertEqual(roster["accounts"][0]["health"][0]["status"], "terminal_unavailable")
         self.assertEqual(self.api.history_calls, [])
 
     async def test_unbound_remote_terminal_reports_issues_without_exposing_account_or_history(self):
@@ -268,16 +271,16 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.request(token=False))[0], 401)
             status, _, roster = await self.request()
             self.assertEqual(status, 200)
-            self.assertEqual([row["id"] for row in roster["sources"]], [account_source_id(self.b)])
+            self.assertEqual([row["accountId"] for row in roster["accounts"]], [account_source_id(self.b)])
             self.assertEqual(roster["pending"], [{
-                "id": pending.id, "label": pending.label, "platform": "mt5",
-                "status": "mt5_ipc_unavailable", "checkedAt": roster["pending"][0]["checkedAt"],
+                "id": pending.id, "platform": "mt5",
+                "status": "mt5_ipc_unavailable", "checkedAtMs": roster["pending"][0]["checkedAtMs"],
             }])
-            self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{pending.id}/snapshot"))[0], 404)
+            self.assertEqual((await self.request(f"/v2/accounts/{pending.id}/sync"))[0], 404)
         self.terminals.health.clear()
         self.assertEqual((await self.request())[2]["pending"][0]["status"], "ready")
         self.app.pending_sources = {}
-        self.assertNotIn("pending", (await self.request())[2])
+        self.assertEqual((await self.request())[2]["pending"], [])
         self.assertEqual(self.api.history_calls, [])
 
     async def test_desktop_and_http_rosters_share_probe_and_never_cache_history_authority(self):
@@ -287,30 +290,30 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         desktop, (_, _, roster) = await asyncio.gather(
             asyncio.to_thread(self.terminals.roster, [local]), self.request(),
         )
-        row = roster["sources"][0]
-        self.assertEqual((row["status"], row["checkedAt"]), ("ready", desktop[0]["checkedAt"]))
+        row = roster["accounts"][0]
+        self.assertEqual((row["health"][0]["status"], row["health"][0]["checkedAtMs"]), ("ready", int(desktop[0]["checkedAt"] * 1000)))
         self.assertEqual(self.api.connections, [(self.a.terminal, HEALTH_IPC_TIMEOUT)])
         self.assertEqual(self.api.history_calls, [])
 
         self.api.accounts[self.a.terminal].login = 456
         _, _, roster = await self.request()
-        self.assertEqual(roster["sources"][0]["status"], "ready")
-        status, _, rejected = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
+        self.assertEqual(roster["accounts"][0]["health"][0]["status"], "ready")
+        status, _, rejected = await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync")
         self.assertEqual((status, rejected["code"]), (409, "account_mismatch"))
         self.assertEqual(self.api.connections[-1], (self.a.terminal, IPC_TIMEOUT))
         self.assertEqual(self.api.history_calls, [])
         _, _, roster = await self.request()
-        self.assertEqual(roster["sources"][0]["status"], "account_mismatch")
+        self.assertEqual(roster["accounts"][0]["health"][0]["status"], "account_mismatch")
         self.assertEqual(len(self.api.connections), 3)
 
         self.api.accounts[self.a.terminal].login = int(self.a.login)
         self.running[executable] += 1
         _, _, roster = await self.request()
-        self.assertEqual(roster["sources"][0]["status"], "ready")
+        self.assertEqual(roster["accounts"][0]["health"][0]["status"], "ready")
         self.assertEqual(len(self.api.connections), 4)
         self.running.pop(executable)
         _, _, roster = await self.request()
-        self.assertEqual(roster["sources"][0]["status"], "offline")
+        self.assertEqual(roster["accounts"][0]["health"][0]["status"], "offline")
         self.assertEqual(len(self.api.connections), 4)
 
     async def test_windows_roster_scans_process_list_twice_per_batch(self):
@@ -329,23 +332,23 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         executable = Path(self.a.terminal)
         with self.terminals.lock:
             _, _, roster = await asyncio.wait_for(self.request(), timeout=2)
-        row = roster["sources"][0]
-        self.assertEqual((row["status"], row["checkedAt"]), ("checking", 0))
+        row = roster["accounts"][0]
+        self.assertEqual((row["health"][0]["status"], row["health"][0]["checkedAtMs"]), ("checking", None))
         self.assertEqual(self.api.connections, [])
 
         self.api.terminals[self.a.terminal].connected = False
         _, _, roster = await self.request()
-        self.assertEqual(roster["sources"][0]["status"], "disconnected")
+        self.assertEqual(roster["accounts"][0]["health"][0]["status"], "disconnected")
         sample = self.terminals.health[executable]
         self.terminals.health[executable] = replace(sample, valid_until=0)
         self.api.terminals[self.a.terminal].connected = True
         with self.terminals.lock:
             _, _, roster = await asyncio.wait_for(self.request(), timeout=2)
-        row = roster["sources"][0]
-        self.assertEqual((row["status"], row["checkedAt"]), ("checking", sample.checked_at))
+        row = roster["accounts"][0]
+        self.assertEqual((row["health"][0]["status"], row["health"][0]["checkedAtMs"]), ("checking", int(sample.checked_at * 1000)))
         self.assertEqual(len(self.api.connections), 1)
         _, _, roster = await self.request()
-        self.assertEqual(roster["sources"][0]["status"], "ready")
+        self.assertEqual(roster["accounts"][0]["health"][0]["status"], "ready")
 
     async def test_roster_budget_defers_remaining_probes_until_next_pass(self):
         from bridge.remote import terminal_reader
@@ -362,10 +365,10 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         with (patch.object(terminal_reader, "time", SimpleNamespace(time=real_time.time, monotonic=lambda: ticks)),
               patch.object(self.terminals, "probe_health", side_effect=probe_past_budget)):
             _, _, roster = await self.request()
-            self.assertEqual([row["status"] for row in roster["sources"]], ["ready", "checking"])
+            self.assertEqual([row["health"][0]["status"] for row in roster["accounts"]], ["ready", "checking"])
             self.assertEqual(len(self.api.connections), 1)
             _, _, roster = await self.request()
-            self.assertEqual([row["status"] for row in roster["sources"]], ["ready", "ready"])
+            self.assertEqual([row["health"][0]["status"] for row in roster["accounts"]], ["ready", "ready"])
         self.assertEqual(len(self.api.connections), 2)
         self.assertEqual(self.api.history_calls, [])
 
@@ -375,20 +378,20 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
                 self.configure_websites(self.origin, local)
                 transport = dict(host="127.0.0.1:8765", scheme="http") if local else {}
                 source = next(iter(self.app.sources.values()))
-                route = f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot"
+                route = f"/v2/accounts/{account_source_id(self.a)}/sync"
                 self.assertEqual((await self.request(route, **transport))[0], 200)
 
                 self.app.sources = index_sources([])
                 status, _, roster = await self.request(BRIDGE_ROUTE, **transport)
                 self.assertEqual(status, 200)
-                self.assertEqual(roster["sources"], [])
+                self.assertEqual(roster["accounts"], [])
                 status, _, result = await self.request(route, **transport)
                 self.assertEqual((status, result["code"]), (404, "remote_source_not_found"))
 
                 self.app.sources = index_sources([replace(source)])
                 status, _, roster = await self.request(BRIDGE_ROUTE, **transport)
                 self.assertEqual(status, 200)
-                self.assertEqual([item["id"] for item in roster["sources"]], [account_source_id(self.a)])
+                self.assertEqual([item["accountId"] for item in roster["accounts"]], [account_source_id(self.a)])
                 self.assertEqual((await self.request(route, **transport))[0], 200)
 
     async def test_duplicate_account_uses_one_stable_route_and_retries_a_second_terminal(self):
@@ -397,24 +400,25 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         self.api.accounts[second.terminal].server = first.server
         self.app.sources = index_sources([second, first])
         _, _, roster = await self.request()
-        self.assertEqual(len(roster["sources"]), 1)
-        row = roster["sources"][0]
-        self.assertEqual(row["label"], "MT5-2, MT5-10")
-        self.assertEqual(row["id"], account_source_id(second))
-        self.assertEqual(row["account"]["balance"], 100)
-        route = f"{BRIDGE_ROUTE}/{row['id']}/snapshot"
-        self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{first.id}/snapshot"))[0], 404)
+        self.assertEqual(len(roster["accounts"]), 1)
+        row = roster["accounts"][0]
+        self.assertEqual([r["id"] for r in row["health"]], [first.id, second.id])
+        self.assertNotIn("MT5-", json.dumps(row))
+        self.assertEqual(row["accountId"], account_source_id(second))
+        self.assertEqual(row["live"]["balance"], 100)
+        route = f"/v2/accounts/{row['accountId']}/sync"
+        self.assertEqual((await self.request(f"/v2/accounts/{first.id}/sync"))[0], 404)
         self.api.terminals[first.terminal].connected = False
         status, _, result = await self.request(route)
-        self.assertEqual((status, result["sourceId"]), (200, row["id"]))
-        self.assertEqual(result["snapshot"]["account"]["balance"], 101)
+        self.assertEqual((status, result["accountId"]), (200, row["accountId"]))
+        self.assertEqual(result["check"]["balance"], 101)
         _, _, current = await self.request()
-        self.assertEqual(current["sources"][0]["status"], "ready")
-        self.assertEqual([item["status"] for item in current["sources"][0]["terminals"]], ["disconnected", "ready"])
+        self.assertEqual(current["accounts"][0]["live"]["balance"], 101)
+        self.assertEqual([item["status"] for item in current["accounts"][0]["health"]], ["disconnected", "ready"])
         self.app.sources = index_sources([second])
         _, _, changed = await self.request()
-        self.assertEqual(changed["sources"][0]["id"], row["id"])
-        self.assertEqual(changed["sources"][0]["label"], "MT5-10")
+        self.assertEqual(changed["accounts"][0]["accountId"], row["accountId"])
+        self.assertEqual(changed["accounts"][0]["health"][0]["id"], second.id)
         self.assertEqual((await self.request(route))[0], 200)
 
     async def test_unshared_binding_is_omitted_from_an_in_progress_roster(self):
@@ -425,7 +429,7 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.terminals, "processes", side_effect=unshare):
             status, _, roster = await self.request(BRIDGE_ROUTE)
         self.assertEqual(status, 200)
-        self.assertEqual([item["id"] for item in roster["sources"]], [account_source_id(self.b)])
+        self.assertEqual([item["accountId"] for item in roster["accounts"]], [account_source_id(self.b)])
 
     async def test_roster_retries_if_a_checked_account_changes_during_the_read(self):
         new = replace(self.a, id="replacement", login="456")
@@ -437,34 +441,34 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.terminals, "processes", side_effect=switch_account):
             status, _, roster = await self.request()
         self.assertEqual(status, 200)
-        self.assertEqual([row["id"] for row in roster["sources"]], [account_source_id(new), account_source_id(self.b)])
-        self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot"))[0], 404)
+        self.assertEqual([row["accountId"] for row in roster["accounts"]], [account_source_id(new), account_source_id(self.b)])
+        self.assertEqual((await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync"))[0], 404)
 
     async def test_sdk_is_free_during_history_conversion(self):
-        from bridge.mt5_history import snapshot_payload
+        from bridge.remote.account_sync import SyncBatch
+        finish = SyncBatch.finish
 
-        def convert(*args, **kwargs):
+        def convert(*args):
             self.assertFalse(self.terminals.lock.locked())
             self.assertIsNone(self.api.active)
-            return snapshot_payload(*args, **kwargs)
+            return finish(*args)
 
-        with patch("bridge.remote.terminal_reader.snapshot_payload", side_effect=convert):
-            self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot"))[0], 200)
+        with patch.object(SyncBatch, "finish", convert):
+            self.assertEqual((await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync"))[0], 200)
 
-    async def test_concurrent_snapshots_share_work_but_not_conditional_responses(self):
-        path = f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot"
-        first, second = await asyncio.gather(
-            self.request(path), self.request(path, extra_headers=[(b"if-none-match", b"*")]),
-        )
-        self.assertEqual((first[0], second[0]), (200, 304))
-        self.assertEqual(len(self.api.history_calls), 3)
-        self.assertFalse(self.app.pending_snapshots)
+    async def test_concurrent_syncs_share_only_the_current_acquisition(self):
+        path = f"/v2/accounts/{account_source_id(self.a)}/sync"
+        first, second = await asyncio.gather(self.request(path), self.request(path))
+        self.assertEqual((first[0], second[0]), (200, 200))
+        self.assertEqual(first[2]["nextCursor"], second[2]["nextCursor"])
+        self.assertEqual(self.api.history_calls.count((self.a.terminal, "positions")), 1)
+        self.assertFalse(self.app.flights)
         self.api.accounts[self.a.terminal].login = 456
         self.assertEqual((await self.request(path))[0], 409)
 
     async def test_queued_snapshot_for_a_replaced_binding_does_not_read_history(self):
         self.app.read_slots = asyncio.Semaphore(0)
-        pending = asyncio.create_task(self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot"))
+        pending = asyncio.create_task(self.request(f"/v2/accounts/{account_source_id(self.a)}/sync"))
         await asyncio.sleep(0)
         self.app.sources = index_sources([replace(self.a), self.b])
         self.app.read_slots.release()
@@ -472,23 +476,23 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, result["code"]), (404, "remote_source_not_found"))
         self.assertEqual(self.api.history_calls, [])
 
-    async def test_snapshot_discards_results_when_sharing_changes_during_the_read(self):
+    async def test_sync_discards_results_when_sharing_changes_during_the_read(self):
         self.api.after_orders = lambda: setattr(self.app, "sources", index_sources([replace(self.a), self.b]))
-        status, _, result = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
+        status, _, result = await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync")
         self.assertEqual((status, result["code"]), (404, "remote_source_not_found"))
         self.assertTrue(self.api.history_calls)
         self.assertIsNone(self.api.active)
 
     async def test_changed_account_is_rejected_before_querying_history(self):
         self.api.accounts[self.a.terminal].server = self.b.server
-        status, _, data = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
+        status, _, data = await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync")
         self.assertEqual((status, data["code"]), (409, "account_mismatch"))
         self.assertEqual(self.api.history_calls, [])
-        self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.b)}/snapshot"))[0], 200)
+        self.assertEqual((await self.request(f"/v2/accounts/{account_source_id(self.b)}/sync"))[0], 200)
 
     async def test_account_change_during_read_discards_results(self):
         self.api.after_orders = lambda: setattr(self.api.accounts[self.a.terminal], "login", 456)
-        status, _, data = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
+        status, _, data = await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync")
         self.assertEqual((status, data["code"]), (409, "account_mismatch"))
         self.assertEqual(self.api.history_calls, [(self.a.terminal, "orders")])
         self.assertIsNone(self.api.active)
@@ -496,36 +500,33 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
     async def test_stopped_terminal_never_initializes_and_restarted_terminal_discards_results(self):
         path = Path(self.a.terminal)
         self.running.pop(path)
-        self.assertEqual((await self.request())[2]["sources"][0]["status"], "offline")
-        status, _, data = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
+        self.assertEqual((await self.request())[2]["accounts"][0]["health"][0]["status"], "offline")
+        status, _, data = await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync")
         self.assertEqual((status, data["code"]), (409, "offline"))
         self.assertNotIn(str(path), [terminal for terminal, _ in self.api.connections])
         self.running[path] = 1002
         self.api.after_orders = lambda: self.running.update({path: 1003})
-        status, _, data = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
+        status, _, data = await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync")
         self.assertEqual((status, data["code"]), (409, "offline"))
 
     async def test_wrong_data_folder_and_incomplete_history_are_rejected(self):
         self.api.terminals[self.a.terminal].data_path = self.b.data_path
-        status, _, data = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
+        status, _, data = await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync")
         self.assertEqual((status, data["code"]), (409, "terminal_mismatch"))
         self.assertEqual(self.api.history_calls, [])
         self.api.terminals[self.a.terminal].data_path = self.a.data_path
         with patch.object(self.api, "history_deals_get", return_value=None):
-            status, _, data = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
+            status, _, data = await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync")
         self.assertEqual((status, data["code"]), (409, "history_unavailable"))
-        with patch("bridge.remote.remote_reader.MAX_SNAPSHOT_BYTES", 10):
-            status, _, data = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
-        self.assertEqual((status, data["code"]), (502, "history_unavailable"))
+        with patch.object(self.api, "history_orders_total", return_value=3000):
+            status, _, data = await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync")
+        self.assertEqual((status, data["code"]), (413, "history_too_large"))
 
-    async def test_snapshot_counts_cover_full_history_and_fail_closed_on_inconsistent_reads(self):
-        route = f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot"
+    async def test_sync_counts_cover_full_history_and_fail_closed_on_inconsistent_reads(self):
+        route = f"/v2/accounts/{account_source_id(self.a)}/sync"
         with patch.object(self.api, "history_deals_total", return_value=7) as count:
-            status, _, data = await self.request(route, query=b"since=1765000000")
-            self.assertEqual(status, 200)
-            self.assertEqual(data["snapshot"]["dealsTotal"], 7)
-            self.assertEqual(count.call_args.args[0].timestamp(), 0)
             status, _, data = await self.request(route)
+            self.assertEqual(count.call_args.args[0].timestamp(), 0)
             self.assertEqual((status, data["code"]), (409, "history_unavailable"))
         for bad_count in (None, -1):
             with patch.object(self.api, "history_orders_total", return_value=bad_count):
@@ -533,19 +534,19 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((status, data["code"]), (409, "history_unavailable"))
 
     async def test_roster_ready_then_history_becomes_consistent_on_retry(self):
-        path = f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot"
-        self.assertEqual((await self.request())[2]["sources"][0]["status"], "ready")
-        with patch.object(self.api, "history_deals_total", side_effect=[1, 0]) as count:
+        path = f"/v2/accounts/{account_source_id(self.a)}/sync"
+        self.assertEqual((await self.request())[2]["accounts"][0]["health"][0]["status"], "ready")
+        with patch.object(self.api, "history_deals_total", side_effect=[1] + [0] * 128) as count:
             status, _, result = await self.request(path)
         self.assertEqual(status, 200)
-        self.assertEqual(result["snapshot"]["dealsTotal"], 0)
-        self.assertEqual(count.call_args_list[0], count.call_args_list[1])
-        self.assertEqual([kind for _, kind in self.api.history_calls], ["orders", "deals", "positions"] * 2)
+        self.assertEqual(result["check"]["dealsTotal"], 0)
+        self.assertEqual([call.args[0].timestamp() for call in count.call_args_list[:2]], [0, 0])
+        self.assertEqual(self.api.history_calls[-1][1], "positions")
 
     async def test_failed_read_returns_only_safe_stage_and_numeric_diagnostics(self):
-        path = f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot"
+        path = f"/v2/accounts/{account_source_id(self.a)}/sync"
         with patch.object(self.api, "history_deals_total", return_value=7) as count:
-            status, _, result = await self.request(path, extra_headers=[(b"if-none-match", b"*")])
+            status, _, result = await self.request(path)
         self.assertEqual(count.call_count, 2)
         self.assertEqual(status, 409)
         self.assertEqual(result, {"code": "history_unavailable", "bridgeVersion": BRIDGE_VERSION,
@@ -557,16 +558,13 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"code": "history_unavailable", "bridgeVersion": BRIDGE_VERSION,
                                   "stage": "positions", "sdkCode": -10005})
 
-    async def test_retry_preserves_delta_window_and_rejects_account_change(self):
-        path = f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot"
-        with patch.object(self.api, "history_orders_get", side_effect=[None, ()]) as orders:
-            status, _, result = await self.request(path, query=b"since=1765000000")
-        self.assertEqual((status, result["snapshot"]["since"]), (200, 1765000000))
-        self.assertEqual(orders.call_args_list[0], orders.call_args_list[1])
+    async def test_retry_rejects_account_change(self):
+        path = f"/v2/accounts/{account_source_id(self.a)}/sync"
+
         def change_account(_delay):
             self.api.accounts[self.a.terminal].login = 456
         with patch.object(self.api, "history_orders_get", return_value=None) as orders, \
-                patch("bridge.remote.terminal_reader.time.sleep", side_effect=change_account):
+                patch("bridge.remote.remote_reader.asyncio.sleep", side_effect=change_account):
             status, _, result = await self.request(path)
         self.assertEqual((status, result["code"]), (409, "account_mismatch"))
         self.assertEqual(orders.call_count, 1)
@@ -582,12 +580,12 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
             return replacement if path == registered else resolve(path, *args, **kwargs)
 
         with patch.object(Path, "resolve", resolve_with_redirect):
-            status, _, data = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
+            status, _, data = await self.request(f"/v2/accounts/{account_source_id(self.a)}/sync")
         self.assertEqual((status, data["code"]), (409, "terminal_mismatch"))
         self.assertEqual(self.api.history_calls, [])
 
     async def test_remote_client_can_only_read_registered_sources(self):
-        self.assertEqual((await self.request(f"{BRIDGE_ROUTE}/unknown/snapshot"))[0], 404)
+        self.assertEqual((await self.request(f"/v2/accounts/unknown/snapshot"))[0], 404)
         self.assertEqual(self.api.connections, [])
         with self.assertRaises(ValueError):
             Source("../account-a", "Invalid", "123", self.a.server, self.a.terminal, self.a.data_path)
@@ -598,7 +596,7 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(headers[b"x-bridge-version"], BRIDGE_VERSION.encode("ascii"))
         self.assertEqual(roster["bridgeVersion"], BRIDGE_VERSION)
         self.assertEqual(
-            [(row["id"], row["status"], row["account"]["balance"]) for row in roster["sources"]],
+            [(row["accountId"], row["health"][0]["status"], row["live"]["balance"]) for row in roster["accounts"]],
             [
                 (account_source_id(self.a), "ready", 100),
                 (account_source_id(self.b), "ready", 101),
@@ -611,91 +609,227 @@ class RemoteReaderTests(unittest.IsolatedAsyncioTestCase):
         self.api.accounts[self.a.terminal].login = 999
         status, _, roster = await self.request(BRIDGE_ROUTE)
         self.assertEqual(status, 200)
-        self.assertEqual(roster["sources"][0]["status"], "account_mismatch")
-        self.assertNotIn("account", roster["sources"][0])
-        self.assertEqual(roster["sources"][1]["account"]["balance"], 101)
+        self.assertEqual(roster["accounts"][0]["health"][0]["status"], "account_mismatch")
+        self.assertIsNone(roster["accounts"][0]["live"])
+        self.assertEqual(roster["accounts"][1]["live"]["balance"], 101)
 
-    async def test_snapshot_since_parameter_queries_incremental_range_and_rejects_invalid_queries(self):
-        from datetime import datetime, timezone
+    async def test_sync_rejects_v1_paths_queries_and_bad_tokens(self):
+        path = f"/v2/accounts/{account_source_id(self.a)}/sync"
+        for query in (b"since=1765000000", b"account=1", b"token=secret"):
+            self.assertEqual((await self.request(path, query=query))[0], 404)
+        for removed in ("/v1/sources", path.replace("sync", "execution-quality"), path.replace("sync", "snapshot")):
+            self.assertEqual((await self.request(removed))[0], 404)
+        for header in ((b"x-sync-mode", b"bad"), (b"x-sync-cursor", b"not a token")):
+            self.assertEqual((await self.request(path, extra_headers=[header]))[0], 400)
+        self.assertFalse(self.api.connections)
 
-        seen_starts = []
+    async def test_incomplete_roster_does_not_infer_removals_from_missing_rows(self):
+        _, _, base = await self.request()
+        previous = [(b"x-roster-revision", base["rosterRevision"].encode())]
+        self.app.sources = index_sources([self.b])
+        self.app.pending_sources = index_sources([LocalSource(self.a.id, self.a.label, self.a.terminal)])
+        _, _, pending = await self.request(extra_headers=previous)
+        self.assertFalse(pending["complete"])
+        self.assertEqual(pending["removedAccountIds"], [])
+        self.app.sources = {}
+        _, _, removed = await self.request(extra_headers=previous)
+        self.assertEqual(removed["baseRosterRevision"], base["rosterRevision"])
+        self.assertEqual(removed["removedAccountIds"], [account_source_id(self.b)])
+        _, _, unknown = await self.request(extra_headers=[(b"x-roster-revision", b"unknown")])
+        self.assertNotIn("removedAccountIds", unknown)
 
-        def capture_orders(start, end):
-            seen_starts.append(("orders", start))
-            return ()
+    async def test_sync_round_trip_cursors_overlap_and_price_independent_digests(self):
+        from tests.python.test_mt5_execution import order, specs
+        stamp = 1700000000
+        orders = [order(4), order(4), order(4)]
+        for item, (ticket, elapsed) in zip(orders, enumerate((0, 85000, 87000), 1)):
+            item.ticket = ticket
+            item.time_done_msc = (stamp + elapsed) * 1000 + ticket
+        deals = [SimpleNamespace(ticket=1, order=0, position_id=0, time=stamp, time_msc=stamp * 1000,
+                                 symbol="", type=2, entry=0, volume=0, price=0, profit=100, commission=0, swap=0,
+                                 fee=0, magic=0, comment="deposit")]
+        positions = [SimpleNamespace(ticket=2, identifier=2, time_msc=stamp * 1000, symbol="XAUUSD",
+                                     type=0, volume=1, price_open=2000, price_current=2010, profit=10,
+                                     swap=0, magic=9, comment="long")]
+        details = specs(2)
+        self.api.symbol_info = lambda symbol: details
 
-        def capture_deals(start, end):
-            seen_starts.append(("deals", start))
-            return ()
+        def query(rows, field):
+            def read(first, last):
+                return tuple(r for r in rows if first.timestamp() <= getattr(r, field) // 1000 <= last.timestamp())
+            return read
 
-        with (patch.object(self.api, "history_orders_get", side_effect=capture_orders),
-              patch.object(self.api, "history_deals_get", side_effect=capture_deals)):
-            status, _, full = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot")
+        self.api.history_orders_get = query(orders, "time_done_msc")
+        self.api.history_orders_total = lambda a, b: len(self.api.history_orders_get(a, b))
+        self.api.history_deals_get = query(deals, "time_msc")
+        self.api.history_deals_total = lambda a, b: len(self.api.history_deals_get(a, b))
+        self.api.positions_get = lambda: tuple(positions)
+        path = f"/v2/accounts/{account_source_id(self.a)}/sync"
+
+        async def sync(base=None, full=False, route=path):
+            args = [(b"x-sync-mode", b"full" if full else b"auto")]
+            if base:
+                args.append((b"x-sync-cursor", base.encode()))
+            status, _, data = await self.request(route, extra_headers=args)
+            self.assertEqual(status, 200, data)
+            self.assertEqual(data["baseCursor"], base)
+            return data
+
+        _, _, roster = await self.request()
+        first = await sync()
+        self.assertEqual(first["bindingRevision"], roster["accounts"][0]["bindingRevision"])
+        self.assertEqual(first["verifiedScope"], "full")
+        self.assertEqual(first["history"]["mode"], "replaceAll")
+        self.assertEqual(len(first["history"]["orders"]["rows"]), 3)
+        self.assertEqual(first["positions"]["rows"][0][0], "2")
+        token = first["nextCursor"]
+        details.trade_tick_value_profit = 5.25
+        self.api.accounts[self.a.terminal].equity += 1
+        positions.clear()
+        second = await sync(token)
+        self.assertEqual(second["verifiedScope"], "window")
+        self.assertEqual(second["history"], {"mode": "unchanged"})
+        self.assertEqual(second["positions"], {"mode": "replace", "schema": "positions.1", "rows": []})
+        self.assertEqual(second["check"]["equity"], 101)
+        unchanged = await sync(second["nextCursor"], full=True)
+        self.assertEqual(unchanged["verifiedScope"], "full")
+        self.assertEqual(unchanged["history"], {"mode": "unchanged"})
+        self.assertEqual(unchanged["positions"], {"mode": "unchanged"})
+        # Multiple tabs can reuse the same token. Include all records in the last second.
+        late = order(4)
+        late.ticket = 4
+        late.time_done_msc = orders[-1].time_done_msc - 1
+        orders.append(late)
+        tail = await sync(token)
+        self.assertEqual(tail["history"]["fromMs"], (stamp + 87000) * 1000)
+        self.assertEqual(tail["history"]["toExclusiveMs"], orders[2].time_done_msc + 1)
+        self.assertEqual([r[0] for r in tail["history"]["orders"]["rows"]], ["3", "4"])
+        orders[1].comment = " older correction "
+        overlap = await sync(tail["nextCursor"])
+        self.assertEqual(overlap["history"]["fromMs"], (stamp + 600) * 1000)
+        self.assertEqual(overlap["history"]["orders"]["rows"][0][13], " older correction ")
+        self.assertEqual((await sync(overlap["nextCursor"], full=True))["history"]["mode"], "replaceAll")
+        unknown = await sync("unknown")
+        self.assertEqual(unknown["verifiedScope"], "full")
+        other = await sync(token, route=f"/v2/accounts/{account_source_id(self.b)}/sync")
+        self.assertEqual(other["verifiedScope"], "full")
+        self.assertNotEqual(other["bindingRevision"], first["bindingRevision"])
+        self.app.sources = index_sources([replace(self.a)])
+        self.assertEqual((await sync(token))["verifiedScope"], "full")
+
+    async def test_ndjson_backpressure_integrity_gzip_and_mid_stream_errors(self):
+        import hashlib
+        from bridge.mt5_history import HistoryReadError
+        from bridge.remote.terminal_reader import TerminalError
+
+        path = f"/v2/accounts/{account_source_id(self.a)}/sync"
+        headers = [(b"accept-encoding", b"gzip")]
+        fail = None
+
+        def pages(source, since=None, cancelled=None):
+            for first in (1, 2001):
+                yield {"table": "mt5.orders.1", "rows": [
+                    [str(i), "", 1700000000000, 1700000000123, "EURUSD", "buy", "filled",
+                     1, 1.01234, None, None, "", "", "EA  备注", None] for i in range(first, first + 2000)
+                ]}
+            if fail:
+                raise fail
+            yield {"account": {"server": source.server, "login": source.login, "currency": "USD",
+                                "balance": 100, "credit": 0, "profit": 1, "equity": 101},
+                   "ordersTotal": 4000, "dealsTotal": 0, "captured": 1700000002}
+
+        self.terminals.mt5_batches = pages
+        status, response, lines = await self.request(path, extra_headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(response[b"content-encoding"], b"gzip")
+        frames = list(map(json.loads, lines))
+        self.assertEqual([f["type"] for f in frames], ["begin", "part", "part", "end"])
+        self.assertEqual([f["seq"] for f in frames[1:-1]], [0, 1])
+        self.assertEqual(len({f["batchId"] for f in frames}), 1)
+        self.assertEqual(frames[-1]["parts"], 2)
+        self.assertEqual(frames[-1]["rows"], {"orders": 4000, "deals": 0, "positions": 0})
+        expected = hashlib.sha256(b"".join(hashlib.sha256(line).digest() for line in lines[1:-1])).hexdigest()
+        self.assertEqual(frames[-1]["digest"], expected)
+        for fail, code in ((HistoryReadError("history_changed"), "history_unavailable"),
+                           (TerminalError("account_mismatch", "private"), "account_mismatch")):
+            status, _, lines = await self.request(path, extra_headers=headers)
             self.assertEqual(status, 200)
-            self.assertEqual(full["snapshot"]["mode"], "full")
-            self.assertNotIn("since", full["snapshot"])
+            last = json.loads(lines[-1])
+            self.assertEqual((last["type"], last["code"]), ("error", code))
+            self.assertNotIn(b"private", lines[-1])
+            self.assertNotIn("nextCursor", last)
+        self.assertEqual(len(self.app.cursors.entries), 1)
+        self.assertNotIn("retryFull", last)
 
-            since_ts = 1_765_000_000
-            status, _, delta = await self.request(
-                f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot",
-                query=f"since={since_ts}".encode("ascii"),
-            )
-            self.assertEqual(status, 200)
-            self.assertEqual(delta["snapshot"]["mode"], "delta")
-            self.assertEqual(delta["snapshot"]["since"], since_ts)
-            for frame in (full, delta):
-                self.assertEqual(frame["snapshot"]["ordersTotal"], 0)
-                self.assertEqual(frame["snapshot"]["dealsTotal"], 0)
-            expected_start = datetime.fromtimestamp(since_ts, timezone.utc)
-            self.assertEqual(seen_starts[-2:], [("orders", expected_start), ("deals", expected_start)])
+        # A ledger change can request one new acquisition, but no further
+        # retry is offered after the browser has exhausted its budget.
+        fail = HistoryReadError("history_changed")
+        again = [(b"x-sync-mode", b"full"), (b"x-sync-retry", b"1")]
+        _, _, first = await self.request(path)
+        self.assertTrue(json.loads(first[-1])["retryFull"])
+        _, _, second = await self.request(path, extra_headers=again)
+        self.assertNotIn("retryFull", json.loads(second[-1]))
+        self.assertEqual((await self.request(path, extra_headers=[again[1]]))[0], 400)
 
-        for bad_query in (b"since=0", b"since=-1", b"since=abc", b"foo=1", b"since=123&extra=1"):
-            with self.subTest(query=bad_query):
-                status, _, _ = await self.request(f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot", query=bad_query)
-                self.assertEqual(status, 404)
+        peer = replace(self.b, server=self.a.server)
+        self.api.accounts[peer.terminal].server = peer.server
+        self.app.sources = index_sources([self.a, peer])
+        self.app.failed_terminals.clear()
+        await self.request()
+        visits = []
 
-    async def test_snapshot_supports_etag_304_and_gzip_compression(self):
-        status, headers, data = await self.request(
-            f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot",
-            extra_headers=[(b"accept-encoding", b"gzip")],
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(data["bridgeVersion"], BRIDGE_VERSION)
-        self.assertEqual(headers[b"x-bridge-version"], BRIDGE_VERSION.encode("ascii"))
-        etag = headers[b"etag"]
-        self.assertTrue(etag.startswith(b'"') and etag.endswith(b'"'))
-        self.assertIn(b"ETag", headers[b"access-control-expose-headers"])
-        self.assertIn(b"X-Bridge-Version", headers[b"access-control-expose-headers"])
-        self.assertEqual(data["snapshot"]["account"]["balance"], 100)
+        def failover(source, **options):
+            nonlocal fail
+            visits.append(source.id)
+            fail = TerminalError("offline", "gone") if source == self.a else None
+            yield from pages(source, **options)
 
-        with patch("bridge.remote.remote_reader.SnapshotParts.body", side_effect=AssertionError("unexpected body")):
-            status, not_modified_headers, body = await self.request(
-                f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot",
-                extra_headers=[(b"if-none-match", etag)],
-            )
-        self.assertEqual(status, 304)
-        self.assertIsNone(body)
-        self.assertEqual(not_modified_headers[b"etag"], etag)
-        self.assertEqual(not_modified_headers[b"x-bridge-version"], BRIDGE_VERSION.encode("ascii"))
+        self.terminals.mt5_batches = failover
+        _, _, first = await self.request(path)
+        self.assertTrue(json.loads(first[-1])["retryFull"])
+        _, _, second = await self.request(path, extra_headers=again)
+        self.assertEqual(visits, [self.a.id, peer.id])
+        self.assertEqual(json.loads(second[-1])["type"], "end")
+        self.assertNotEqual(json.loads(first[0])["bindingRevision"], json.loads(second[0])["bindingRevision"])
 
-        self.api.accounts[self.a.terminal].balance = 155
-        status, next_headers, updated = await self.request(
-            f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot",
-            extra_headers=[(b"if-none-match", etag)],
-        )
-        self.assertEqual(status, 200)
-        self.assertNotEqual(next_headers[b"etag"], etag)
-        self.assertEqual(updated["snapshot"]["account"]["balance"], 155)
+    async def test_cancel_waits_for_sdk_and_does_not_pull_another_page(self):
+        from threading import Event
+        path = f"/v2/accounts/{account_source_id(self.a)}/sync"
+        started, release, stopped = Event(), Event(), Event()
 
-        # Large payloads use gzip when the client advertises gzip.
-        self.api.accounts[self.a.terminal].company = "Broker " * 400
-        status, gz_headers, gz_data = await self.request(
-            f"{BRIDGE_ROUTE}/{account_source_id(self.a)}/snapshot",
-            extra_headers=[(b"accept-encoding", b"gzip")],
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(gz_headers.get(b"content-encoding"), b"gzip")
-        self.assertEqual(gz_data["snapshot"]["account"]["balance"], 155)
+        def block(source, *, since, cancelled):
+            started.set()
+            release.wait(3)
+            if cancelled():
+                stopped.set()
+                return
+            yield {}
+
+        self.terminals.mt5_batches = block
+        request = asyncio.create_task(self.request(path))
+        self.assertTrue(await asyncio.to_thread(started.wait, 2))
+        request.cancel()
+        await asyncio.sleep(0.02)
+        self.assertTrue(self.app.read_slots.locked())
+        self.assertFalse(request.done())
+        release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await request
+        self.assertTrue(stopped.is_set())
+        self.assertFalse(self.app.read_slots.locked())
+        self.assertFalse(self.app.cursors.entries)
+        self.assertFalse(self.app.flights)
+
+    async def test_backpressure_is_bounded(self):
+        path = f"/v2/accounts/{account_source_id(self.a)}/sync"
+        self.app.read_slots = asyncio.Semaphore(0)
+        with patch("bridge.remote.remote_reader.QUEUE_TIMEOUT", 0.01):
+            status, headers, result = await self.request(path)
+        self.assertEqual((status, result["code"]), (503, "bridge_busy"))
+        self.assertIn(b"retry-after", headers)
+        self.assertEqual(self.app.waiting, 0)
+        self.assertFalse(self.app.flights)
+        self.assertFalse(self.api.connections)
 
     async def test_auth_failure_rate_limit_and_exponential_backoff_per_client(self):
         from bridge.remote.remote_reader import AuthRateLimiter

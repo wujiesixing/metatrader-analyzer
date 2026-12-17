@@ -5,14 +5,8 @@ import { translate } from '../../i18n.ts'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { executionQuality, type QualityDimension } from '../../lib/analytics/slippage.ts'
 import { impactText, slipText, tone } from '../../lib/formatExecution.ts'
-import type { PerformanceSplitMode } from '../../composables/useViewPreferences.ts'
-
-const props = defineProps<{ dimension: PerformanceSplitMode }>()
 const { filtered, isGroupView, pct, count, compactCount, compactSigned, currency } = useTradeWorkspace()
 const split = ref<QualityDimension>('symbol')
-watch([() => props.dimension, isGroupView], ([dimension]) => {
-  split.value = dimension === 'none' ? 'symbol' : dimension
-}, { immediate: true })
 const dimensions = computed(() => [
   { key: 'symbol', label: translate('按品种'), title: translate('品种') },
   { key: 'strategy', label: translate('按策略'), title: translate('策略') },
@@ -53,7 +47,10 @@ const impact = computed(() => {
         </template>
       </div>
     </div>
-    <p v-if="!summary.samples" class="quality-note">
+    <p v-if="!filtered.length" class="quality-note">
+      {{ translate('没有符合筛选条件的平仓交易。') }}
+    </p>
+    <p v-else-if="!summary.samples" class="quality-note">
       {{ translate('当前交易没有可核对的委托价或触发价，无法计算滑点。') }}
     </p>
     <template v-else>

@@ -14,9 +14,7 @@ from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from bridge.branding import BRIDGE_FILE_STEM, MT4_READER_VERSION
-from bridge.mt5_history import (
-    HistoryReadError, account_payload, current_account, read_history, read_symbol_specs, snapshot_payload, timestamp,
-)
+from bridge.mt5_history import HistoryReadError, account_payload, current_account, read_history
 from bridge.remote.windows_terminals import prevent_terminal_launch, running_terminals, terminal_started_at
 from bridge.windows_processes import process_image
 
@@ -27,10 +25,11 @@ HEALTH_PROBE_INTERVAL = 25
 HEALTH_STALE_WINDOW = 120
 HEALTH_IPC_TIMEOUT = 800
 HEALTH_SCAN_BUDGET = 1.5
-MT4_ACCOUNT_MAX_AGE = 8
-MT4_HISTORY_TIMEOUT = 10
-MT4_MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
-MT4_DATETIME = re.compile(r"\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2}")
+MT4_ACCOUNT_MAX_AGE = 12
+MT4_HISTORY_TIMEOUT = 30
+MT4_EXPORT_TIMEOUT = 300
+MT4_PAGE_BYTES = 1024 * 1024
+MT4_PAGE_ROWS = 2000
 TERMINAL_PLATFORMS = {"terminal.exe": "mt4", "terminal64.exe": "mt5"}
 
 
@@ -231,38 +230,95 @@ def mt4_account(value, executable, data_path):
     if not account["server"].strip() or not account["currency"].strip():
         raise ValueError("Missing MT4 account details.")
     amounts = ("balance", "equity", "profit")
+    if value.get("readerVersion") == MT4_READER_VERSION:
+        amounts += ("credit",)
     if any(type(account.get(field)) not in (int, float) or not math.isfinite(account[field]) for field in amounts):
         raise ValueError("Invalid MT4 account balances.")
     return {field: account[field] for field in ("login", "server", "company", "currency", *amounts)}
 
 
 def mt4_identity(account):
-    return account["login"], account["server"].strip().casefold()
+    return account["login"], account["server"].strip().lower()
 
 
-def mt4_orders(value):
-    if not isinstance(value, list):
-        raise ValueError("Invalid MT4 order history.")
-    text_fields = ("ticket", "openTime", "closeTime", "symbol", "magic", "comment")
-    number_fields = ("volume", "openPrice", "closePrice", "profit", "commission", "swap")
+def mt4_page_rows(rows, since_ms):
+    """Validate one bounded IPC page. Cross-page identity checks happen at client commit."""
+    if not isinstance(rows, list) or len(rows) > MT4_PAGE_ROWS:
+        raise ValueError("Invalid MT4 history page.")
+    closed, positions = [], []
     tickets = set()
-    result = []
-    for order in value:
-        if not isinstance(order, dict) or type(order.get("type")) is not int or order["type"] not in (0, 1, 6, 7):
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 13:
+            raise ValueError("Invalid MT4 row layout.")
+        ticket, kind, opened, settled, symbol, volume, price, market, profit, commission, swap, magic, note = row
+        if type(kind) is not int or kind not in (0, 1, 6, 7):
             raise ValueError("Invalid MT4 order type.")
-        if any(not isinstance(order.get(field), str) or len(order[field]) > 1024 for field in text_fields):
+        if any(not isinstance(field, str) or len(field) > 1024 for field in (ticket, symbol, magic, note)):
             raise ValueError("Invalid MT4 order details.")
-        if (not re.fullmatch(r"[1-9][0-9]{0,18}", order["ticket"]) or order["ticket"] in tickets
-                or not MT4_DATETIME.fullmatch(order["openTime"])
-                or (order["closeTime"] and not MT4_DATETIME.fullmatch(order["closeTime"]))):
-            raise ValueError("Invalid or duplicate MT4 order.")
-        if any(type(order.get(field)) not in (int, float) or not math.isfinite(order[field]) for field in number_fields):
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", ticket) or ticket in tickets:
+            raise ValueError("Invalid or duplicate MT4 ticket.")
+        tickets.add(ticket)
+        for stamp in (opened,) if settled is None else (opened, settled):
+            if type(stamp) is not int or not 0 < stamp < 253402300800000 or stamp % 1000:
+                raise ValueError("Invalid MT4 order time.")
+        if any(type(x) not in (int, float) or not math.isfinite(x)
+               for x in (volume, price, market, profit, commission, swap)):
             raise ValueError("Invalid MT4 order values.")
-        if order["type"] in (0, 1) and (not order["symbol"].strip() or order["volume"] <= 0):
+        if kind in (0, 1) and (not symbol.strip() or volume <= 0):
             raise ValueError("Invalid MT4 trade symbol or volume.")
-        tickets.add(order["ticket"])
-        result.append({field: order[field] for field in ("type", *text_fields, *number_fields)})
-    return result
+        if settled is not None or kind in (6, 7):
+            if (settled or opened) < since_ms:
+                raise ValueError("MT4 history row outside the requested window.")
+            closed.append(row)
+        else:
+            positions.append([ticket, ticket, opened, symbol, "sell" if kind else "buy",
+                              volume, price, market, profit, commission, swap, magic, note])
+    return closed, positions
+
+
+def mt4_page_count(reply, field):
+    count = reply.get(field)
+    if type(count) is not int or not 0 <= count < 2**31:
+        raise ValueError("Invalid MT4 history count.")
+    return count
+
+
+def mt4_request_page(temporary, destination, nonce, since, seq):
+    with temporary.open("x", encoding="ascii") as request:
+        request.write(f"{nonce}:{since}:{seq}")
+    for attempt in range(4):
+        try:
+            temporary.replace(destination)
+            return
+        except PermissionError:
+            if attempt == 3:
+                raise
+            time.sleep(0.05)
+
+
+def mt4_wait_page(path, nonce, seq, deadline, check_current):
+    next_check = time.monotonic() + 1
+    last_stamp = None
+    while time.monotonic() < deadline:
+        if time.monotonic() >= next_check:
+            check_current()
+            next_check = time.monotonic() + 1
+        try:
+            stat = path.stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+            if stamp != last_stamp:
+                reply = read_mt4_file(path, MT4_PAGE_BYTES)
+                if isinstance(reply, dict) and reply.get("nonce") == nonce:
+                    check_current()
+                    if mt4_page_count(reply, "seq") != seq:
+                        raise ValueError("Unexpected MT4 page sequence.")
+                    return reply
+                last_stamp = stamp
+        except (FileNotFoundError, PermissionError):
+            pass
+        time.sleep(0.05)
+    check_current()
+    raise TerminalError("history_unavailable", "The MT4 indicator did not return the next page in time.")
 
 
 @contextmanager
@@ -395,98 +451,116 @@ class ReadOnlyTerminals:
             raise TerminalError("offline", "Open the selected MT4 terminal under this Windows session.")
         return pid
 
-    def mt4_snapshot(self, executable, source, *, since=None):
-        with self.mt4_lock:
-            pid = self.mt4_pid(executable)
-            fixed = isinstance(source, Source)
-            expected_path = Path(source.data_path) if fixed else None
-            account, data_path, started, _, reader_version = self.mt4_active(executable, pid, expected_path)
-            if fixed and not source.matches(account):
-                raise TerminalError("account_mismatch", "The current MT4 account differs from this terminal's binding.")
-            identity = mt4_identity(account)
+    def mt4_batches(self, source, *, since=None, cancelled=None):
+        """Accept one page at a time and acknowledge only after its rows have been consumed."""
+        executable = registered_executable(source.terminal)
+        try:
+            with self.mt4_lock:
+                yield from self._mt4_export(executable, source, since or 0, cancelled)
+        except TerminalError:
+            with self.health_lock:
+                self.health.pop(executable, None)
+            raise
+        except (OSError, ValueError, OverflowError, RecursionError) as error:
+            raise TerminalError("history_unavailable", "Invalid or incomplete MT4 history.") from error
 
-            def check_current_account():
-                current, _, current_started, _, _ = self.mt4_active(executable, pid, data_path)
-                if current_started != started:
-                    raise TerminalError("offline", "The selected MT4 process restarted during the read.")
-                if mt4_identity(current) != identity:
-                    raise TerminalError("account_mismatch", "The MT4 account changed while reading history.")
+    def _mt4_export(self, executable, source, since, cancelled):
+        pid = self.mt4_pid(executable)
+        fixed = isinstance(source, Source)
+        expected_path = Path(source.data_path) if fixed else None
+        account, data_path, started, _, version = self.mt4_active(executable, pid, expected_path)
+        if fixed and not source.matches(account):
+            raise TerminalError("account_mismatch", "The current MT4 account differs from this terminal's binding.")
+        if version != MT4_READER_VERSION:
+            raise TerminalError("mt4_reader_outdated", "Update and reattach the MT4 reader.")
+        identity = mt4_identity(account)
+        baseline = None
 
-            directory = mt4_ipc_directory(data_path)
-            request_file = directory / "request.txt"
-            response_file = directory / "snapshot.json"
-            nonce = uuid4().hex
-            if reader_version != MT4_READER_VERSION:
+        def signature(value, counts):
+            return (value["currency"], value["balance"], value["credit"], counts.get("historyCount"), counts.get("openCount"))
+
+        def check_cancelled():
+            if cancelled and cancelled():
+                raise TerminalError("bridge_cancelled", "MT4 history read cancelled.")
+
+        def check_current():
+            check_cancelled()
+            current, _, current_started, counts, current_version = self.mt4_active(executable, pid, data_path)
+            if current_started != started:
+                raise TerminalError("offline", "The selected MT4 process restarted during the read.")
+            if mt4_identity(current) != identity:
+                raise TerminalError("account_mismatch", "The MT4 account changed during this read.")
+            if current_version != version:
                 raise TerminalError("mt4_reader_outdated", "Update and reattach the MT4 reader.")
-            request_token = nonce if since is None else f"{nonce}:{since}"
-            temporary = directory / ("request-" + nonce + ".tmp")
-            with mt4_export_lock(directory):
-                try:
-                    discard_mt4_file(response_file)
-                    with temporary.open("x", encoding="ascii") as request:
-                        request.write(request_token)
-                    for attempt in range(4):
-                        try:
-                            temporary.replace(request_file)
-                            break
-                        except PermissionError:
-                            if attempt == 3:
-                                raise
-                            time.sleep(0.05)
-                    waiting_since = time.monotonic()
-                    next_account_check = waiting_since + 1
-                    deadline = waiting_since + MT4_HISTORY_TIMEOUT
-                    last_stat = None
-                    while time.monotonic() < deadline:
-                        if time.monotonic() >= next_account_check:
-                            check_current_account()
-                            next_account_check = time.monotonic() + 1
-                        reply = None
-                        try:
-                            stat = response_file.stat()
-                            stamp = (stat.st_mtime_ns, stat.st_size)
-                            if stamp != last_stat:
-                                reply = read_mt4_file(response_file, MT4_MAX_SNAPSHOT_BYTES)
-                                last_stat = stamp
-                        except (FileNotFoundError, PermissionError):
-                            reply = None
-                        if isinstance(reply, dict) and reply.get("nonce") == nonce:
-                            break
-                        time.sleep(0.05)
-                    else:
-                        check_current_account()
-                        raise TerminalError("history_unavailable", "The MT4 indicator did not finish returning history.")
-                    reply_account = mt4_account(reply, executable, data_path)
-                    orders = mt4_orders(reply.get("orders"))
-                    check_current_account()
-                    if mt4_identity(reply_account) != identity:
-                        raise TerminalError("account_mismatch", "The MT4 account changed while reading history.")
-                    captured = time.time()
-                    mode = "full" if since is None else "delta"
-                    if reply.get("readerVersion") != MT4_READER_VERSION:
+            if baseline is not None and signature(current, counts or {}) != baseline:
+                raise TerminalError("history_unavailable", "The MT4 ledger changed during this read.")
+
+        directory = mt4_ipc_directory(data_path)
+        request = directory / "request.txt"
+        response = directory / "snapshot.json"
+        nonce = uuid4().hex
+        draft = directory / ("request-" + nonce + ".tmp")
+        with mt4_export_lock(directory):
+            try:
+                deadline = time.monotonic() + MT4_EXPORT_TIMEOUT
+                closed_seen = positions_seen = scanned = closed_total = 0
+                for seq in range(4096):
+                    check_cancelled()
+                    if time.monotonic() >= deadline:
+                        raise TerminalError("history_unavailable", "The MT4 export timed out.")
+                    discard_mt4_file(response)
+                    mt4_request_page(draft, request, nonce, since, seq)
+                    reply = mt4_wait_page(response, nonce, seq,
+                                          min(deadline, time.monotonic() + MT4_HISTORY_TIMEOUT), check_current)
+                    check_cancelled()
+                    if reply.get("readerVersion") != version:
                         raise TerminalError("mt4_reader_outdated", "Update and reattach the MT4 reader.")
-                    if reply.get("mode") != mode or reply.get("since") != since:
-                        raise TerminalError("history_unavailable", "Unexpected MT4 history range.")
-                    history_total = reply.get("historyTotal")
-                    closed_total = reply.get("closedTotal")
-                    if (type(history_total) is not int or type(closed_total) is not int
-                            or not 0 <= closed_total <= history_total):
-                        raise TerminalError("history_unavailable", "Invalid MT4 history counts.")
-                    closed = sum(1 for row in orders if row["type"] in (6, 7) or row["closeTime"])
-                    if closed > closed_total or (since is None and closed != closed_total):
-                        raise TerminalError("history_unavailable", "Incomplete MT4 history.")
-                    payload = {
-                        "format": "metatrader-analyzer-snapshot", "version": 2, "platform": "mt4",
-                        "mode": mode, "capturedAt": timestamp(captured), "account": reply_account, "orders": orders,
-                        "historyTotal": history_total, "closedTotal": closed_total,
-                    }
-                    if since is not None:
-                        payload["since"] = since
-                    return "ready", {"captured": int(captured), "snapshot": payload}
-                finally:
-                    discard_mt4_file(temporary)
-                    discard_mt4_file(request_file)
-                    discard_mt4_file(response_file)
+                    current = mt4_account(reply, executable, data_path)
+                    if mt4_identity(current) != identity:
+                        raise TerminalError("account_mismatch", "The MT4 account changed during this read.")
+                    if type(reply.get("since")) is not int or reply["since"] != since or type(reply.get("last")) is not bool:
+                        raise ValueError("Unexpected MT4 window or completion marker.")
+                    if baseline is None:
+                        baseline = signature(current, reply)
+                    elif signature(current, reply) != baseline:
+                        raise ValueError("MT4 page belongs to a different ledger.")
+
+                    history_count = mt4_page_count(reply, "historyCount")
+                    open_count = mt4_page_count(reply, "openCount")
+                    pool_count = history_count + open_count
+                    progress = mt4_page_count(reply, "scanned")
+                    total = mt4_page_count(reply, "closedTotal")
+                    closed, positions = mt4_page_rows(reply.get("rows"), since * 1000)
+                    closed_seen += len(closed)
+                    positions_seen += len(positions)
+                    if (not scanned <= progress <= pool_count or (progress == scanned and (seq or pool_count))
+                            or progress - scanned < len(closed) + len(positions)
+                            or reply["last"] != (progress == pool_count)
+                            or not closed_total <= total <= min(progress, history_count)
+                            or total < closed_seen or (not since and total != closed_seen)
+                            or positions_seen > max(0, progress - history_count)
+                            or mt4_page_count(reply, "closedSent") != closed_seen
+                            or mt4_page_count(reply, "positionsSent") != positions_seen):
+                        raise ValueError("Incomplete MT4 history.")
+                    scanned, closed_total = progress, total
+                    last = reply["last"]
+                    del reply
+                    if closed:
+                        yield {"table": "mt4.closed.1", "rows": closed}
+                    if positions:
+                        yield {"table": "positions.1", "rows": positions}
+                    del closed, positions
+                    if last:
+                        check_current()
+                        break
+                else:
+                    raise TerminalError("history_too_large", "The MT4 export exceeded the page limit.")
+            finally:
+                discard_mt4_file(draft)
+                discard_mt4_file(request)
+                discard_mt4_file(response)
+        yield {"account": current, "historyTotal": history_count, "closedTotal": closed_total,
+               "captured": int(time.time())}
 
     def _inspect_live(self, executable, *, expected_pid=None, monitoring=False):
         executable = registered_executable(executable)
@@ -660,64 +734,46 @@ class ReadOnlyTerminals:
             result.append(entry)
         return result
 
-    def snapshot(self, source, *, since=None):
+    def mt5_batches(self, source, *, since=None, cancelled=None):
+        """Each SDK visit is pinned to the original PID, folder, login and ledger."""
+        executable = registered_executable(source.terminal)
+        data_path = Path(source.data_path)
+        original_pid = None
+        anchor = None
+
+        def check_account():
+            if cancelled and cancelled():
+                raise TerminalError("bridge_cancelled", "MT5 history read cancelled.")
+            account, _ = self.active(executable, data_path)
+            if not source.matches(current_account(account)):
+                raise TerminalError("account_mismatch", "The current account differs from the selected account.")
+            # Floating P/L changes on every tick. Only settled values must remain stable.
+            if anchor is not None and anchor != (account.balance, account.credit, account.currency):
+                raise HistoryReadError("history_changed")
+            return account
+
+        pages = read_history(self.api, datetime.now(timezone.utc), check_account, since=since)
         try:
-            executable = registered_executable(source.terminal)
-            if source.platform == "mt4":
-                return self.mt4_snapshot(executable, source, since=since)
-            fixed = isinstance(source, Source)
-            expected_path = Path(source.data_path) if fixed else None
-
-            with self.connection(executable) as pid:
-                account, data_path = self.active(executable, expected_path)
-                identity = current_account(account)
-                if fixed and not source.matches(identity):
-                    raise TerminalError("account_mismatch", "The current MT5 account differs from this terminal's binding.")
-
-                def check_account():
-                    account, _ = self.active(executable, data_path)
-                    if current_account(account) != identity:
-                        raise TerminalError("account_mismatch", "The MT5 account changed during this read.")
-                    return account
-
-                self.check_process(executable, pid)
-                now = datetime.now(timezone.utc)
-                started = time.monotonic()
-                try:
-                    rows = read_history(self.api, now, check_account, since=since)
-                except HistoryReadError:
-                    # A terminal can finish loading history between the list and count calls.
-                    # Retry the complete set once, pinned to the original PID, account and range.
+            while True:
+                with self.connection(executable, original_pid) as pid:
+                    original_pid = pid
+                    account = check_account()
+                    anchor = account.balance, account.credit, account.currency
                     self.check_process(executable, pid)
+                    batch = next(pages)
                     check_account()
-                    if time.monotonic() - started >= 10:
-                        raise
-                    time.sleep(0.35)
                     self.check_process(executable, pid)
-                    check_account()
-                    rows = read_history(self.api, now, check_account, since=since)
-                history, totals = rows
-                specs = read_symbol_specs(self.api, history[0])
-                account = check_account()
-                self.check_process(executable, pid)
-            # SDK results are materialized. Release the one-process IPC lock
-            # before converting potentially large histories to report tables.
-            captured = now.timestamp()
-            try:
-                snapshot = snapshot_payload(account, *history, captured, since=since, specs=specs)
-            except (ValueError, OverflowError, OSError) as error:
-                raise HistoryReadError("conversion") from error
-            return "ready", {
-                "captured": int(captured),
-                "snapshot": snapshot | totals,
-            }
-        except TerminalError as error:
-            if error.code != "history_unavailable":
-                with self.health_lock:
-                    self.health.pop(Path(source.terminal), None)
-            return error.code, None
-        except (OSError, ValueError, OverflowError, RecursionError):
-            return "history_unavailable", None
+                # Never keep the SDK lock while encoding, sending, or waiting for a client.
+                yield batch
+                if "account" in batch:
+                    return
+                del batch
+        except TerminalError:
+            with self.health_lock:
+                self.health.pop(executable, None)
+            raise
+        finally:
+            pages.close()
 
 
 def open_windows_reader():

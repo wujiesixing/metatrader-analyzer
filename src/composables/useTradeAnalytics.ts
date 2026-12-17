@@ -1,10 +1,10 @@
 import { computed, ref, watch } from 'vue'
 import type { Ref } from 'vue'
 import { language, translate } from '../i18n.ts'
-import type { WorkspaceState, KpiItem, StrategyRule, Trade } from '../types/trading.ts'
+import type { WorkspaceState, KpiItem, ClassificationRule, Trade } from '../types/trading.ts'
 import { matchesExecution } from '../lib/analytics/slippage.ts'
 import { metrics, monthlyPnlHeatmap } from '../lib/analytics/statistics.ts'
-import { classifyWithRules } from '../lib/analytics/strategyRules.ts'
+import { createTradeClassifier } from '../lib/analytics/classificationRules.ts'
 import {
   collectInstrumentStrategyFacets,
   instrumentStrategyScope,
@@ -32,7 +32,7 @@ function compactFormatter(locale: string, options: Intl.NumberFormatOptions = {}
 export function useTradeAnalytics(
   state: WorkspaceState,
   preclassified: Readonly<Ref<boolean>> = ref(false),
-  globalRules: Readonly<Ref<readonly StrategyRule[]>> = ref([]),
+  globalRules: Readonly<Ref<readonly ClassificationRule[]>> = ref([]),
 ) {
   const {
     trades,
@@ -46,23 +46,21 @@ export function useTradeAnalytics(
     report,
   } = state
   // 账户组模式下每个成员已在聚合前按 分组 -> 成员 -> 全局 顺序归类完成。
-  function classify<T extends Trade>(trade: T): T {
-    return classifyWithRules(trade, rules.value, globalRules.value)
-  }
-  const resolved = computed(() => preclassified.value ? trades.value : trades.value.map(classify))
+  const classify = () => createTradeClassifier(rules.value, globalRules.value)
+  const resolved = computed(() => preclassified.value ? trades.value : trades.value.map(classify()))
   const resolvedOpen = computed(() => {
     const list = report.value?.openPositions ?? []
-    return preclassified.value ? list : list.map(classify)
+    return preclassified.value ? list : list.map(classify())
   })
   const strategies = computed(() =>
     [...new Set(resolved.value.map((t) => t.strategy))].sort(),
   )
   const symbols = computed(() =>
-    [...new Set(trades.value.map((t) => t.symbol))].sort(),
+    [...new Set(resolved.value.map((t) => t.symbol))].sort(),
   )
   const weekdaysByDay = computed(() => {
     const values = new Map<string, number>()
-    for (const trade of trades.value) {
+    for (const trade of resolved.value) {
       const day = trade.time.slice(0, 10)
       if (!values.has(day)) values.set(day, new Date(day).getUTCDay())
     }
@@ -173,7 +171,7 @@ export function useTradeAnalytics(
     },
     { flush: 'post' },
   )
-  const usesFilters = computed(() => page.value === 'analysis' || page.value === 'trades')
+  const usesFilters = computed(() => page.value === 'analysis' || page.value === 'trades' || page.value === 'quality')
   const activeTrades = computed(() => usesFilters.value ? filtered.value : resolved.value)
 
   /** 品种/策略/方向/星期/账户任一生效时，不能再走全账户账本曲线。 */
@@ -361,7 +359,7 @@ export function useTradeAnalytics(
     const scope = filters.value
     if (!keyword && !scope.orderKind && !scope.slippage) return orderedTrades.value
     return orderedTrades.value.filter((t) => matchesExecution(t, scope) && (!keyword ||
-      `${t.id} ${t.symbol} ${t.strategy} ${t.comment} ${t.sourceAccountName ?? ''}`.toLowerCase().includes(keyword)))
+      `${t.id} ${t.symbol} ${t.originalSymbol ?? ''} ${t.strategy} ${t.comment} ${t.sourceAccountName ?? ''}`.toLowerCase().includes(keyword)))
   })
   const pageCount = computed(() =>
     Math.max(1, Math.ceil(tableTrades.value.length / 20)),

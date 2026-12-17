@@ -24,6 +24,8 @@ const {
   groupRefreshProgress,
   cancelGroupRefresh,
   lastRefresh,
+  historyFromOtherRoute,
+  loadingHistory,
   lastFullRefresh,
   activeLiveTimestamp,
   activeRefreshError,
@@ -116,10 +118,13 @@ const showStatusPanel = computed(() =>
       </template>
       <template v-else>
         <template v-if="refreshingTerminal">{{ translate('正在更新交易历史数据…') }}</template>
+        <template v-else-if="loadingHistory">{{ translate('正在读取本地历史…') }}</template>
+        <template v-else-if="historyFromOtherRoute">{{ translate('已显示其他连接保存的历史，更新后将使用本组连接。') }}</template>
+        <template v-else-if="lastRefresh && !isGroupView && !trades.length">{{ translate('交易历史已同步 · 0 笔') }}</template>
         <template v-else-if="lastRefresh">
           {{ translate('交易历史数据 {time}', { time: lastRefresh.toLocaleTimeString(timeLocale) }) }}
         </template>
-        <template v-else>{{ translate('交易历史数据 —') }}</template>
+        <template v-else>{{ translate('交易历史尚未同步') }}</template>
         <button
           type="button"
           class="inline-refresh-btn"

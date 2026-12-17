@@ -6,7 +6,9 @@ export const pageRouteSegments: Record<PageId, string> = {
   funds: 'funds',
   analysis: 'analysis',
   correlation: 'correlation',
+  quality: 'execution-quality',
   strategies: 'strategies',
+  symbols: 'symbols',
   settings: 'settings',
 }
 
@@ -17,7 +19,9 @@ const segmentToPage = new Map<string, PageId>([
   ['funds', 'funds'],
   ['analysis', 'analysis'],
   ['correlation', 'correlation'],
+  ['execution-quality', 'quality'],
   ['strategies', 'strategies'],
+  ['symbols', 'symbols'],
   ['settings', 'settings'],
 ])
 

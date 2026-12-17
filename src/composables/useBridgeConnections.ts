@@ -36,9 +36,14 @@ export interface BridgeRoster {
   sources: BridgeTerminal[]
   pending: BridgeTerminalHealth[]
   requestedAt: number
+  complete: boolean
+  rosterRevision: string
+  baseRosterRevision?: string
+  removedAccountIds?: string[]
 }
 
-interface TerminalIssue extends BridgeTerminalHealth {
+interface TerminalIssue extends Omit<BridgeTerminalHealth, 'status'> {
+  status: BridgeTerminalStatus | 'mt4_reader_outdated'
   accountLabel: string
 }
 
@@ -84,6 +89,11 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
   const terminalHealthMap = reactive(new Map<string, { bridgeId: string; byId: Map<string, BridgeTerminalStatus> }>())
   const connectionIssues = reactive(new Map<string, ConnectionIssue>())
   const bridgeVersions = reactive(new Map<string, { bridgeId: string; version: string }>())
+  const rosterBases = new Map<string, string>()
+  function confirmRoster(profile: BridgeProfile, revision?: string) {
+    if (revision) rosterBases.set(profile.address + '|' + profile.bridgeId, revision)
+    else rosterBases.delete(profile.address + '|' + profile.bridgeId)
+  }
   const pendingRosters = new Map<string, { session: BridgeSession; request: Promise<BridgeRoster> }>()
 
   function readProfiles(): SavedProfile[] | undefined {
@@ -182,7 +192,10 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     const byId = new Map(sources.map((source) => [source.id, source.status]))
     const terminals: TerminalIssue[] = []
     function record(row: BridgeTerminalHealth, accountLabel: string) {
-      const { id, status, checkedAt, platform, readerVersion, readerOutdated } = row
+      const { id, checkedAt, platform, readerVersion, readerOutdated } = row
+      // An old reader can publish a live balance but cannot serve v2 history.
+      const status = row.status === 'ready' && platform === 'mt4' && readerOutdated
+        ? 'mt4_reader_outdated' : row.status
       if (status === 'ready') return
       if (status === 'checking') {
         const last = previous?.bridgeId === bridgeId && previous.terminals.find((item) =>
@@ -225,15 +238,16 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     const entered = pairingCode.trim()
     const token = entered || previous?.token || ''
     try {
-      const { bridgeId, bridgeVersion, sources, pending } = previous && !entered
+      const result = previous && !entered
         ? { bridgeId: previous.bridgeId, ...await roster({ address, bridgeId: previous.bridgeId }) }
         : await listBridgeTerminals(address, token)
+      const { bridgeId, bridgeVersion, sources, pending } = result
       const profile = { address, bridgeId }
       sessions.set(address, { bridgeId, token })
       updateProfile(address, () => ({ ...profile, rememberPairingCode, pairingCode: rememberPairingCode ? token : undefined }))
       recordBridgeVersion(profile, bridgeVersion)
       saveTerminalIssues(profile, { sources, pending })
-      return { profile, bridgeVersion, sources, pending }
+      return { profile, ...result }
     } catch (error) {
       if (previous?.token === token && error instanceof BridgeError && error.code === 'remote_key_invalid') {
         discardCode(address, previous)
@@ -352,7 +366,7 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     const pending = pendingRosters.get(address)
     if (pending?.session.bridgeId === bridgeId && pending.session.token === session.token) return pending.request
     const requestedAt = performance.now()
-    const request = listBridgeTerminals(address, session.token).then((result) => {
+    const request = listBridgeTerminals(address, session.token, rosterBases.get(address + '|' + bridgeId)).then((result) => {
       if (result.bridgeId !== bridgeId) {
         discardCode(address, session)
         recordConnectionIssue(profile, 'bridge_identity_changed')
@@ -363,13 +377,10 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
         recordBridgeVersion(profile, result.bridgeVersion)
         saveTerminalIssues(profile, result)
       }
-      return {
-        bridgeVersion: result.bridgeVersion,
-        sources: result.sources,
-        pending: result.pending,
-        requestedAt,
-      }
+      else throw new BridgeError(bridgeStatus('bridge_cancelled'), 'bridge_cancelled')
+      return { ...result, requestedAt }
     }).catch((error) => {
+      if (sessionFor(address)?.token !== session.token || sessionFor(address)?.bridgeId !== bridgeId) throw error
       const code = error instanceof BridgeError && error.code ? error.code : 'bridge_unavailable'
       if (code === 'remote_key_invalid') discardCode(address, session)
       if (profiles.value.some((item) => item.address === address && item.bridgeId === bridgeId)) {
@@ -411,7 +422,7 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
   async function snapshot(
     profile: BridgeProfile,
     sourceId: string,
-    options: { ifNoneMatch?: string; since?: number } = {},
+    options: Parameters<typeof readBridgeSnapshot>[3] = {},
   ) {
     const session = sessionFor(profile.address)
     if (!session || session.bridgeId !== profile.bridgeId) {
@@ -419,10 +430,10 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     }
     try {
       const result = await readBridgeSnapshot(profile, sourceId, session.token, options)
-      if (sessionFor(profile.address)?.token === session.token) {
+      if (sessionFor(profile.address)?.token === session.token && sessionFor(profile.address)?.bridgeId === profile.bridgeId) {
         connectionIssues.delete(profile.address)
         recordBridgeVersion(profile, result.bridgeVersion)
-      }
+      } else throw new BridgeError(bridgeStatus('bridge_cancelled'), 'bridge_cancelled')
       return result
     } catch (error) {
       if (sessionFor(profile.address)?.token === session.token && isConnectionFailure(error)) {
@@ -447,6 +458,7 @@ export function useBridgeConnections(storage?: StorageAdapter | null) {
     allAlerts,
     outdatedBridges,
     roster,
+    confirmRoster,
     checkAllConnections,
     snapshot,
   }

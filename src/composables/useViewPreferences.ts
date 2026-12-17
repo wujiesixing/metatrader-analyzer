@@ -25,6 +25,7 @@ export interface FundsFilters {
 export type PerformanceSplitMode = 'none' | 'account' | 'strategy' | 'symbol'
 
 export interface EntityViewPreferences {
+  quality: TradeFilters
   analysis: {
     filters: TradeFilters
     drawdown: boolean
@@ -88,6 +89,7 @@ export function emptyCorrelationFilters(): CorrelationFilters {
 
 export function defaultEntityPreferences(): EntityViewPreferences {
   return {
+    quality: emptyTradeFilters(),
     analysis: {
       filters: emptyTradeFilters(),
       drawdown: false,
@@ -189,6 +191,7 @@ function parseEntityPreferences(value: unknown): EntityViewPreferences | null {
   const splitAccounts = !splitStrategies && !splitSymbols && analysisRaw.splitAccounts === true
 
   return {
+    quality: parseTradeFilters(value.quality),
     analysis: {
       filters: parseTradeFilters(analysisRaw.filters),
       drawdown: analysisRaw.drawdown === true,
@@ -284,9 +287,11 @@ export function useViewPreferences(
     set: (value) => { current.value.trades.filters = value },
   })
   const filters = computed<TradeFilters>({
-    get: () => page.value === 'trades' ? current.value.trades.filters : current.value.analysis.filters,
+    get: () => page.value === 'quality' ? current.value.quality
+      : page.value === 'trades' ? current.value.trades.filters : current.value.analysis.filters,
     set: (value) => {
-      if (page.value === 'trades') current.value.trades.filters = value
+      if (page.value === 'quality') current.value.quality = value
+      else if (page.value === 'trades') current.value.trades.filters = value
       else current.value.analysis.filters = value
     },
   })
@@ -371,8 +376,7 @@ export function useViewPreferences(
   })
 
   function resetCurrentTradeFilters() {
-    if (page.value === 'trades') current.value.trades.filters = emptyTradeFilters()
-    else current.value.analysis.filters = emptyTradeFilters()
+    filters.value = emptyTradeFilters()
   }
   function resetFundsFilters() {
     current.value.funds = emptyFundsFilters()

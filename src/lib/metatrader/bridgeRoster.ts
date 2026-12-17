@@ -28,7 +28,7 @@ export function bindRoute(previous: SavedBridgeSource | undefined, route: Bridge
     const primary = previous.address === route.address
     const current = primary ? previous : previous.otherRoutes?.find((item) => item.address === route.address)
     if ((primary || !prefer) && current?.bridgeId === route.bridgeId && current.sourceId === route.sourceId &&
-        current.terminalOrder === route.terminalOrder) return previous
+        current.bindingRevision === route.bindingRevision && current.terminalOrder === route.terminalOrder) return previous
     // Polling a second bridge must not change the primary route or its history validators.
     if (!primary && !prefer) {
       const others = (previous.otherRoutes ?? []).filter((item) => item.address !== route.address)
@@ -37,7 +37,8 @@ export function bindRoute(previous: SavedBridgeSource | undefined, route: Bridge
   }
   const others = routes(previous).filter((item) => item.address !== route.address)
   const same = previous && !previous.detached && previous.address === route.address &&
-    previous.bridgeId === route.bridgeId && previous.sourceId === route.sourceId
+    previous.bridgeId === route.bridgeId && previous.sourceId === route.sourceId &&
+    previous.bindingRevision === route.bindingRevision
   // Never send a validator or request a delta from a different terminal.
   return {
     ...(same ? previous : { captured: previous?.captured }),
@@ -50,6 +51,7 @@ export function reconcileRoster(
   profile: BridgeProfile,
   sources: readonly BridgeTerminal[],
   accounts: Iterable<LocalAccount>,
+  confirmedRemovals?: ReadonlySet<string>,
 ) {
   const terminals = new Map<string, { terminal: BridgeTerminal; order: number }>()
   // The bridge resolves terminal selection, including offline members and duplicate logins.
@@ -58,6 +60,7 @@ export function reconcileRoster(
     terminals.set(id, { terminal, order })
   })
 
+  const retained = new Map<string, number>()
   const previousIds = new Set<string>()
   const removed: LocalAccount[] = []
   for (const item of accounts) {
@@ -68,6 +71,10 @@ export function reconcileRoster(
     if (!old) continue
     previousIds.add(item.id)
     if (terminals.has(item.id)) continue
+    if (confirmedRemovals && old.bridgeId === profile.bridgeId && !confirmedRemovals.has(old.sourceId)) {
+      retained.set(item.id, old.terminalOrder ?? Number.MAX_SAFE_INTEGER)
+      continue
+    }
     const [next, ...others] = active.filter((route) => route.address !== profile.address)
     const bridgeSource: SavedBridgeSource = next
       ? {
@@ -77,7 +84,11 @@ export function reconcileRoster(
       : { ...old, terminalOrder: undefined, detached: true, captured: source.captured }
     removed.push({ ...item, bridgeSource })
   }
-  const memberIds = [...terminals.keys()]
+  const memberIds = [...terminals.keys(), ...retained.keys()]
+  if (retained.size) {
+    const orderOf = (id: string) => retained.get(id) ?? terminals.get(id)!.order
+    memberIds.sort((a, b) => orderOf(a) - orderOf(b))
+  }
   const added = memberIds.filter((id) => !previousIds.has(id)).length
   return { terminals, memberIds, previousIds, removed, added }
 }

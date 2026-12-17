@@ -19,7 +19,7 @@ import { translate } from '../../i18n.ts'
     <dl>
       <div>
         <dt>{{ translate('浏览器存储') }}</dt>
-        <dd>{{ translate('Excel 和 HTML 报表在本机解析。交易历史和策略设置保存在当前浏览器的站点数据中。') }}</dd>
+        <dd>{{ translate('Excel 和 HTML 报表在本机解析。交易历史、策略规则和品种规则保存在当前浏览器的站点数据中。') }}</dd>
       </div>
       <div>
         <dt>MetaTrader Analyzer Bridge</dt>

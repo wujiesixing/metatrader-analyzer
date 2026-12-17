@@ -1,12 +1,17 @@
-import { cloneRule } from '../analytics/strategyRules.ts'
-import type { AccountGroup, StrategyRule } from '../../types/trading.ts'
+import { cloneRule } from '../analytics/classificationRules.ts'
+import type { AccountGroup, ClassificationRule } from '../../types/trading.ts'
 import { isRecord, isRule } from '../workspaceValidation.ts'
 import { copyBridgeRoute, readAccount, readGroup, type LocalAccount } from './localAccounts.ts'
+
+function backupRoute(route: Parameters<typeof copyBridgeRoute>[0]) {
+  const { bindingRevision: _revision, ...saved } = copyBridgeRoute(route)
+  return saved
+}
 
 export interface AccountBackup {
   accounts: LocalAccount[]
   groups: AccountGroup[]
-  globalRules: StrategyRule[]
+  globalRules: ClassificationRule[]
   activeId: string
 }
 
@@ -19,9 +24,9 @@ export function sanitizeAccountForBackup(account: LocalAccount): LocalAccount {
     ...(bridgeSource
       ? {
           bridgeSource: {
-            ...copyBridgeRoute(bridgeSource),
+            ...backupRoute(bridgeSource),
             ...(bridgeSource.detached ? { detached: true } : {}),
-            ...(bridgeSource.otherRoutes ? { otherRoutes: bridgeSource.otherRoutes.map(copyBridgeRoute) } : {}),
+            ...(bridgeSource.otherRoutes ? { otherRoutes: bridgeSource.otherRoutes.map(backupRoute) } : {}),
             ...(bridgeSource.captured !== undefined ? { captured: bridgeSource.captured } : {}),
           },
         }
@@ -61,7 +66,7 @@ export function readAccountBackup(value: unknown): AccountBackup | null {
     }
   }
 
-  const globalRules: StrategyRule[] = []
+  const globalRules: ClassificationRule[] = []
   if (value.version === 4 && value.globalRules !== undefined) {
     if (!Array.isArray(value.globalRules) || !value.globalRules.every(isRule)) return null
     for (const rule of value.globalRules) {

@@ -15,7 +15,8 @@ import type {
   WorkspaceState,
   WorkspaceOptions,
   PageId,
-  StrategyRule,
+  RuleKind,
+  ClassificationRule,
   Trade,
   LedgerRecord,
   MetaTraderPlatform,
@@ -25,16 +26,8 @@ import {
   aggregateAccountGroup,
   hasMemberNewActivity,
 } from '../lib/analytics/groupAggregation.ts'
-import {
-  extractRawSnapshot,
-  fullSyncDue,
-  historyNarrowed,
-  mergeDeltaSnapshot,
-  nextDeltaSince,
-  verifyDeltaReconciliation,
-  type RawBridgeSnapshot,
-} from '../lib/reports/snapshotMerge.ts'
-import { snapshotVersion } from '../lib/reports/bridgeSnapshot.ts'
+import { fullSyncDue } from '../lib/reports/snapshotMerge.ts'
+import { processSync } from '../lib/reports/processSync.ts'
 import { isCurrency, isRecord } from '../lib/workspaceValidation.ts'
 import type { DimensionStatExportRow } from '../lib/reports/importer.ts'
 import { pageToPath, parsePageFromPath } from '../lib/router.ts'
@@ -71,8 +64,8 @@ import {
   hasAccountData,
   useAccountLibrary,
 } from './useAccountLibrary.ts'
-import { collectAssignments } from '../lib/analytics/strategyRules.ts'
-import { useStrategyRules } from './useStrategyRules.ts'
+import { collectAssignments, ruleKind, sameRuleName } from '../lib/analytics/classificationRules.ts'
+import { useRuleEditor } from './useRuleEditor.ts'
 import { useTradeAnalytics } from './useTradeAnalytics.ts'
 import { useChartOptions } from './useChartOptions.ts'
 import { useViewPreferences } from './useViewPreferences.ts'
@@ -162,6 +155,7 @@ export function createTradeWorkspace({
 
   const library = useAccountLibrary(storage, notify)
   const bridgeConnections = useBridgeConnections(storage)
+  const liveByRoute = new Map<string, LiveAccountSnapshot>()
   const liveAccounts = reactive(new Map<string, LiveAccountSnapshot>())
   const lastLiveRefresh = ref<Date | undefined>(undefined)
   const lastStatusRefresh = ref<Date | undefined>(undefined)
@@ -169,6 +163,8 @@ export function createTradeWorkspace({
   const refreshingHistoryIds = reactive(new Set<string>())
   const groupRefreshProgress = ref<GroupRefreshProgress | null>(null)
   let groupRefreshCancelled = false
+  let groupController: AbortController | undefined
+  const activeRequests = new Set<AbortController>()
 
   const bridgeUpdateNoticeEnabled = ref(true)
   const accountAutoRefreshEnabled = ref(true)
@@ -255,15 +251,22 @@ export function createTradeWorkspace({
       .map((id) => library.accounts.get(id))
       .filter((item): item is LocalAccount => Boolean(item && canJoinGroup(item)))
   })
-  const globalRules = computed<StrategyRule[]>({
+  const globalRules = computed<ClassificationRule[]>({
     get: () => library.globalRules.value,
     set: (value) => { void library.saveGlobalRules(value) },
   })
-  const groupAggregation = computed(() =>
-    activeGroup.value
-      ? aggregateAccountGroup(activeGroup.value, activeGroupMembers.value, liveAccounts, library.globalRules.value)
-      : null,
-  )
+  // Live balances change every minute. Reuse the expensive history projection
+  // until the member data or rules change, and merge once per group read.
+  const groupHistory = computed<ReturnType<typeof aggregateAccountGroup> | null>((previous) => {
+    const group = activeGroup.value
+    if (!group) return null
+    if (groupRefreshProgress.value?.groupId === group.id && previous?.group === group) return previous
+    return aggregateAccountGroup(group, activeGroupMembers.value, new Map(), library.globalRules.value)
+  })
+  const groupAggregation = computed(() => {
+    const history = groupHistory.value
+    return history ? aggregateAccountGroup(history.group, history.members, liveAccounts, [], history) : null
+  })
 
   const singleSourceMode = library.field('sourceMode'),
     singleReport = library.field('report'),
@@ -384,6 +387,11 @@ export function createTradeWorkspace({
     if (groupAggregation.value) return groupAggregation.value.hasAnyNewActivity
     return hasMemberNewActivity(library.active.value, activeLiveAccount.value)
   })
+  const historyFromOtherRoute = computed(() => {
+    const address = activeGroup.value?.bridgeAddress
+    return Boolean(address && groupLinkedMembers.value.some(item =>
+      item.bridgeSource?.captured && item.bridgeSource.address !== address))
+  })
   const lastRefresh = computed(() => {
     if (isGroupView.value) {
       const timestamps = groupLinkedMembers.value
@@ -396,6 +404,7 @@ export function createTradeWorkspace({
   })
   const lastFullRefresh = computed(() => {
     const members = isGroupView.value ? groupLinkedMembers.value : [library.active.value]
+    if (historyFromOtherRoute.value) return undefined
     const times = members.map((member) => member.bridgeSource?.lastFullSync ?? 0)
     const oldest = times.length ? Math.min(...times) : 0
     return oldest ? new Date(oldest) : undefined
@@ -420,7 +429,16 @@ export function createTradeWorkspace({
   })
   const statusIssue = ref<{ key: string; code: string }>()
   const activeStatusCode = computed(() => statusIssue.value?.key === activeStatusKey.value ? statusIssue.value.code : undefined)
-  let lastAutoCycleAt = 0
+  const lastRosterCheck = new Map<string, number>()
+  const historyAttempts = new Map<string, number>()
+  function historyDue(item: LocalAccount, onlyAddress?: string) {
+    const route = readRoutes(item, onlyAddress).find(bridgeConnections.isConnected)
+    if (!route) return false
+    const source = bindRoute(item.bridgeSource, route)
+    const last = Math.max(source.lastSync ?? 0, historyAttempts.get(bridgeRouteKey(route)) ?? 0)
+    const elapsed = Date.now() - last
+    return !last || elapsed < 0 || elapsed + 100 >= historyRefreshMinutes.value * 60_000
+  }
 
   const activeBridgeWarning = computed(() => {
     if (!activeStatusKey.value) return ''
@@ -506,8 +524,8 @@ export function createTradeWorkspace({
   function formatAccountDetail(item: LocalAccount, includeOrigin = false) {
     const { workspace, identity, bridgeSource } = item
     const hasData = hasAccountData(item)
-    const backtest = backtestLabel(workspace.report)
-    const platform = workspace.report?.platform ?? identity?.platform
+    const backtest = backtestLabel(item.deferred ?? workspace.report)
+    const platform = item.deferred?.platform ?? workspace.report?.platform ?? identity?.platform
     return [
       includeOrigin && backtest,
       includeOrigin && !bridgeSource && translate('导入的报告'),
@@ -533,8 +551,9 @@ export function createTradeWorkspace({
       .map((item) => {
         const { workspace, bridgeSource } = item
         const hasData = hasAccountData(item)
-        const action = !bridgeSource || bridgeSource.detached ? 'delete' : hasData ? 'clear' : 'forget'
-        const backtest = backtestLabel(workspace.report)
+        const action = !bridgeSource || bridgeSource.detached ? 'delete'
+          : hasData ? 'clear' : 'forget'
+        const backtest = backtestLabel(item.deferred ?? workspace.report)
         return {
           id: item.id,
           name: savedAccountName(item),
@@ -548,7 +567,7 @@ export function createTradeWorkspace({
           groupNames: groupsByAccount.get(item.id) ?? [],
           currency: liveAccounts.get(item.id)?.currency || workspace.report?.currency || workspace.currency,
           statusTone: terminalStatusTone(item),
-          count: workspace.trades.length,
+          count: item.deferred?.count ?? workspace.trades.length,
           current: item.id === library.activeId.value,
         }
       })
@@ -581,7 +600,7 @@ export function createTradeWorkspace({
         bridgeAddress: group.bridgeAddress,
         detail,
         statusTone,
-        count: members.reduce((sum, m) => sum + m.workspace.trades.length, 0),
+        count: members.reduce((sum, m) => sum + (m.deferred?.count ?? m.workspace.trades.length), 0),
         current: group.id === library.activeId.value,
         createdAt: group.createdAt,
       }
@@ -654,19 +673,26 @@ export function createTradeWorkspace({
       current: group.id === library.activeId.value,
     })))
 
+  watch([page, library.ready], async ([selected, ready]) => {
+    if (!ready || !['strategies', 'symbols'].includes(selected)) return
+    try { await library.ensureAll() } catch { notify(translate('无法读取本地历史，请刷新页面。')) }
+  }, { immediate: true })
+  const currentRuleKind = computed<RuleKind>(() => page.value === 'symbols' ? 'symbol' : 'strategy')
+  const matchesRulePage = (rule: ClassificationRule) => ruleKind(rule) === currentRuleKind.value
   const ruleTables = computed(() => {
     const currentId = library.activeId.value
     const rows = collectAssignments([...archivedGroups.value, ...archivedAccounts.value])
+      .filter((row) => matchesRulePage(row.rule))
     return {
       current: [
         ...rows.filter((row) => row.ids.includes(currentId)),
-        ...globalRules.value.map((rule) => ({ ids: ['global'], rule })),
+        ...globalRules.value.filter(matchesRulePage).map((rule) => ({ ids: ['global'], rule })),
       ],
       other: rows.filter((row) => !row.ids.includes(currentId)),
     }
   })
-  const strategyRules = useStrategyRules(library, busy, refreshingHistoryIds, notify, confirm)
-  const { ruleName, cancelEditRule } = strategyRules
+  const ruleEditor = useRuleEditor(library, currentRuleKind, busy, refreshingHistoryIds, notify, confirm)
+  const { ruleName, cancelEditRule, symbolRules } = ruleEditor
 
   const state: WorkspaceState = {
     sourceMode,
@@ -705,8 +731,12 @@ export function createTradeWorkspace({
   // --- 可配置自动轮询调度（账户数据默认 60s 最小 30s；交易历史数据默认 10m 最小 1m） ---
   async function runAutoRefreshCycle() {
     if (!library.ready.value || refreshingLive.value) return
-    lastAutoCycleAt = Date.now()
-    await checkTerminalStatus()
+    const now = Date.now()
+    const due = new Set(bridgeConnections.profiles.value.filter(({ address }) => {
+      const last = lastRosterCheck.get(address)
+      return !last || last > now || now - last + 100 >= accountRefreshSeconds.value * 1000
+    }).map(item => item.address))
+    if (due.size) await checkTerminalStatus(false, due)
   }
 
   if (getCurrentScope()) {
@@ -723,20 +753,13 @@ export function createTradeWorkspace({
     browserWindow?.addEventListener('vite:preloadError', onPreloadError)
     browserWindow?.addEventListener('popstate', onPopState)
 
-    function checkOnFocusOrSwitch() {
-      if (!accountAutoRefreshEnabled.value || document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
-      if (Date.now() - lastAutoCycleAt < 5_000) return
-      if (lastAutoCycleAt && canRefreshTerminal.value) {
-        lastAutoCycleAt = Date.now()
-        void refreshLiveAccount()
-      } else void runAutoRefreshCycle()
+    async function checkOnFocusOrSwitch() {
+      if (document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value || busy.value) return
+      if (accountAutoRefreshEnabled.value) await runAutoRefreshCycle()
+      if (historyAutoRefreshEnabled.value && !refreshingTerminal.value && canRefreshTerminal.value &&
+          connectedInTab.value && !activeBridgeWarning.value) await refreshTerminal(true, true)
     }
-    function onVisibilityChange() {
-      if (!accountAutoRefreshEnabled.value || document.visibilityState !== 'visible' || terminalOpen.value || uploadOpen.value) return
-      if (Date.now() - lastAutoCycleAt >= Math.min(15_000, accountRefreshSeconds.value * 1000)) {
-        void runAutoRefreshCycle()
-      }
-    }
+    function onVisibilityChange() { void checkOnFocusOrSwitch() }
 
     let accountTimer: ReturnType<typeof setInterval> | undefined
     let historyTimer: ReturnType<typeof setInterval> | undefined
@@ -773,7 +796,7 @@ export function createTradeWorkspace({
             !refreshingTerminal.value &&
             !activeBridgeWarning.value
           ) {
-            void refreshTerminal(true)
+            void refreshTerminal(true, true)
           }
         }, ms)
       }, { immediate: true })
@@ -782,6 +805,8 @@ export function createTradeWorkspace({
 
     onScopeDispose(() => {
       clearTimeout(noticeTimer)
+      groupController?.abort()
+      for (const controller of activeRequests) controller.abort()
       clearInterval(accountTimer)
       clearInterval(historyTimer)
       if (visible) document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -866,6 +891,21 @@ export function createTradeWorkspace({
     cancelEditRule()
     currentPage.value = 1
   }
+  function forgetRoute(route: SavedBridgeSource) {
+    const key = bridgeRouteKey(route)
+    liveByRoute.delete(key)
+    historyAttempts.delete(key)
+  }
+  function selectLiveSources() {
+    for (const item of library.accounts.values()) {
+      const group = activeGroup.value
+      const choices = readRoutes(item, group?.accountIds.includes(item.id) ? group.bridgeAddress : undefined)
+      const live = choices.map(route => liveByRoute.get(bridgeRouteKey(route))).find(Boolean)
+      if (live) liveAccounts.set(item.id, live)
+      else liveAccounts.delete(item.id)
+    }
+  }
+  watch(() => [library.activeId.value, activeGroup.value?.bridgeAddress], selectLiveSources)
   function applyRosterLiveAccounts(profile: BridgeProfile, sources: readonly BridgeTerminal[], winners?: Map<string, string>) {
     let updated = false
     for (const terminal of sources) {
@@ -877,6 +917,7 @@ export function createTradeWorkspace({
       })
       const saved = library.accounts.get(id)
       if (!saved) continue
+      liveByRoute.set(bridgeRouteKey({ ...profile, sourceId: terminal.id, platform: terminal.platform }), terminal.account)
       const group = activeGroup.value
       const choices = readRoutes(saved, group?.accountIds.includes(id) ? group.bridgeAddress : undefined)
       const index = choices.findIndex((route) => route.address === profile.address &&
@@ -893,7 +934,20 @@ export function createTradeWorkspace({
   }
 
   async function switchAccount(id: string) {
-    if (busy.value || !library.select(id)) return
+    if (busy.value || library.activeId.value === id) return
+    busy.value = true
+    try {
+      if (library.accounts.get(id)?.deferred || library.groups.get(id)?.accountIds.some(key => library.accounts.get(key)?.deferred)) {
+        await library.ensureHistory(id)
+      }
+      if (!library.select(id)) return
+    } catch {
+      notify(translate('无法读取本地历史，请刷新页面。'))
+      return
+    } finally {
+      busy.value = false
+    }
+    selectLiveSources()
     resetAccountView()
     mobile.value = false
   }
@@ -957,91 +1011,79 @@ export function createTradeWorkspace({
     }
   }
 
-  async function bridgeAccount(target: LocalAccount, previous: SavedBridgeSource, automatic: boolean) {
-    const loaded = await loadReportImporter()
-    if (!loaded) return
-    const importer = loaded
+  type HistoryRead = 'automatic' | 'manual'
+  function bridgeRouteKey(source: SavedBridgeSource) {
+    return JSON.stringify([source.address, source.bridgeId, source.sourceId])
+  }
+  async function bridgeAccount(target: LocalAccount, previous: SavedBridgeSource, mode: HistoryRead, signal?: AbortSignal) {
+    const importer = await loadReportImporter()
+    if (!importer) return
     const cached = library.rawSnapshots.get(target.id)
-    const since = automatic && !fullSyncDue(previous.lastFullSync) ? nextDeltaSince(cached) : undefined
-    const ifNoneMatch = cached && previous.lastFullSync && previous.snapshotSince === since
-      ? previous.snapshotEtag : undefined
+    const cursor = cached && previous.syncCursor
+    const full = mode === 'manual' || !cursor || fullSyncDue(previous.lastFullSync)
     const invalid = () => new Error(translate('MetaTrader Analyzer Bridge 返回的交易数据不完整，请重新读取。'))
-    const checkTime = (captured?: number) => {
-      if (captured !== undefined && captured < (previous.captured ?? 0)) {
-        throw new Error(translate('桥接快照比当前保存的数据更早。'))
-      }
-    }
-
-    async function request(start?: number, tag?: string) {
-      const result = await bridgeConnections.snapshot(previous, previous.sourceId, { since: start, ifNoneMatch: tag })
-      if (result.notModified) {
-        if (!tag || result.etag !== tag || !result.captured) throw invalid()
-        checkTime(result.captured)
-      } else {
-        if (result.snapshot.version !== snapshotVersion) {
-          throw new Error(translate('请更新 MetaTrader Analyzer Bridge，使版本与网页匹配。'))
-        }
-        const { account } = result.snapshot
-        const { platform, captured } = result.binding
-        if (!isRecord(account) || typeof account.login !== 'string' || typeof account.server !== 'string' ||
-            platform !== previous.platform || terminalAccountId({ platform, login: account.login, server: account.server }) !== target.id) {
-          throw new BridgeError(bridgeStatus('account_mismatch'), 'account_mismatch')
-        }
-        checkTime(captured)
-      }
-      return result
-    }
-
-    function source(captured: number | undefined, etag: string | undefined, start?: number): SavedBridgeSource {
-      return {
-        ...previous, captured, snapshotEtag: etag, snapshotSince: start,
-        lastFullSync: start === undefined ? Date.now() : previous.lastFullSync,
-        historyCount: liveAccounts.get(target.id)?.watermark?.historyCount,
-      }
-    }
-
-    let response = await request(since, ifNoneMatch)
-    if (response.notModified) {
-      const bridgeSource = source(response.captured ?? previous.captured, response.etag, since)
-      return { notModified: true as const, account: { ...target, bridgeSource } }
-    }
-
-    function parse(snapshot: Record<string, unknown>, binding: SavedBridgeSource, raw: RawBridgeSnapshot) {
-      const parsed = importer.importTerminalSnapshot(snapshot)
-      const account = accountFromImport(parsed, binding.platform.toUpperCase(), importer, binding)
-      if (account.id !== target.id) throw invalid()
-      raw.periodStart = account.workspace.report?.periodStart
-      return { notModified: false as const, account, rawSnapshot: raw }
-    }
-
-    if (since !== undefined && cached && response.snapshot.mode !== 'full') {
+    let earliest = cursor ? previous.captured ?? 0 : 0
+    for (let attempt = 0; attempt < 2; attempt++) {
+      signal?.throwIfAborted()
+      const requestCursor = attempt ? undefined : cursor
+      const forceFull = full || attempt > 0
+      let result
       try {
-        const merged = mergeDeltaSnapshot(cached, response.snapshot)
-        if (merged) {
-          const binding = source(response.binding.captured, response.etag, since)
-          const result = parse(merged.merged, binding, merged.nextRaw)
-          const report = result.account.workspace.report
-          if (report && verifyDeltaReconciliation(cached, report)) return result
-        }
-      } catch {
-        // Only an invalid delta is retried. Identity, transport and clock errors are checked outside this block.
+        result = await bridgeConnections.snapshot(previous, previous.sourceId, {
+          cursor: requestCursor, full: forceFull, retry: attempt > 0, signal,
+        })
+      } catch (err) {
+        if (!attempt && !signal?.aborted && err instanceof BridgeError && err.retryFull) continue
+        throw err
       }
-      const deltaCaptured = response.binding.captured
-      response = await request()
-      if (response.notModified || response.binding.captured < deltaCaptured) throw invalid()
+      const { snapshot, binding: { platform, captured }, verifiedScope, bindingRevision, nextCursor } = result
+      const account = snapshot.account
+      if (!isRecord(account) || typeof account.login !== 'string' || typeof account.server !== 'string' ||
+          platform !== previous.platform || terminalAccountId({ platform, login: account.login, server: account.server }) !== target.id) {
+        throw new BridgeError(bridgeStatus('account_mismatch'), 'account_mismatch')
+      }
+      if (!captured || !nextCursor || (forceFull && verifiedScope !== 'full')) throw invalid()
+      if (captured < earliest) throw new Error(translate('桥接快照比当前保存的数据更早。'))
+      earliest = captured
+      const oldCurrency = target.workspace.report?.currency
+      if (oldCurrency && account.currency !== oldCurrency) throw invalid()
+      const reusable = requestCursor && previous.bindingRevision === bindingRevision && cached
+      if (!reusable && (snapshot.mode !== 'full' || snapshot.positionsUnchanged)) throw invalid()
+      const now = Date.now()
+      const bridgeSource: SavedBridgeSource = {
+        ...previous, captured, bindingRevision, syncCursor: nextCursor, lastSync: now,
+        lastFullSync: verifiedScope === 'full' ? now : previous.lastFullSync,
+        historyCount: liveByRoute.get(bridgeRouteKey(previous))?.watermark?.historyCount,
+      }
+      if (reusable && snapshot.historyUnchanged && snapshot.positionsUnchanged &&
+          reusable.balance === account.balance && reusable.credit === account.credit && reusable.currency === account.currency &&
+          (reusable.platform === 'mt5'
+            ? snapshot.ordersTotal === reusable.orders.length && snapshot.dealsTotal === reusable.deals.length
+            : snapshot.closedTotal === reusable.closedOrders.length && snapshot.historyTotal === reusable.historyTotal)) {
+        return { notModified: true as const, account: { ...target, bridgeSource } }
+      }
+      const canRetry = !attempt && requestCursor && (snapshot.mode === 'delta' || snapshot.positionsUnchanged)
+      let prepared
+      try {
+        prepared = await processSync({ snapshot, base: cached }, signal)
+      } catch (err) {
+        if (canRetry && !signal?.aborted) continue
+        throw err
+      }
+      signal?.throwIfAborted()
+      if (!prepared && canRetry) continue
+      if (!prepared) throw invalid()
+      const narrowError = () => new Error(translate('终端返回的历史范围缩小，已保留原数据。请在终端选择全部历史后重试。'))
+      if (prepared.narrowed) throw narrowError()
+      const item = accountFromImport(prepared.parsed, platform.toUpperCase(), importer, bridgeSource)
+      if (item.id !== target.id) throw invalid()
+      const before = target.workspace
+      const after = item.workspace
+      if (!cached && (after.trades.length < before.trades.length ||
+          (after.report?.cashflows.length ?? 0) < (before.report?.cashflows.length ?? 0))) throw narrowError()
+      return { notModified: false as const, account: item, rawSnapshot: prepared.raw }
     }
-    const raw = extractRawSnapshot(response.snapshot)
-    if (!raw) throw invalid()
-    const full = parse(response.snapshot, source(response.binding.captured, response.etag), raw)
-    const before = target.workspace
-    const after = full.account.workspace
-    const narrowed = cached ? historyNarrowed(cached, raw)
-      : after.trades.length < before.trades.length ||
-        (after.report?.cashflows.length ?? 0) < (before.report?.cashflows.length ?? 0)
-    if (narrowed) {
-      throw new Error(translate('终端返回的历史范围缩小，已保留原数据。请在终端选择全部历史后重试。'))
-    }
-    return full
+    throw invalid()
   }
 
   function legacyReportBeforeLink(linkedId: string, incomingIds?: ReadonlySet<string>): LocalAccount | undefined {
@@ -1109,8 +1151,8 @@ export function createTradeWorkspace({
       const fromGroup = 'address' in input
       const endpoint = fromGroup ? input.address : bridgeEndpoint(input.host, input.port)
       const reconnect = bridgeConnections.profiles.value.some((item) => item.address === endpoint)
-      const { profile, sources, pending } = await bridgeConnections.connect(endpoint, input.pairingCode, input.remember)
-      return await applyBridgeRoster(profile, { sources, pending }, fromGroup ? 'group' : 'connect', reconnect)
+      const { profile, ...roster } = await bridgeConnections.connect(endpoint, input.pairingCode, input.remember)
+      return await applyBridgeRoster(profile, roster, fromGroup ? 'group' : 'connect', reconnect)
     } catch (err) {
       terminalError.value = err instanceof Error ? err.message : translate('连接桥接失败。')
       return false
@@ -1119,17 +1161,22 @@ export function createTradeWorkspace({
     }
   }
 
+  const confirmedRosters = new Map<string, string>()
   async function applyBridgeRoster(
     profile: BridgeProfile,
-    { sources, pending }: Pick<BridgeRoster, 'sources' | 'pending'>,
+    roster: Omit<BridgeRoster, 'requestedAt'>,
     mode: 'connect' | 'group' | 'poll',
     reconnect = true,
     winners?: Map<string, string>,
   ) {
+    const { sources, pending, complete, rosterRevision, baseRosterRevision, removedAccountIds } = roster
+    const key = profile.address + '|' + profile.bridgeId
+    const removals = complete ? undefined : new Set(baseRosterRevision && confirmedRosters.get(key) === baseRosterRevision
+      ? removedAccountIds : [])
     const poll = mode === 'poll'
     const fromGroup = mode === 'group'
     const { terminals, memberIds, previousIds, removed, added } =
-      reconcileRoster(profile, sources, library.accounts.values())
+      reconcileRoster(profile, sources, library.accounts.values(), removals)
     const stillChecking = pending.some(({ status }) => status === 'checking' || status === 'ready')
     if (!poll && !terminals.size && !removed.length && !(fromGroup && !sources.length && !pending.length)) {
       if (!sources.length && !pending.length) {
@@ -1143,6 +1190,11 @@ export function createTradeWorkspace({
       }
       return false
     }
+    const obsolete: SavedBridgeSource[] = []
+    for (const item of removed) {
+      const old = routes(library.accounts.get(item.id)?.bridgeSource).find(r => r.address === profile.address)
+      if (old) obsolete.push(old)
+    }
     const reports: LocalAccount[] = []
     const registered: LocalAccount[] = []
     const invalidated = new Set(removed.filter((item) =>
@@ -1150,6 +1202,8 @@ export function createTradeWorkspace({
     for (const [id, { terminal, order }] of terminals) {
       const { login, server, platform } = terminal
       const identity = { login, server, platform }
+      const prior = library.accounts.get(id)
+      if (prior?.deferred && !prior.bridgeSource) await library.ensureHistory(id)
       const previous = library.accounts.get(id)
       const previousSource = previous?.bridgeSource
       const bridgeSource = bindRoute(previousSource, {
@@ -1158,8 +1212,12 @@ export function createTradeWorkspace({
         sourceId: terminal.id,
         platform,
         terminalOrder: order,
+        bindingRevision: terminal.bindingRevision,
       }, false)
       if (bridgeSource === previousSource) continue
+      const old = routes(previousSource).find(r => r.address === profile.address)
+      if (old && (old.sourceId !== terminal.id || old.bindingRevision !== terminal.bindingRevision ||
+          old.bridgeId !== profile.bridgeId)) obsolete.push(old)
       if (bridgeSource.address !== previousSource?.address || bridgeSource.bridgeId !== previousSource.bridgeId ||
           bridgeSource.sourceId !== previousSource.sourceId || previousSource.detached) invalidated.add(id)
       const reportItem = legacyReportBeforeLink(id)
@@ -1168,6 +1226,7 @@ export function createTradeWorkspace({
         id,
         identity,
         bridgeSource,
+        ...(previousSource && previous?.deferred ? { deferred: previous.deferred } : {}),
         workspace: previousSource && previous ? previous.workspace : {
           ...emptyWorkspace(),
           account: previous?.workspace.account || accountReference(identity),
@@ -1194,6 +1253,13 @@ export function createTradeWorkspace({
       for (const id of invalidated) {
         if (!winners?.has(id)) liveAccounts.delete(id)
       }
+    }
+    for (const prior of obsolete) forgetRoute(prior)
+    if (obsolete.length) selectLiveSources()
+    lastRosterCheck.set(profile.address, Date.now())
+    if (complete) {
+      confirmedRosters.set(key, rosterRevision)
+      bridgeConnections.confirmRoster(profile, rosterRevision)
     }
     for (const item of removed) failedReads.delete(readKey(item.id, profile))
     applyRosterLiveAccounts(profile, sources, winners)
@@ -1228,10 +1294,15 @@ export function createTradeWorkspace({
     try {
       const { removed } = reconcileRoster(profile, [], library.accounts.values())
       const groupIds = [...library.groups.values()].filter((group) => group.bridgeAddress === address).map((group) => group.id)
+      const staleRoutes = removed.flatMap(item => routes(library.accounts.get(item.id)?.bridgeSource).filter(r => r.address === address))
       const invalidated = removed.filter((item) => library.accounts.get(item.id)?.bridgeSource?.address === address)
       const activeId = library.activeId.value
       await library.put(removed, activeId, { metaOnly: true, removedGroupIds: groupIds })
       for (const item of removed) failedReads.delete(readKey(item.id, profile))
+      for (const route of staleRoutes) forgetRoute(route)
+      lastRosterCheck.delete(address)
+      bridgeConnections.confirmRoster(profile)
+      confirmedRosters.delete(profile.address + '|' + profile.bridgeId)
       bridgeConnections.remove(address)
       for (const item of invalidated) liveAccounts.delete(item.id)
       for (const id of groupIds) viewPrefs.pruneEntity(id)
@@ -1265,6 +1336,7 @@ export function createTradeWorkspace({
     } else {
       const terminal = result.sources.find((item) => item.id === binding.sourceId)
       if (!terminal) {
+        if (!result.complete) return
         const pending = result.pending.find((item) => item.id === binding.sourceId)?.status
         if (pending === 'checking') return
         code = pending && pending !== 'ready' ? pending : 'remote_source_not_found'
@@ -1284,7 +1356,7 @@ export function createTradeWorkspace({
 
   // Scheduled checks always discover additions and removals on all saved connections.
   // A user-initiated refresh targets just the selected group or account.
-  async function checkTerminalStatus(currentOnly = false) {
+  async function checkTerminalStatus(currentOnly = false, due?: Set<string>) {
     if (!library.ready.value || busy.value || refreshingLive.value) return
     refreshingLive.value = true
     const winners = new Map<string, string>()
@@ -1293,6 +1365,7 @@ export function createTradeWorkspace({
     async function poll(addresses?: Set<string>) {
       await bridgeConnections.checkAllConnections((profile, result) => {
         requested.add(profile.address)
+        lastRosterCheck.set(profile.address, Date.now())
         writes = writes.then(() => applyTerminalStatus(profile, result, winners)).catch(() => {
           notify(translate('未能保存账户变化，将在下次刷新时重试。'))
         })
@@ -1301,7 +1374,7 @@ export function createTradeWorkspace({
     }
     try {
       const group = activeGroup.value
-      if (!currentOnly) await poll()
+      if (!currentOnly) await poll(due)
       else if (group?.bridgeAddress) await poll(new Set([group.bridgeAddress]))
       else {
         const ids = group ? groupLinkedMembers.value.map((item) => item.id) : [library.activeId.value]
@@ -1331,7 +1404,7 @@ export function createTradeWorkspace({
 
   // Group buckets can converge on a fallback. Keep history reads serial per bridge.
   const historyQueue = new Map<string, Promise<void>>()
-  async function queuedHistory(item: LocalAccount, binding: SavedBridgeSource, automatic: boolean) {
+  async function queuedHistory(item: LocalAccount, binding: SavedBridgeSource, mode: HistoryRead, signal?: AbortSignal) {
     const prior = historyQueue.get(binding.address)
     let release!: () => void
     const done = new Promise<void>((resolve) => { release = resolve })
@@ -1339,11 +1412,44 @@ export function createTradeWorkspace({
     try {
       if (prior) await prior
       if (library.accounts.get(item.id) !== item || !bridgeConnections.isConnected(binding)) return
-      return await bridgeAccount(item, binding, automatic)
+      if (signal?.aborted) return
+      historyAttempts.set(bridgeRouteKey(binding), Date.now())
+      return await bridgeAccount(item, binding, mode, signal)
     } finally {
       release()
       if (historyQueue.get(binding.address) === done) historyQueue.delete(binding.address)
     }
+  }
+
+  async function readThroughRoutes(target: LocalAccount, candidates: ReturnType<typeof readRoutes>, mode: HistoryRead, signal?: AbortSignal) {
+    const source = target.bridgeSource
+    if (!source || source.detached) return
+    const current = () => !signal?.aborted && !busy.value && library.accounts.get(target.id) === target
+    let lastError: unknown
+    for (const route of candidates) {
+      if (!current()) return
+      if (!bridgeConnections.isConnected(route)) continue
+      try {
+        const result = await queuedHistory(target, bindRoute(source, route), mode, signal)
+        if (!current()) return
+        if (!result || !bridgeConnections.isConnected(route)) continue
+        failedReads.delete(readKey(target.id, route))
+        return result
+      } catch (error) {
+        if (!current()) return
+        lastError = error
+        if (error instanceof BridgeError) {
+          if (error.code === 'bridge_busy') continue
+          if (error.code === 'bridge_cancelled' || error.code === 'sync_storage_failed') throw error
+          if (error.code === 'account_mismatch' || error.code === 'remote_source_not_found') {
+            lastRosterCheck.delete(route.address)
+            if (typeof document !== 'undefined') setTimeout(() => void runAutoRefreshCycle(), 0)
+          }
+        }
+        if (!isConnectionFailure(error)) failedReads.add(readKey(target.id, route))
+      }
+    }
+    if (lastError) throw lastError
   }
 
   /** 分类 3（单账户刷新）：同步指定已连接账户的交易历史。 */
@@ -1351,6 +1457,7 @@ export function createTradeWorkspace({
     silent = false, automatic = false, onlyAddress,
   }: { silent?: boolean; automatic?: boolean; onlyAddress?: string } = {}) {
     if (busy.value || !library.ready.value || refreshingHistoryIds.has(accountId)) return false
+    if (library.accounts.get(accountId)?.deferred) await library.ensureHistory(accountId)
     const target = library.accounts.get(accountId)
     const identity = target?.identity
     const source = target?.bridgeSource
@@ -1361,46 +1468,27 @@ export function createTradeWorkspace({
       return false
     }
     refreshingHistoryIds.add(accountId)
+    const controller = (silent && groupController) || new AbortController()
+    activeRequests.add(controller)
     try {
-      let result: Awaited<ReturnType<typeof bridgeAccount>>
-      let lastError: unknown
-      for (const route of candidates) {
-        if (busy.value || library.accounts.get(accountId) !== target) return false
-        if (!bridgeConnections.isConnected(route)) continue
-        const binding = bindRoute(source, route)
-        try {
-          result = await queuedHistory(target, binding, automatic)
-        } catch (error) {
-          lastError = error
-          if (library.accounts.get(accountId) !== target) return false
-          if (!isConnectionFailure(error)) failedReads.add(readKey(accountId, route))
-          continue
-        }
-        if (busy.value || library.accounts.get(accountId) !== target) return false
-        if (!result || !bridgeConnections.isConnected(route)) {
-          result = undefined
-          continue
-        }
-        failedReads.delete(readKey(accountId, route))
-        break
-      }
-      if (!result) {
-        if (lastError) throw lastError
-        return false
-      }
+      const result = await readThroughRoutes(target, candidates, automatic ? 'automatic' : 'manual', controller.signal)
+      if (controller.signal.aborted || !result || busy.value || library.accounts.get(accountId) !== target) return false
       await library.put([result.account], undefined, result.notModified
         ? { metaOnly: true }
         : { rawSnapshots: new Map([[accountId, result.rawSnapshot]]) })
       const report = result.account.workspace.report
       const captured = result.account.bridgeSource?.captured
-      const live = liveAccounts.get(accountId)
+      const route = result.account.bridgeSource!
+      const key = bridgeRouteKey(route)
+      const live = liveByRoute.get(key)
       if (!result.notModified && report?.balance !== undefined && captured && (!live || captured >= live.captured)) {
-        liveAccounts.set(accountId, {
+        liveByRoute.set(key, {
           login: identity.login, server: identity.server, company: report.company ?? '',
           currency: report.currency ?? result.account.workspace.currency, balance: report.balance,
           equity: report.equity ?? report.balance, floating: report.floating ?? 0,
           captured, watermark: live?.watermark,
         })
+        selectLiveSources()
       }
       if (refreshError.value?.accountId === accountId) refreshError.value = undefined
       if (library.activeId.value === accountId) statusIssue.value = undefined
@@ -1419,15 +1507,16 @@ export function createTradeWorkspace({
       }
       throw e
     } finally {
+      activeRequests.delete(controller)
       refreshingHistoryIds.delete(accountId)
     }
   }
 
   /** 分类 3（账户组刷新）：跨桥接并发、同桥接串行同步组内全部已连接账户的交易历史。 */
-  async function refreshGroupHistory(automatic = false) {
+  async function refreshGroupHistory(automatic = false, dueOnly = false) {
     const group = activeGroup.value
     if (!group || !library.ready.value || groupRefreshProgress.value) return
-    const targets = groupLinkedMembers.value
+    const targets = groupLinkedMembers.value.filter(item => !dueOnly || historyDue(item, group.bridgeAddress))
     if (!targets.length) return
 
     const connectedRoutes = (item: LocalAccount) => readRoutes(item, group.bridgeAddress).filter(bridgeConnections.isConnected)
@@ -1438,6 +1527,7 @@ export function createTradeWorkspace({
     }
 
     groupRefreshCancelled = false
+    groupController = new AbortController()
     const progress: GroupRefreshProgress = {
       groupId: group.id,
       total: targets.length,
@@ -1495,10 +1585,15 @@ export function createTradeWorkspace({
         }
       }))
 
-      if (library.groups.get(group.id) !== group) return
-      if (progress.failed.length) {
-        const first = progress.failed[0]
-        refreshError.value = { accountId: group.id, message: first.name + ' · ' + first.message, failedAt: performance.now() }
+      if (library.groups.get(group.id) !== group || library.activeId.value !== group.id) return
+      progress.cancelled ||= groupRefreshCancelled
+      if (!progress.cancelled && progress.failed.length) {
+        const message = progress.failed.map(failure => {
+          const at = library.accounts.get(failure.id)?.bridgeSource?.captured
+          const saved = at ? translate('上次同步 {time}', { time: new Date(at * 1000).toLocaleString() }) : translate('交易历史尚未同步')
+          return [failure.name, failure.message, saved].join(' · ')
+        }).join(' / ')
+        refreshError.value = { accountId: group.id, message, failedAt: performance.now() }
       } else if (refreshError.value?.accountId === group.id) refreshError.value = undefined
       if (!automatic) {
         const succeeded = progress.completed - progress.failed.length
@@ -1518,6 +1613,7 @@ export function createTradeWorkspace({
         }
       }
     } finally {
+      groupController = undefined
       groupRefreshProgress.value = null
       groupRefreshCancelled = false
     }
@@ -1526,18 +1622,19 @@ export function createTradeWorkspace({
   function cancelGroupRefresh() {
     if (groupRefreshProgress.value) {
       groupRefreshCancelled = true
+      groupController?.abort()
       groupRefreshProgress.value = { ...groupRefreshProgress.value, cancelled: true }
     }
   }
 
   /** 分类 3 入口：单账户或账户组刷新交易历史数据（支持手动与定时自动刷新）。 */
-  async function refreshTerminal(automatic = false) {
+  async function refreshTerminal(automatic = false, dueOnly = false) {
     if (isGroupView.value) {
-      await refreshGroupHistory(automatic)
+      await refreshGroupHistory(automatic, dueOnly)
       return
     }
     try {
-      await refreshAccountHistory(library.activeId.value, { automatic })
+      if (!dueOnly || historyDue(library.active.value)) await refreshAccountHistory(library.activeId.value, { automatic })
     } catch {
       // 错误已写入 refreshError
     }
@@ -1625,12 +1722,13 @@ export function createTradeWorkspace({
   }
 
   async function clearGlobalRules() {
-    if (busy.value || !library.globalRules.value.length || !confirm(translate('删除全部全局通用策略规则？'))) return
+    if (busy.value || !library.globalRules.value.some(matchesRulePage) ||
+        !confirm(translate(symbolRules.value ? '删除全部全局通用品种规则？' : '删除全部全局通用策略规则？'))) return
     busy.value = true
     try {
-      await library.saveGlobalRules([])
+      await library.saveGlobalRules(library.globalRules.value.filter((rule) => !matchesRulePage(rule)))
       cancelEditRule()
-      notify(translate('已删除全部全局策略规则。'))
+      notify(translate(symbolRules.value ? '已删除全部全局品种规则。' : '已删除全部全局策略规则。'))
     } catch {
       notify(translate('未能保存规则变更。'))
     } finally {
@@ -1638,7 +1736,7 @@ export function createTradeWorkspace({
     }
   }
 
-  function downloadBackup(scope: 'current' | 'all') {
+  async function downloadBackup(scope: 'current' | 'all') {
     if (busy.value || !library.ready.value) return
     let accountsToExport: LocalAccount[]
     let groupsToExport: AccountGroup[] = []
@@ -1667,18 +1765,32 @@ export function createTradeWorkspace({
       activeExportId = accountsToExport[0].id
     }
 
-    const sanitizedAccounts = accountsToExport.map(sanitizeAccountForBackup)
-    const exportedGlobalRules = scope === 'all' ? library.globalRules.value : []
-    const archive = groupsToExport.length || exportedGlobalRules.length
-      ? {
-          version: 4,
-          accounts: sanitizedAccounts,
-          ...(groupsToExport.length ? { groups: groupsToExport } : {}),
-          ...(exportedGlobalRules.length ? { globalRules: exportedGlobalRules } : {}),
-          activeId: activeExportId,
-        }
-      : { version: 3, accounts: sanitizedAccounts, activeId: activeExportId }
-    const blob = new Blob([JSON.stringify(archive)], { type: 'application/json' })
+    const global = scope === 'all' ? library.globalRules.value : []
+    const header = JSON.stringify({
+      version: groupsToExport.length || global.length ? 4 : 3,
+      activeId: activeExportId,
+      ...(groupsToExport.length && { groups: groupsToExport }),
+      ...(global.length && { globalRules: global }),
+    })
+    // Freeze the selection first, then materialize one entry at a time. Deferred
+    // account history must not remain resident just because a backup was made.
+    const parts: BlobPart[] = [header.slice(0, -1), ',"accounts":[']
+    busy.value = true
+    try {
+      for (const item of accountsToExport) {
+        const entry = item.deferred ? await library.backupEntry(item) : item
+        if (parts.length > 2) parts.push(',')
+        parts.push(new Blob([JSON.stringify(sanitizeAccountForBackup(entry))]))
+      }
+      if (accountsToExport.some(item => library.accounts.get(item.id) !== item)) throw new Error()
+    } catch {
+      notify(translate('无法读取本地历史，请刷新页面。'))
+      return
+    } finally {
+      busy.value = false
+    }
+    parts.push(']}')
+    const blob = new Blob(parts, { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const download = document.createElement('a')
     download.href = url
@@ -1701,6 +1813,10 @@ export function createTradeWorkspace({
       const sourceIds = new Set(backup.accounts.map((item) => item.id))
       const idMap = new Map<string, string>()
       let activeId = backup.activeId
+      for (const item of backup.accounts) {
+        const current = library.accounts.get(item.id)
+        if (item.bridgeSource && current?.deferred && !current.bridgeSource) await library.ensureHistory(item.id)
+      }
       const restored = backup.accounts.map((item) => {
         if (!item.identity || item.bridgeSource) return item
         const id = reportAccountId(item.identity)
@@ -1746,12 +1862,12 @@ export function createTradeWorkspace({
         if (legacy) preserved.push(legacy)
         else if (current && (canSelectAccount(current) || current.workspace.rules.length)) replacements++
       }
-      if (replacements && !confirm(translate('恢复备份将覆盖 {count} 份已有数据，包括交易、策略规则和设置。是否继续？', { count: replacements }))) {
+      if (replacements && !confirm(translate('恢复备份将覆盖 {count} 份已有数据，包括交易、策略规则、品种规则和设置。是否继续？', { count: replacements }))) {
         return false
       }
       const mergedGlobalRules = backup.globalRules.length
         ? [
-            ...library.globalRules.value.filter((existing) => !backup.globalRules.some((incoming) => incoming.name === existing.name)),
+            ...library.globalRules.value.filter((existing) => !backup.globalRules.some((incoming) => sameRuleName(incoming, existing))),
             ...backup.globalRules,
           ]
         : undefined
@@ -1760,6 +1876,9 @@ export function createTradeWorkspace({
         ...(restoredGroups.length ? { groups: restoredGroups } : {}),
         ...(mergedGlobalRules ? { globalRules: mergedGlobalRules } : {}),
       })
+      for (const item of restored) {
+        for (const route of routes(item.bridgeSource)) historyAttempts.delete(bridgeRouteKey(route))
+      }
       refreshError.value = undefined
       statusIssue.value = undefined
       resetAccountView()
@@ -1784,15 +1903,18 @@ export function createTradeWorkspace({
         const item = library.accounts.get(id)
         if (!item?.bridgeSource || item.bridgeSource.detached || !hasAccountData(item)) deleted.push(id)
         else {
-          const { snapshotEtag: _etag, snapshotSince: _since, lastFullSync: _full, captured: _time, historyCount: _hc, ...restSource } = item.bridgeSource
+          const { syncCursor: _cursor, lastSync: _last, lastFullSync: _full, captured: _time, historyCount: _hc, ...restSource } = item.bridgeSource
           cleared.push({
             ...item,
+            deferred: undefined,
             bridgeSource: restSource,
             workspace: { ...item.workspace, trades: [], report: null },
           })
         }
       }
+      const clearedRoutes = ids.flatMap(id => routes(library.accounts.get(id)?.bridgeSource))
       await library.remove(deleted, cleared)
+      for (const route of clearedRoutes) historyAttempts.delete(bridgeRouteKey(route))
       for (const id of deleted) {
         liveAccounts.delete(id)
         viewPrefs.pruneEntity(id)
@@ -1810,14 +1932,14 @@ export function createTradeWorkspace({
     const item = savedAccounts.value.find((entry) => entry.id === id)
     if (!item) return
     if (item.action === 'forget') {
-      return removeAccounts([id], translate('移除「{name}」的本地记录、设置和策略规则？若终端仍勾选，下次刷新账户时会重新添加。', { name: item.name }))
+      return removeAccounts([id], translate('移除「{name}」的本地记录、设置、策略规则和品种规则？若终端仍勾选，下次刷新账户时会重新添加。', { name: item.name }))
     }
     if (item.detached) {
-      return removeAccounts([id], translate('删除已移出连接的账户「{name}」及其历史和策略规则？', { name: item.name }))
+      return removeAccounts([id], translate('删除已移出连接的账户「{name}」及其历史、策略规则和品种规则？', { name: item.name }))
     }
     const message = item.linked
-      ? '清除「{name}」的交易数据？账户连接、设置和策略规则会保留。'
-      : '删除报告「{name}」？该条目及其交易数据和策略规则会从浏览器删除。'
+      ? '清除「{name}」的交易数据？账户连接、设置、策略规则和品种规则会保留。'
+      : '删除报告「{name}」？该条目及其交易数据、策略规则和品种规则会从浏览器删除。'
     return removeAccounts([id], translate(message, { name: item.name }))
   }
   function removeAllAccounts() {
@@ -1826,12 +1948,14 @@ export function createTradeWorkspace({
   }
   async function removeAccountRules(id: string) {
     const saved = library.accounts.get(id)
-    if (busy.value || !saved || !confirm(translate('删除 {account} 的全部策略规则？', { account: accountLabel(saved) }))) return
+    if (busy.value || !saved || !saved.workspace.rules.some(matchesRulePage) ||
+        !confirm(translate(symbolRules.value ? '删除 {account} 的全部品种规则？' : '删除 {account} 的全部策略规则？', { account: accountLabel(saved) }))) return
     busy.value = true
     try {
-      await library.put([{ ...saved, workspace: { ...saved.workspace, rules: [] } }], undefined, { metaOnly: true })
+      const rules = saved.workspace.rules.filter((rule) => !matchesRulePage(rule))
+      await library.put([{ ...saved, workspace: { ...saved.workspace, rules } }], undefined, { metaOnly: true })
       if (library.activeId.value === id) cancelEditRule()
-      notify(translate('已删除该账户的策略规则。'))
+      notify(translate(symbolRules.value ? '已删除该账户的品种规则。' : '已删除该账户的策略规则。'))
     } catch {
       notify(translate('未能保存规则变更。'))
     } finally {
@@ -1840,26 +1964,27 @@ export function createTradeWorkspace({
   }
   async function removeGroupRules(id: string) {
     const saved = library.groups.get(id)
-    if (busy.value || !saved || !confirm(translate('删除分组「{name}」的全部策略规则？', { name: saved.name }))) return
+    if (busy.value || !saved?.rules?.some(matchesRulePage) ||
+        !confirm(translate(symbolRules.value ? '删除分组「{name}」的全部品种规则？' : '删除分组「{name}」的全部策略规则？', { name: saved.name }))) return
     busy.value = true
     try {
-      await library.saveGroup({ ...saved, rules: undefined, updatedAt: Date.now() }, false)
+      const rules = saved.rules.filter((rule) => !matchesRulePage(rule))
+      await library.saveGroup({ ...saved, rules: rules.length ? rules : undefined, updatedAt: Date.now() }, false)
       if (library.activeId.value === id) cancelEditRule()
-      notify(translate('已删除该分组的策略规则。'))
+      notify(translate(symbolRules.value ? '已删除该分组的品种规则。' : '已删除该分组的策略规则。'))
     } catch {
       notify(translate('未能保存规则变更。'))
     } finally {
       busy.value = false
     }
   }
-  function syncHistory(id: PageId, replace = false) {
+  function syncHistory(id: PageId) {
     if (typeof window === 'undefined' || !window.history || !window.location) return
     const nextPath = pageToPath(id, routeBase)
-    if (window.location.pathname === nextPath) return
-    const target = nextPath + window.location.search + window.location.hash
+    if (window.location.pathname === nextPath && !window.location.hash) return
+    const target = nextPath + window.location.search
     try {
-      if (replace) window.history.replaceState({ page: id }, '', target)
-      else window.history.pushState({ page: id }, '', target)
+      window.history.pushState({ page: id }, '', target)
     } catch {}
   }
   function navigateTo(id: PageId) {
@@ -1935,6 +2060,8 @@ export function createTradeWorkspace({
     refreshingTerminal,
     refreshingLive,
     lastRefresh,
+    historyFromOtherRoute,
+    loadingHistory: library.loadingHistory,
     lastFullRefresh,
     lastLiveRefresh,
     lastStatusRefresh,
@@ -1957,7 +2084,7 @@ export function createTradeWorkspace({
     createGroup,
     updateGroup,
     deleteGroup,
-    ...strategyRules,
+    ...ruleEditor,
     ruleTables,
     globalRules,
     clearGlobalRules,

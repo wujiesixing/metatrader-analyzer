@@ -1091,6 +1091,8 @@ export function exportExcel(
         'Open Time', 'Close Time', 'Order', 'Symbol', 'Type', 'Volume', 'Profit', 'Commission', 'Swap', 'Fee', 'Magic', 'Comment', 'Price', 'Close Price', 'Strategy',
       ]
   const includeExecution = trades.some((t) => t.openExecution || t.closeExecution)
+  const includeMappedSymbol = trades.some((t) => t.originalSymbol)
+  if (includeMappedSymbol) headers.push(language.value === 'zh' ? '统一品种' : 'Mapped Symbol')
   if (includeExecution) headers.push(...(language.value === 'zh'
     ? ['开仓订单类型', '开仓触发价', '开仓参考价', '开仓滑点（价差）', '开仓点大小', '开仓滑点（点）', '开仓滑点金额',
        '平仓订单类型', '平仓触发价', '平仓参考价', '平仓滑点（价差）', '平仓点大小', '平仓滑点（点）', '平仓滑点金额', '滑点币种']
@@ -1105,9 +1107,10 @@ export function exportExcel(
     ...(includeAccount ? [t.sourceAccountName ?? ''] : []),
     confirmedOpeningTime(t)?.replace('T', ' ') ?? '',
     t.time.replace('T', ' '),
-    t.id, t.symbol, t.direction, numericCell(t.volume || undefined),
+    t.id, t.originalSymbol ?? t.symbol, t.direction, numericCell(t.volume || undefined),
     numericCell(t.profit), numericCell(t.commission), numericCell(t.swap), numericCell(t.fee || 0),
     t.magic, t.comment, numericCell(t.openPrice), numericCell(t.closePrice), t.strategy,
+    ...(includeMappedSymbol ? [t.symbol] : []),
     ...(includeExecution ? [
       ...executionCells(t.openExecution), ...executionCells(t.closeExecution),
       t.openExecution?.currency ?? t.closeExecution?.currency ?? '',

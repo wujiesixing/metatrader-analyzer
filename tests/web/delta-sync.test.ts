@@ -1,3 +1,13 @@
+import { wireRoster, wireSync } from './bridgeFixtures.ts'
+
+function fixture(init?: RequestInit) {
+  const cursor = new Headers(init?.headers).get('X-Sync-Cursor') ?? undefined
+  return (data: Record<string, any>) => {
+    if (data.sources) return Response.json(wireRoster(data))
+    return Response.json({ ...wireSync(data, { cursor }), protocol: data.snapshot.version })
+  }
+}
+
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { effectScope } from 'vue'
@@ -9,6 +19,7 @@ import {
   mergeDeltaSnapshot,
   nextDeltaSince,
   verifyDeltaReconciliation,
+  recordAnchor,
 } from '../../src/lib/reports/snapshotMerge.ts'
 import { importTerminalSnapshot } from '../../src/lib/reports/importer.ts'
 
@@ -79,32 +90,32 @@ test('增量对账发现余额期初偏移时自动无感回退全量同步', as
 
   let step = 1
   const snapshotUrls: string[] = []
-  globalThis.fetch = async (input) => {
+  globalThis.fetch = async (input, init) => {
     const url = new URL(String(input))
-    if (url.pathname === '/v1/sources') {
-      return Response.json({
-        bridgeId, bridgeVersion: '1.7.0', protocol: 'metatrader-analyzer-bridge', version: 1,
+    if (url.pathname === '/v2/sources') {
+      return fixture(init)({
+        bridgeId, bridgeVersion: '2.0.0',
         sources: [{ ...term, account: { login: term.login, server: term.server, company: 'Broker', currency: 'USD', balance: 1000, equity: 1000, profit: 0 } }],
       })
     }
     snapshotUrls.push(url.pathname + url.search)
     if (step === 1) {
       // 首次全量同步
-      return Response.json({
-        bridgeId, bridgeVersion: '1.7.0', sourceId: term.id, platform: 'mt5', captured: 200,
+      return fixture(init)({
+        bridgeId, bridgeVersion: '2.0.0',sourceId: term.id, platform: 'mt5', captured: 200,
         snapshot: mt5Frame(1000, [deposit, openDeal], [], 'full'),
       })
     }
-    if (url.search.startsWith('?since=')) {
+    if (new Headers(init?.headers).get('X-Sync-Mode') === 'auto') {
       // 模拟增量包漏掉了 7 天前券商补录的 $50 入金，但 account.balance 已含 $50（1130），导致反推 periodStart 偏移！
-      return Response.json({
-        bridgeId, bridgeVersion: '1.7.0', sourceId: term.id, platform: 'mt5', captured: 300,
-        snapshot: mt5Frame(1130, [deposit, openDeal, closeDeal], [], 'delta', Number(url.searchParams.get('since'))),
+      return fixture(init)({
+        bridgeId, bridgeVersion: '2.0.0',sourceId: term.id, platform: 'mt5', captured: 300,
+        snapshot: mt5Frame(1130, [deposit, openDeal, closeDeal], [], 'delta', Date.UTC(2026, 10, 30, 9) / 1000),
       })
     }
     // 自动回退的全量请求：返回完整包含补录 $50 入金的全部成交
-    return Response.json({
-      bridgeId, bridgeVersion: '1.7.0', sourceId: term.id, platform: 'mt5', captured: 305,
+    return fixture(init)({
+      bridgeId, bridgeVersion: '2.0.0',sourceId: term.id, platform: 'mt5', captured: 305,
       snapshot: mt5Frame(1130, [deposit, openDeal, hiddenBonus, closeDeal], [], 'full'),
     })
   }
@@ -116,14 +127,14 @@ test('增量对账发现余额期初偏移时自动无感回退全量同步', as
   await w.loadBridgeAccounts({ host: '127.0.0.1', port: '8765', pairingCode: 'a'.repeat(43), remember: true })
   await w.refreshTerminal()
   assert.equal(snapshotUrls.length, 1)
-  assert.equal(snapshotUrls[0], '/v1/sources/t1/snapshot')
+  assert.equal(snapshotUrls[0], '/v2/accounts/t1/sync')
 
-  // 第二次刷新：先尝试 ?since= 增量，检测到 periodStart 偏移后自动静默回退全量！
+  // 第二次刷新：先尝试游标增量，检测到 periodStart 偏移后自动静默回退全量！
   step = 2
   await w.refreshTerminal(true)
   assert.equal(snapshotUrls.length, 3)
-  assert.match(snapshotUrls[1], /^\/v1\/sources\/t1\/snapshot\?since=\d+$/)
-  assert.equal(snapshotUrls[2], '/v1/sources/t1/snapshot')
+  assert.equal(snapshotUrls[1], '/v2/accounts/t1/sync')
+  assert.equal(snapshotUrls[2], '/v2/accounts/t1/sync')
   assert.equal(w.report.value?.balance, 1130)
   assert.equal(w.report.value?.cashflowNet, 1050)
   assert.equal(w.trades.value[0]?.net, 80)
@@ -177,13 +188,46 @@ function pair(id: number, day: string, net = 0) {
 const recent = pair(8, '10')
 const late = [...pair(4, '02', 20), ...pair(6, '03', -20)]
 
-test('按窗口替换已删除的平账交易，拒绝错位、重复和遗漏的记录', () => {
+test('以已提交结余核对增量流水，信用变化不能混入结余', () => {
+  const frame = mt5Frame(1000, [funding, ...recent], [])
+  const base = extractRawSnapshot(frame)!
+  const report = importTerminalSnapshot(frame).report!
+  recordAnchor(base, report, 0)
+  assert.equal(verifyDeltaReconciliation(base, report, 0), true)
+  assert.equal(verifyDeltaReconciliation(base, { ...report, balance: 1010 }, 0), false)
+  assert.equal(verifyDeltaReconciliation(base, { ...report, currency: 'EUR' }, 0), false)
+  assert.equal(verifyDeltaReconciliation(base, report, 20), false)
+  const credit = { ...report.cashflows[0], direction: 'credit', net: 20 }
+  assert.equal(verifyDeltaReconciliation(base, { ...report, cashflows: [...report.cashflows, credit] }, 20), true)
+})
+
+test('跨日挂单按完成毫秒替换，空持仓与未变化持仓语义独立', () => {
+  const ms = Date.UTC(2026, 11, 10, 10)
+  const order = ['200', '200', '2026.12.01 08:00:00', 0, 'AUDUSD', 'buy limit', 1, 1, 'filled', '', ' EA ', ms + 500]
+  const full = mt5Frame(1000, [funding], [['201', '201', '2026.12.10 10:00:00', ms, 'AUDUSD', 'buy', 1, 1, 1, 0, 0, '', '']])
+  const orders = { columns: [...orderCols, 'Time Done MSC'], rows: [order] }
+  const base = extractRawSnapshot({ ...full, ordersTotal: 1, tables: { ...full.tables, orders } })!
+  const changed = [...order]
+  changed[10] = ' corrected '
+  const empty = mt5Frame(1000, [], [], 'delta')
+  const frame = { ...empty, fromMs: ms, toExclusiveMs: ms + 501, ordersTotal: 1, dealsTotal: 1,
+    tables: { ...empty.tables, orders: { ...orders, rows: [changed] } } }
+  const merged = mergeDeltaSnapshot(base, frame)?.nextRaw
+  assert.ok(merged?.platform === 'mt5')
+  assert.equal(merged.orders[0][10], ' corrected ')
+  assert.deepEqual(merged.positions, [])
+  assert.equal(mergeDeltaSnapshot(base, { ...frame, toExclusiveMs: ms + 500 }), null)
+  const kept = mergeDeltaSnapshot(base, { ...frame, positionsUnchanged: true })?.nextRaw
+  assert.ok(kept?.platform === 'mt5')
+  assert.equal(kept.positions.length, 1)
+})
+
+test('增量范围收窄、错位、重复或遗漏均触发完整核验', () => {
   const saved = mt5Frame(1000, [funding, ...pair(2, '10'), ...recent], [])
   const base = extractRawSnapshot(saved, 0)!
   const delta = { ...mt5Frame(1000, recent, [], 'delta', nextDeltaSince(base)), dealsTotal: 3 }
-  const result = mergeDeltaSnapshot(base, delta)!
-  const direct = mt5Frame(1000, [funding, ...recent], [])
-  assert.deepEqual(importTerminalSnapshot(result.merged).trades, importTerminalSnapshot(direct).trades)
+  // Shrinking windows require a separate complete verification.
+  assert.equal(mergeDeltaSnapshot(base, delta), null)
   assert.equal(mergeDeltaSnapshot(base, { ...delta, since: 1 }), null)
   assert.equal(mergeDeltaSnapshot(base, { ...delta, ordersTotal: 1 }), null)
   assert.equal(mergeDeltaSnapshot(base, { ...delta, dealsTotal: undefined }), null)
@@ -217,43 +261,44 @@ test('自动刷新校验总数并回退，手动和每日同步全量，缩短�
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input))
     const account = full.account
-    if (url.pathname === '/v1/sources') return Response.json({
-      bridgeId, bridgeVersion: '1.7.0', protocol: 'metatrader-analyzer-bridge', version: 1,
+    if (url.pathname === '/v2/sources') return fixture(init)({
+      bridgeId, bridgeVersion: '2.0.0',
       sources: [{ id, label: id, platform: 'mt5', login: account.login, server: account.server, status: 'ready', checkedAt: 100, account }],
     })
-    const since = Number(url.searchParams.get('since'))
-    const tag = new Headers(init?.headers).get('if-none-match')
+    const headers = new Headers(init?.headers)
+    const since = headers.get('X-Sync-Mode') === 'auto' ? Date.UTC(2026, 11, 9, 10) / 1000 : undefined
+    const tag = headers.get('X-Sync-Cursor')
     calls.push([id, since ? 'delta' : 'full', tag ?? '-'].join('/'))
     if (pause) await pause()
     const snapshot = since
       ? { ...mt5Frame(1000, recent, [], 'delta', since), dealsTotal: full.dealsTotal }
       : full
-    return Response.json({
-      bridgeId, bridgeVersion: '1.7.0', sourceId: id, platform: 'mt5', captured,
+    return fixture(init)({
+      bridgeId, bridgeVersion: '2.0.0',sourceId: id, platform: 'mt5', captured,
       snapshot: {
         ...snapshot,
         ...(oldProtocol ? { version: 1 } : {}),
         ...(wrongLogin ? { account: { ...account, login: '999' } } : {}),
       },
-    }, { headers: { ETag: since ? '"delta"' : '"full"' } })
+    })
   }
   await connect()
   assert.deepEqual(calls, [])
   await w.refreshTerminal(true)
   full = mt5Frame(1000, [funding, ...late, ...recent], [])
   await w.refreshTerminal(true)
-  assert.deepEqual(calls, ['t1/full/-', 't1/delta/-', 't1/full/-'])
+  assert.deepEqual(calls, ['t1/full/-', 't1/delta/c200', 't1/full/-'])
   assert.equal(w.trades.value.length, 3)
   const lastFull = w.lastFullRefresh.value!.getTime()
   await w.refreshTerminal(true)
   assert.equal(w.lastFullRefresh.value!.getTime(), lastFull)
-  assert.equal(calls.at(-1), 't1/delta/-')
+  assert.equal(calls.at(-1), 't1/delta/c200')
   await w.refreshTerminal()
-  assert.equal(calls.at(-1), 't1/full/-')
+  assert.equal(calls.at(-1), 't1/full/c200')
   const clock = t.mock.method(Date, 'now', () => lastFull + 86_500_000)
   await w.refreshTerminal(true)
   clock.mock.restore()
-  assert.equal(calls.at(-1), 't1/full/"full"')
+  assert.equal(calls.at(-1), 't1/full/c200')
   await w.refreshTerminal()
   full = mt5Frame(1000, [funding, ...recent], [])
   await w.refreshTerminal()
@@ -287,7 +332,7 @@ test('自动刷新校验总数并回退，手动和每日同步全量，缩短�
   const backup = JSON.stringify({ version: 3, accounts: [account], activeId: account.id })
   assert.equal(await w.restoreBackup({ text: async () => backup }), true)
   assert.equal(w.lastFullRefresh.value, undefined)
-  assert.equal(w.activeBridgeSource.value?.snapshotEtag, undefined)
+  assert.equal(w.activeBridgeSource.value?.syncCursor, undefined)
   await w.refreshTerminal(true)
   assert.equal(calls.at(-1), 't2/full/-')
 

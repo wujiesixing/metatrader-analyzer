@@ -27,7 +27,38 @@ ACCEPTED = "accepted"
 CANCELLED = "cancelled"
 READY = "ready"
 COMPLETE = "complete"
-MAX_DOWNLOAD = 150 * 1024 * 1024
+MIB = 1024 * 1024
+MAX_DOWNLOAD = 150 * MIB
+
+
+def check_volume_space(program_dir, program_bytes, temp_dir, temp_bytes):
+    # Stage files live alongside the EXE. PyInstaller expands each one-file
+    # process on the temporary volume, which can be the same underlying disk.
+    if program_dir.stat().st_dev == temp_dir.stat().st_dev:
+        if shutil.disk_usage(program_dir).free < program_bytes + temp_bytes + 4 * MIB:
+            raise OSError("Not enough free space for the bridge update.")
+        return
+    if shutil.disk_usage(program_dir).free < program_bytes + 4 * MIB:
+        raise OSError("Not enough free space on the bridge drive.")
+    if shutil.disk_usage(temp_dir).free < temp_bytes + 4 * MIB:
+        raise OSError("Not enough free space on the temporary drive.")
+
+
+def check_update_space(executable, candidate_size, *, downloaded=False, installer_running=False):
+    old_size = executable.stat().st_size
+    # Allow for the installer copy, rollback copy and candidate. A rename
+    # installs the candidate in place. Already staged files cost no extra space.
+    program_bytes = old_size if installer_running else 2 * old_size
+    if not downloaded:
+        program_bytes += candidate_size
+    runtime_dir = getattr(sys, "_MEIPASS", None)
+    temp_dir = Path(runtime_dir).resolve().parent if runtime_dir else Path(tempfile.gettempdir()).resolve()
+    # A current ~37 MiB build expands to ~76 MiB. The next build's expanded
+    # size is unknown. Budget for the installer and a new or rolled-back app.
+    temp_bytes = max(96 * MIB, 3 * max(candidate_size, old_size))
+    if not installer_running:
+        temp_bytes += max(96 * MIB, 3 * old_size)
+    check_volume_space(executable.parent, program_bytes, temp_dir, temp_bytes)
 
 
 def stage_directory(directory, executable):
@@ -70,11 +101,12 @@ def download_update(release, *, progress):
             total = int(raw_size) if raw_size is not None else None
             if total is not None and not 0 < total <= MAX_DOWNLOAD:
                 raise ValueError("Invalid bridge download size.")
+            check_update_space(executable, total or MAX_DOWNLOAD)
             received = 0
             progress(received, total)
             while chunk := response.read(1024 * 1024):
                 received += len(chunk)
-                if received > MAX_DOWNLOAD:
+                if received > (total or MAX_DOWNLOAD):
                     raise ValueError("The bridge download is too large.")
                 file.write(chunk)
                 progress(received, total)
@@ -135,6 +167,7 @@ def launch_installer(path, release, pid):
     if path != directory / DOWNLOAD:
         raise ValueError("Invalid bridge update file.")
     verify_download(path, release.sha256)
+    check_update_space(executable, path.stat().st_size, downloaded=True)
     installer = directory / INSTALLER
     with executable.open("rb") as source, installer.open("xb") as output:
         shutil.copyfileobj(source, output)
@@ -192,6 +225,7 @@ def apply_update(executable, pid, digest):
         installed_digest = hashlib.file_digest(file, "sha256").hexdigest()
     verify_download(executable, installed_digest)
     verify_download(candidate, digest)
+    check_update_space(executable, candidate.stat().st_size, downloaded=True, installer_running=True)
     (directory / ACCEPTED).touch()
     wait_for_exit(pid)
     if (directory / CANCELLED).exists():
@@ -199,6 +233,7 @@ def apply_update(executable, pid, digest):
 
     replaced = False
     try:
+        check_update_space(executable, candidate.stat().st_size, downloaded=True, installer_running=True)
         shutil.copyfile(executable, backup)
         move_executable(candidate, executable)
         replaced = True

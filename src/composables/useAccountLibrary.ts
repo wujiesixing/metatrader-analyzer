@@ -1,6 +1,6 @@
-import { cloneRule, matchesPattern, matchesRule, ruleFields, sameRule, type RuleAssignment } from '../lib/analytics/strategyRules.ts'
+import { cloneRule, matchesPattern, matchesRule, ruleFields, ruleKind, sameRule, sameRuleName, type RuleAssignment } from '../lib/analytics/classificationRules.ts'
 import { computed, markRaw, reactive, ref } from 'vue'
-import type { AccountGroup, SavedWorkspace, StorageAdapter, StrategyRule } from '../types/trading.ts'
+import type { AccountGroup, SavedWorkspace, StorageAdapter, ClassificationRule } from '../types/trading.ts'
 import type { RawBridgeSnapshot } from '../lib/reports/snapshotMerge.ts'
 import { withConnectionMembers } from '../lib/metatrader/bridgeRoster.ts'
 import {
@@ -40,8 +40,8 @@ function emptyAccount(): LocalAccount {
   return { id: defaultAccountId, workspace: emptyWorkspace() }
 }
 
-export function hasAccountData({ workspace }: LocalAccount) {
-  return workspace.report !== null || workspace.trades.length > 0
+export function hasAccountData({ workspace, deferred }: LocalAccount) {
+  return Boolean(deferred?.hasData) || workspace.report !== null || workspace.trades.length > 0
 }
 
 export function canSelectAccount(account: LocalAccount) {
@@ -76,7 +76,7 @@ export function useAccountLibrary(
   let database = createLocalAccountStorage()
   const accounts = reactive(new Map([[defaultAccountId, emptyAccount()]]))
   const groups = reactive(new Map<string, AccountGroup>())
-  const globalRules = ref<StrategyRule[]>([])
+  const globalRules = ref<ClassificationRule[]>([])
   const rawSnapshots = new Map<string, RawBridgeSnapshot>()
   const activeId = ref(defaultAccountId)
   const activeGroup = computed(() => isGroupId(activeId.value) ? groups.get(activeId.value) ?? null : null)
@@ -122,7 +122,7 @@ export function useAccountLibrary(
     entries: LocalAccount[],
     groupEntries: AccountGroup[] = [],
     selectedId?: string,
-    restoredGlobalRules?: readonly StrategyRule[],
+    restoredGlobalRules?: readonly ClassificationRule[],
   ) {
     for (const account of entries) accounts.set(account.id, optimizeAccount(account))
     for (const group of groupEntries) groups.set(group.id, withConnectionMembers(group, entries))
@@ -156,7 +156,7 @@ export function useAccountLibrary(
     saved: ReadonlyMap<string, LocalAccount> = accounts,
     savedGroups: ReadonlyMap<string, AccountGroup> = groups,
     selectedId = activeId.value,
-    savedGlobalRules: readonly StrategyRule[] = globalRules.value,
+    savedGlobalRules: readonly ClassificationRule[] = globalRules.value,
   ) {
     const payload: Record<string, unknown> = {
       accounts: [...saved.values()],
@@ -175,6 +175,45 @@ export function useAccountLibrary(
     return Boolean(database || storage)
   }
 
+  const pendingReads = new Map<string, Promise<void>>()
+  const loadingHistory = ref(0)
+  async function ensureHistory(id: string) {
+    const ids = groups.get(id)?.accountIds ?? [id]
+    for (const key of ids) {
+      let item = accounts.get(key)
+      while (item?.deferred && database) {
+        const current = item
+        let read = pendingReads.get(key)
+        if (!read) {
+          loadingHistory.value++
+          read = database.loadHistory({ ...current, summary: current.deferred }).then(({ account, raw }) => {
+            if (accounts.get(key) !== current) return
+            if (!account) throw new Error(translate('无法读取本地历史，请刷新页面。'))
+            if (raw) rawSnapshots.set(key, raw)
+            accounts.set(key, optimizeAccount(account))
+          }).finally(() => {
+            pendingReads.delete(key)
+            loadingHistory.value--
+          })
+          pendingReads.set(key, read)
+        }
+        await read
+        item = accounts.get(key)
+      }
+    }
+  }
+  async function backupEntry(item: LocalAccount) {
+    if (!item.deferred) return item
+    if (!database) throw new Error(translate('无法读取本地历史，请刷新页面。'))
+    const { account } = await database.loadHistory({ ...item, summary: item.deferred })
+    if (!account || accounts.get(item.id) !== item) throw new Error(translate('本地数据已变化，请刷新页面。'))
+    return account
+  }
+
+  async function ensureAll() {
+    for (const id of accounts.keys()) await ensureHistory(id)
+  }
+
   async function init() {
     if (!database) {
       loadFallback()
@@ -189,6 +228,7 @@ export function useAccountLibrary(
         stored.globalRules,
       )
       for (const [id, raw] of stored.rawSnapshots) rawSnapshots.set(id, raw)
+      try { await ensureHistory(activeId.value) } catch { onStorageError(translate('无法读取本地历史，请刷新页面。')) }
     } catch {
       database = null
       loadFallback()
@@ -241,6 +281,7 @@ export function useAccountLibrary(
       globalRules.value = options.globalRules.map(cloneRule)
     }
     if (selection !== undefined) activeId.value = selection
+    if (selection !== undefined || options.groups?.length) await ensureHistory(activeId.value)
   }
 
   function rulesFor(id: string) {
@@ -252,10 +293,10 @@ export function useAccountLibrary(
     return accounts.get(id)?.workspace.rules
   }
 
-  function ruleChangeProblem(ids: string[], next?: StrategyRule, source?: RuleAssignment) {
+  function ruleChangeProblem(ids: string[], next?: ClassificationRule, source?: RuleAssignment) {
     if (source) {
       for (const id of source.ids) {
-        const matches = rulesFor(id)?.filter((item) => item.name === source.rule.name)
+        const matches = rulesFor(id)?.filter((item) => sameRuleName(item, source.rule))
         if (matches?.length !== 1 || !sameRule(matches[0], source.rule)) {
           return translate('原规则已变更，请重新选择。')
         }
@@ -277,6 +318,7 @@ export function useAccountLibrary(
         return translate('「{target}」：{message}', { target, message })
       }
       for (const existing of destination) {
+        if (ruleKind(existing) !== ruleKind(next)) continue
         if (retained && existing.name === source?.rule.name) continue
         if (existing.name === next.name) return conflict(translate('目标已有同名规则，请先重命名。'))
         for (const field of ruleFields) {
@@ -287,7 +329,11 @@ export function useAccountLibrary(
               ? matchesRule(pattern, existing)
               : existing[field]?.some((value) => matchesPattern(pattern, field, value))
           })
-          if (occupied) return conflict(translate(ruleConflict[field], { value: occupied, name: existing.name }))
+          if (occupied) {
+            const message = field === 'exactMatches' && ruleKind(next) === 'symbol'
+              ? '品种「{value}」已由「{name}」匹配。' : ruleConflict[field]
+            return conflict(translate(message, { value: occupied, name: existing.name }))
+          }
         }
       }
     }
@@ -297,7 +343,7 @@ export function useAccountLibrary(
   // Validate every target before changing anything. A single metadata transaction
   // replaces the retained entries in place, removes deselected ones and adds new ones.
   async function saveRuleChange(
-    targetIds: string[], rule?: StrategyRule, source?: RuleAssignment,
+    targetIds: string[], rule?: ClassificationRule, source?: RuleAssignment,
   ) {
     const ids = [...new Set(targetIds)]
     const problem = ruleChangeProblem(ids, rule, source)
@@ -314,7 +360,7 @@ export function useAccountLibrary(
     const targets = new Set(ids)
     for (const id of new Set([...(source?.ids ?? []), ...ids])) {
       const rules = [...rulesFor(id)!]
-      const index = source?.ids.includes(id) ? rules.findIndex((item) => item.name === source.rule.name) : -1
+      const index = source?.ids.includes(id) ? rules.findIndex((item) => sameRuleName(item, source.rule)) : -1
       if (next && targets.has(id)) {
         if (index >= 0) rules[index] = cloneRule(next)
         else rules.push(cloneRule(next))
@@ -331,7 +377,7 @@ export function useAccountLibrary(
     return ''
   }
 
-  async function saveGlobalRules(nextRules: StrategyRule[]) {
+  async function saveGlobalRules(nextRules: ClassificationRule[]) {
     const cleaned = nextRules.map(cloneRule)
     await put([], undefined, { globalRules: cleaned })
   }
@@ -397,6 +443,7 @@ export function useAccountLibrary(
     for (const group of updatedGroups) groups.set(group.id, group)
     for (const id of removedGroupIds) groups.delete(id)
     activeId.value = selection
+    await ensureHistory(selection)
   }
 
   function select(id: string) {
@@ -438,6 +485,10 @@ export function useAccountLibrary(
     groups,
     globalRules,
     rawSnapshots,
+    ensureHistory,
+    ensureAll,
+    backupEntry,
+    loadingHistory,
     activeId,
     activeGroup,
     active,

@@ -11,6 +11,9 @@ from time import monotonic, sleep
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from bridge.branding import MT4_READER_VERSION
+
 READER = ROOT / "bridge" / "mt4" / "MetaTraderAnalyzerReader.ex4"
 # Only the standard price and symbol samples from the installation are copied.
 SAMPLES = ("EURUSD240.hst", "symbols.raw", "symbols.sel", "symgroups.raw")
@@ -115,14 +118,16 @@ def verify_startup(terminal, config):
             loaded = any(line.endswith(": loaded successfully") for line in messages)
             initialized = any(line.endswith(": initialized") for line in messages)
             if loaded and initialized and locked:
-                if (exchange / "snapshot.json").exists():
+                if any((exchange / name).exists() for name in ("snapshot.json", "snapshot.tmp")):
                     raise RuntimeError("The isolated MT4 unexpectedly exported a snapshot.")
                 heartbeat = exchange / "account.json"
                 if heartbeat.exists():
                     data = json.loads(heartbeat.read_text(encoding="utf-8-sig"))
+                    if data.get("readerVersion") != MT4_READER_VERSION:
+                        raise RuntimeError("The loaded MT4 reader version does not match the bridge.")
                     if data.get("connected") is not False or data.get("account") is not None:
                         raise RuntimeError("The isolated MT4 unexpectedly connected to an account.")
-                return
+                    return
             sleep(0.25)
         messages = "\n".join(list(reader_log_messages(root))[-4:])
         raise RuntimeError(f"MT4 did not initialize the reader (loaded={loaded}, initialized={initialized}, "

@@ -6,7 +6,6 @@ import { ChartNoAxesCombined, TrendingUp } from 'lucide-vue-next'
 import AppSelect from '../AppSelect.vue'
 import Chart from '../Chart.vue'
 import CompactValue from '../CompactValue.vue'
-import ExecutionQuality from './ExecutionQuality.vue'
 import KpiGrid from './KpiGrid.vue'
 import MonthlyPnlHeatmap from './MonthlyPnlHeatmap.vue'
 import DateRangeSlider from './DateRangeSlider.vue'
@@ -208,7 +207,6 @@ function setChartView(view: unknown) {
 
     <MonthlyPnlHeatmap v-if="activeDimension === 'none'" :data="pnlHeatmap" />
     <DimensionPerformanceTable v-else-if="stats.count" :dimension="activeDimension" />
-    <ExecutionQuality v-if="stats.count" :dimension="activeDimension" />
   </template>
 
   </template>

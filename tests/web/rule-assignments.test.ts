@@ -4,7 +4,8 @@ import { effectScope } from 'vue'
 import { emptyWorkspace } from '../../src/composables/useAccountLibrary.ts'
 import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts'
 import { terminalAccountId } from '../../src/lib/metatrader/localAccounts.ts'
-import type { StrategyRule } from '../../src/types/trading.ts'
+import type { AccountBackup } from '../../src/lib/metatrader/accountBackup.ts'
+import type { ClassificationRule } from '../../src/types/trading.ts'
 
 const rule = { name: '突破', prefixes: ['EA_', 'SCALP_'], suffixes: ['_LONG', '_SHORT'], exactMatches: ['GOLD_1'] }
 const global = 'global'
@@ -18,14 +19,14 @@ function linked(login: string) {
   const id = terminalAccountId(identity)
   const bridgeSource = {
     platform: 'mt5', address, bridgeId: '03fd3881-7622-4f84-878c-6a5ebfad3510',
-    sourceId: login, snapshotEtag: '"unchanged"', terminalOrder: Number(login),
+    sourceId: login, syncCursor: 'unchanged', terminalOrder: Number(login),
   }
   return { id, identity, bridgeSource }
 }
 const a = linked('1').id
 const b = linked('2').id
 
-function fixture(source: string, otherRules: StrategyRule[] = []) {
+function fixture(source: string, otherRules: ClassificationRule[] = [], secondSymbol?: string) {
   const scope = effectScope()
   const key = 'metatrader-analyzer-accounts'
   const trades = [{
@@ -34,7 +35,11 @@ function fixture(source: string, otherRules: StrategyRule[] = []) {
   }]
   const rules = (id: string) => id === source ? [rule] : id === b ? otherRules : []
   const accounts = [linked('1'), linked('2'), { id: report }].map((item) => ({
-    ...item, workspace: { ...emptyWorkspace(), trades, rules: rules(item.id) },
+    ...item, workspace: {
+      ...emptyWorkspace(),
+      trades: item.id === b && secondSymbol ? [{ ...trades[0], symbol: secondSymbol, comment: '' }] : trades,
+      rules: rules(item.id),
+    },
   }))
   const groups = [
     { id: auto, name: '自动', bridgeAddress: address, accountIds: [a, b], rules: rules(auto) },
@@ -59,6 +64,87 @@ function fixture(source: string, otherRules: StrategyRule[] = []) {
   return { w, get, open, saved: () => saved, writes: () => writes, fail: () => { fail = true }, stop: () => scope.stop() }
 }
 
+test('品种与同名策略分别归类，分组、筛选、搜索、持久化和恢复均保留原始品种', async (t) => {
+  const f = fixture(global, [], 'GOLD')
+  t.after(f.stop)
+  const { w } = f
+  w.navigateTo('symbols')
+  w.ruleTargets.value = [a, auto, manual]
+  assert.deepEqual(w.ruleValueCounts.value, [{ value: 'XAUUSD', count: 2 }, { value: 'GOLD', count: 1 }])
+  w.ruleTargets.value = [global]
+  assert.equal(w.claimedPatterns('exactMatches').size, 0)
+  w.ruleName.value = rule.name
+  w.ruleExactMatches.value = ['XAUUSD', 'GOLD', 'GOLD_1']
+  await w.addRule()
+  assert.equal(w.ruleError.value, '')
+  assert.equal(w.ruleTables.value.current.length, 1)
+  assert.equal(w.ruleTables.value.current[0].rule.kind, 'symbol')
+  assert.equal(w.resolved.value[0].strategy, rule.name)
+  assert.equal(w.resolved.value[0].symbol, rule.name)
+  assert.equal(w.trades.value[0].symbol, 'XAUUSD')
+  w.openRuleEditor(w.ruleTables.value.current[0])
+  w.navigateTo('strategies')
+  assert.equal(w.originalRule.value, undefined)
+  assert.deepEqual(w.ruleExactMatches.value, [])
+  assert.deepEqual(w.ruleTables.value.current.map((row) => row.rule), [rule])
+
+  const restored = f.open()
+  await restored.switchAccount(auto)
+  assert.deepEqual(restored.symbols.value, [rule.name])
+  assert.deepEqual(restored.filterFacets.value.symbols, [rule.name])
+  assert.deepEqual(restored.corrFilterFacets.value.symbols, [rule.name])
+  assert.deepEqual(restored.symbolStats.value.map(({ name, count }) => [name, count]), [[rule.name, 2]])
+  restored.navigateTo('trades')
+  restored.search.value = 'gold'
+  assert.equal(restored.tableTrades.value.length, 1)
+  assert.equal(restored.tableTrades.value[0].originalSymbol, 'GOLD')
+  assert.equal(restored.tableTrades.value[0].strategy, 'original')
+  restored.search.value = rule.name
+  assert.equal(restored.tableTrades.value.length, 2)
+  const snapshot: AccountBackup = JSON.parse(f.saved())
+  snapshot.accounts = snapshot.accounts.filter((entry) => entry.workspace.trades.length)
+  assert.deepEqual(snapshot.accounts.map((entry) => entry.workspace.trades[0].symbol), ['XAUUSD', 'GOLD', 'XAUUSD'])
+  assert.equal(f.saved().includes('originalSymbol'), false)
+  const backup = (rules: ClassificationRule[]) => new Blob([JSON.stringify({
+    version: 4, ...snapshot, globalRules: rules,
+  })]) as File
+  restored.navigateTo('symbols')
+  await restored.clearGlobalRules()
+  assert.deepEqual(restored.globalRules.value, [rule])
+  assert.deepEqual(restored.symbols.value, ['GOLD', 'XAUUSD'])
+  assert.ok(await restored.restoreBackup(backup(snapshot.globalRules.filter((r) => r.kind === 'symbol'))))
+  assert.equal(restored.globalRules.value.length, 2)
+  assert.deepEqual(restored.symbols.value, [rule.name])
+})
+
+test('品种规则按分组、成员、全局的优先级生效，编辑和删除后立即重算，不对统一名重复套用规则', async (t) => {
+  const f = fixture(a, [{ kind: 'symbol', name: 'GOLD', suffixes: ['.m'] }], 'XAUUSD.m')
+  t.after(f.stop)
+  const { w } = f
+  w.navigateTo('symbols')
+  w.rulePrefixes.value = ['XAU']
+  await w.addRule([global])
+  w.ruleExactMatches.value = ['GOLD']
+  w.ruleName.value = '不应二次匹配'
+  await w.addRule([global])
+  assert.deepEqual(w.symbols.value, ['XAU'])
+  await w.switchAccount(auto)
+  assert.deepEqual(w.symbols.value, ['GOLD', 'XAU'])
+  w.rulePrefixes.value = ['XAU']
+  w.ruleName.value = '黄金'
+  await w.addRule([auto, manual])
+  assert.deepEqual(w.symbols.value, ['黄金'])
+  const row = w.ruleTables.value.current[0]
+  assert.deepEqual(new Set(row.ids), new Set([auto, manual]))
+  w.openRuleEditor(row)
+  w.ruleName.value = 'XAUUSD'
+  await w.addRule()
+  assert.deepEqual(w.symbols.value, ['XAUUSD'])
+  await w.removeRule(w.ruleTables.value.current[0])
+  assert.deepEqual(w.symbols.value, ['GOLD', 'XAU'])
+  assert.deepEqual(f.get(a), [rule])
+})
+
 test('编辑归属跨全局、自动组、手动组、账户和报告，单次提交不改交易与当前账户', async (t) => {
   const scopes = [global, a, b, auto, manual, report]
   for (const from of scopes) {
@@ -78,7 +164,7 @@ test('编辑归属跨全局、自动组、手动组、账户和报告，单次�
         assert.deepEqual(f.get(to, app), [rule])
         assert.equal(app.activeAccountId.value, a)
         assert.equal(app.trades.value[0].net, 3)
-        assert.equal(app.activeBridgeSource.value?.snapshotEtag, '"unchanged"')
+        assert.equal(app.activeBridgeSource.value?.syncCursor, 'unchanged')
         assert.deepEqual(app.savedGroups.value.find((g) => g.id === auto)?.accountIds, [a, b])
         assert.deepEqual(app.savedGroups.value.find((g) => g.id === manual)?.accountIds, [a, report])
       }
@@ -92,7 +178,7 @@ test('多选账户和报告只显示一行，重载可回显、改名和取消�
   const { w } = f
   assert.equal(w.ruleTargets.value.length, 0)
   w.ruleTargets.value = [a, b, report]
-  assert.deepEqual(w.ruleCommentCounts.value, [{ value: 'EA_beta', count: 3 }])
+  assert.deepEqual(w.ruleValueCounts.value, [{ value: 'EA_beta', count: 3 }])
   w.ruleSuffixes.value = ['_beta']
   assert.equal(w.ruleName.value, '_beta')
   w.rulePrefixes.value = ['Another']
@@ -107,7 +193,7 @@ test('多选账户和报告只显示一行，重载可回显、改名和取消�
   assert.deepEqual(new Set(row.ids), new Set([a, b, report]))
   restored.openRuleEditor(row)
   assert.deepEqual(restored.ruleTargets.value, row.ids)
-  assert.equal(restored.claimedComments('suffixes').size, 0)
+  assert.equal(restored.claimedPatterns('suffixes').size, 0)
   restored.ruleName.value = '新策略'
   restored.ruleTargets.value = [b, report]
   await restored.addRule()
@@ -131,7 +217,7 @@ test('多选分组去重成员，列表按当前归属切换，成员归类优�
   t.after(f.stop)
   const { w } = f
   w.ruleTargets.value = [auto, manual]
-  assert.deepEqual(w.ruleCommentCounts.value, [{ value: 'EA_beta', count: 3 }])
+  assert.deepEqual(w.ruleValueCounts.value, [{ value: 'EA_beta', count: 3 }])
   w.rulePrefixes.value = ['EA_']
   assert.equal(w.ruleName.value, 'EA_')
   w.ruleName.value = '组内'
@@ -158,7 +244,7 @@ test('分组、成员、报告混选，备注不重复，持久化后仍作为�
   t.after(f.stop)
   const { w } = f
   w.ruleTargets.value = [auto, manual, a, report]
-  assert.deepEqual(w.ruleCommentCounts.value, [{ value: 'EA_beta', count: 3 }])
+  assert.deepEqual(w.ruleValueCounts.value, [{ value: 'EA_beta', count: 3 }])
   w.rulePrefixes.value = ['EA_']
   await w.addRule()
   assert.equal(f.writes(), 1)

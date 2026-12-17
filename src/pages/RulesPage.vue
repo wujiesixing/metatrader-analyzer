@@ -3,15 +3,15 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Check, Pencil, Trash2 } from 'lucide-vue-next'
 import { translate } from '../i18n.ts'
 import AppSelect, { type SelectOption } from '../components/AppSelect.vue'
-import CommentPatternPicker from '../components/CommentPatternPicker.vue'
+import RulePatternPicker from '../components/RulePatternPicker.vue'
 import RulePatternTag from '../components/RulePatternTag.vue'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
-import { ruleConditionCount, ruleFields } from '../lib/analytics/strategyRules.ts'
+import { ruleConditionCount, ruleFields } from '../lib/analytics/classificationRules.ts'
 import { isGroupId } from '../lib/metatrader/localAccounts.ts'
 
 const {
   ruleTables, archivedAccounts, archivedGroups, accountOptions, settingsGroups,
-  originalRule, ruleTargets, ruleError,
+  originalRule, ruleTargets, ruleError, symbolRules,
   ruleName, rulePrefixes, ruleSuffixes, ruleExactMatches,
   openRuleEditor, cancelEditRule, addRule, removeRule, busy, accountsReady,
 } = useTradeWorkspace()
@@ -41,8 +41,8 @@ const targetOptions = computed<SelectOption[]>(() => {
   return options
 })
 const tables = computed(() => [
-  { id: 'current', heading: translate('当前生效策略'), rows: ruleTables.value.current },
-  { id: 'other', heading: translate('其他策略'), rows: ruleTables.value.other },
+  { id: 'current', heading: translate(symbolRules.value ? '当前生效品种' : '当前生效策略'), rows: ruleTables.value.current },
+  { id: 'other', heading: translate(symbolRules.value ? '其他品种' : '其他策略'), rows: ruleTables.value.other },
 ].filter((table) => table.rows.length))
 const disabled = computed(() => busy.value || !accountsReady.value)
 const hasConditions = computed(() => rulePrefixes.value.length || ruleSuffixes.value.length || ruleExactMatches.value.length)
@@ -66,16 +66,16 @@ onBeforeUnmount(cancelEditRule)
       :label="translate('归属')" placeholder="请选择目标" search-placeholder="搜索分组、账户或服务器"
       :options="targetOptions" :panel-min-width="388" :max-tags="1" :disabled="disabled"
     />
-    <CommentPatternPicker
+    <RulePatternPicker
       v-model:prefixes="rulePrefixes"
       v-model:suffixes="ruleSuffixes"
       v-model:exact-matches="ruleExactMatches"
       :disabled="disabled || !ruleTargets.length"
     />
     <label>
-      {{ translate('策略名称') }}
+      {{ translate(symbolRules ? '品种名称' : '策略名称') }}
       <input
-        v-model="ruleName" class="control-input" :placeholder="translate('例如：黄金区间突破')"
+        v-model="ruleName" class="control-input" :placeholder="translate(symbolRules ? '例如：XAUUSD' : '例如：黄金区间突破')"
         :disabled="disabled" required
       />
     </label>
@@ -93,8 +93,10 @@ onBeforeUnmount(cancelEditRule)
   <section class="panel form-panel" aria-labelledby="rules-heading">
     <div class="editor-heading">
       <div>
-        <h2 id="rules-heading">{{ translate('策略规则') }}</h2>
-        <p class="panel-lead">{{ translate('全局规则对所有账户和分组生效。编辑规则可调整归属。') }}</p>
+        <h2 id="rules-heading">{{ translate(symbolRules ? '品种规则' : '策略规则') }}</h2>
+        <p class="panel-lead">{{ translate(symbolRules
+          ? '例如，将 GOLD 和 XAUUSD.m 统一为 XAUUSD。原始品种名称会保留。'
+          : '全局规则对所有账户和分组生效。编辑规则可调整归属。') }}</p>
       </div>
     </div>
     <div v-for="table in tables" :key="table.id" class="table-wrap saved-data-table rule-table-wrap">
@@ -154,6 +156,6 @@ onBeforeUnmount(cancelEditRule)
         </tbody>
       </table>
     </div>
-    <p v-if="!tables.length" class="saved-data-empty">{{ translate('尚未添加策略规则。') }}</p>
+    <p v-if="!tables.length" class="saved-data-empty">{{ translate(symbolRules ? '尚未添加品种规则。' : '尚未添加策略规则。') }}</p>
   </section>
 </template>

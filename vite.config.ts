@@ -52,6 +52,7 @@ function standaloneBridge() {
 
 export default defineConfig(({ command, isPreview }) => ({
   base: command === 'build' || isPreview ? '/metatrader-analyzer/' : '/',
+  worker: { format: 'es' },
   plugins: [vue(), {
     name: 'standalone-bridge-download',
     configResolved(config) {

@@ -20,9 +20,22 @@ When changing an API or data format, update the affected components, tests, and 
 
 ### Bridge accounts and refresh
 
-- Identify accounts by platform, trimmed lower-case broker server and login. Live data and history belong to that identity. The bridge owns terminal selections, account switches and retries across terminals for the same account.
-- A successful `GET /v1/sources` updates the account set and automatic group for that connection only. Return one row per identity. Keep the bridge order, display the platform, login and server, and use individual statuses for alerts. Unconfirmed terminals in `pending` do not block other changes. A failed request preserves membership.
-- Scope an automatic group and its individual member reads to its bridge. For individual accounts and manual groups, try bridges in saved order. Deprioritize unavailable connections globally and failed history reads per connection and account. On a bridge change, validate full history without reusing another bridge’s cursor or ETag.
+The 2.0.0 app and bridge use read-only protocol `2` and MT4 reader `2.00`. Both endpoints check the origin, pairing code and selected terminal scope. Disable HTTP caching. Keep existing user data and discard old protocol validators.
+
+- Identify each account by platform, trimmed lower-case broker server and login string. The bridge handles terminal selection, account switches and retries between terminals. The browser identifies a connection by address and `bridgeId` and stores no terminal folders or terminal-to-login mapping.
+- `GET /v2/sources` returns ordered accounts, per-terminal health and live metrics. List each account once. Put terminals awaiting their first confirmed identity in `pending`. Use `null` for unavailable `live` data. Only a complete roster replaces the connection’s membership and order. On a partial response, add confirmed accounts and apply explicit `removedAccountIds` only when `baseRosterRevision` matches the requested `X-Roster-Revision`. A failed request preserves membership.
+- `GET /v2/accounts/{accountId}/sync` verifies history, positions and symbol specifications for one account. It leaves membership unchanged. Optional request headers are `X-Sync-Mode` (`auto` or `full`) and `X-Sync-Cursor` from the last committed sync. Require full verification on manual history refresh, a change of reader, a bridge restart, a missing or invalid cursor, or 24 hours since the last full check.
+- Scope an automatic group and its members to its own connection. For individual accounts and manual groups, try connections in saved order. Deprioritize failed connections across accounts and failed account reads only on that route. Retry a busy bridge later. When switching sources, keep balances and cursors tied to their respective sources.
+
+- When a stream fails with `retryFull: true`, discard every frame and retry once with `X-Sync-Retry: 1`, `X-Sync-Mode: full` and no cursor. A failed local delta reconciliation uses the same retry budget. Keep the previous data if verification fails again.
+
+### Verify and store history
+
+- Use terminal timestamps in milliseconds and string ticket IDs. Recheck the 24 hours before the last event’s second. For MT5, narrow the replacement range only after verifying the earlier portion, keeping the entire final second. MT4 sends the whole window when it changes. History supports `replaceAll`, `replaceWindow` (inclusive start, exclusive end) and `unchanged`. Positions independently use `replace` or `unchanged`. Read `verifiedScope` for the actual verification scope.
+- Small batches use JSON. Larger batches use NDJSON records in the order `begin`, `part`, `end`. Limit each part to 2,000 rows and 1 MiB, each batch to 4,096 records and 256 MiB uncompressed. A network chunk may split a line or contain several. Check batch identity, sequence, schemas, digest and counts. Discard incomplete streams even after HTTP 200. Never splice results from different batches or terminals.
+- Read MT5 orders and deals in time ranges and verify each table separately. If a reported zero conflicts with nonempty rows, reread independent intervals and compare tickets and contents. Reject nonzero count mismatches, missing rows, duplicates and changed contents. Reference symbol specifications by broker symbol. For MT4, distinguish the history pool size from the exported count of closed trades, cash and credit entries. Exclude cancelled pending orders.
+- The bridge keeps bounded verification metadata in memory and no permanent trade history. The browser loads saved histories on demand. Verify identity, time range, tickets, counts and balances before committing the data and cursor. Load every entry in the backup scope, even when unopened in this session. Exclude pairing codes, cursors, binding revisions and raw sync caches.
+- Derive execution quality from the same trade history as the Trades page, with independent filters. Recalculate when the selected history changes. Opening the page must not trigger an extra bridge request. Do not persist a separate copy of trades or analysis results for this page.
 
 ## Develop the website
 
@@ -53,6 +66,8 @@ Production packages prefill the published site under **Allowed website addresses
 ## Verify the MT4 reader
 
 The desktop bridge, Python script, and website ship `bridge/mt4/MetaTraderAnalyzerReader.ex4`. After editing the source, run the MT4 installation's `metaeditor.exe` with `/compile:"<absolute path to a clean copy of MetaTraderAnalyzerReader.mq4>" /log`. Check the compilation log for errors and warnings, then replace the repository's `.ex4` before packaging. CI bundles the compiled reader. Production users attach it manually on first use. [MetaEditor command-line compiler](https://www.metatrader5.com/en/metaeditor/help/beginning/integration_ide)
+
+The reader sends a heartbeat every 4 seconds and immediately on changes in identity, connectivity or record counts. Reject a heartbeat older than 12 seconds or predating the terminal process. Requests carry a random nonce, start time in seconds and page number. The bridge requests the next page only after consuming the previous page. Heartbeats continue while the reader waits. Cap each page at 2,000 rows and 1 MiB. Stop and clean up on 30 seconds without progress, a 5-minute total timeout, account changes or failed validation.
 
 On Windows, run the startup smoke test against a local MT4 installation before releasing. Use the path to the MT4 executable on the test machine.
 

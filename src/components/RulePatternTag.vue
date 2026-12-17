@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { translate } from '../i18n.ts'
-import type { RuleField } from '../lib/analytics/strategyRules.ts'
+import type { RuleField } from '../lib/analytics/classificationRules.ts'
 
 defineProps<{ field: RuleField; value: string }>()
 const labels = { prefixes: '前缀', suffixes: '后缀' }

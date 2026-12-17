@@ -4,28 +4,34 @@ import asyncio
 import gzip
 import hashlib
 import ipaddress
-import json
 import math
 import re
 import secrets
 import ssl
 import time
-from dataclasses import dataclass
+import zlib
+from collections import OrderedDict
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from bridge.branding import BRIDGE_VERSION
 from bridge.mt5_history import HistoryReadError
-from bridge.remote.terminal_reader import SOURCE_ID, Source
+from bridge.remote.account_sync import CursorCache, SyncBatch, encode_json
+from bridge.remote.terminal_reader import Source, TerminalError
 
 
-BRIDGE_PROTOCOL = "metatrader-analyzer-bridge"
-BRIDGE_ROUTE = "/v1/sources"
-SNAPSHOT_ROUTE = re.compile(rf"{BRIDGE_ROUTE}/({SOURCE_ID.pattern})/snapshot")
+BRIDGE_PROTOCOL = 2
+BRIDGE_ROUTE = "/v2/sources"
+SYNC_ROUTE = re.compile(r"/v2/accounts/([a-f0-9]{32})/sync")
+SYNC_TOKEN = re.compile(rb"[A-Za-z0-9_-]{1,128}")
+MAX_PENDING_SYNCS = 8
+QUEUE_TIMEOUT = 10
+PROGRESS_TIMEOUT = 30
+BATCH_TIMEOUT = 300
 LOCAL_HOST, LOCAL_PORT = "127.0.0.1", 8765
 ACCESS_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
-MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 MAX_SOURCES = 100
 GZIP_MIN_BYTES = 1024
 AUTH_MAX_FAILURES = 5
@@ -102,44 +108,9 @@ class AuthRateLimiter:
         self.entries.pop(client_ip, None)
 
 
-SINCE_QUERY = re.compile(rb"since=([1-9][0-9]{0,9})")
-MAX_SINCE_TIMESTAMP = 4_102_444_800  # 2100-01-01T00:00:00Z
-
-
-def parse_since_query(query_string):
-    if not query_string:
-        return None
-    match = SINCE_QUERY.fullmatch(query_string)
-    if match is None:
-        raise ValueError("Invalid snapshot query.")
-    value = int(match.group(1))
-    if not 1 <= value <= MAX_SINCE_TIMESTAMP:
-        raise ValueError("Invalid snapshot query.")
-    return value
-
-
-def encode_json(data):
-    return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
-
-
 def accepts_gzip(headers):
     encoding = headers.get(b"accept-encoding", b"").decode("ascii", errors="ignore").lower()
     return any(part.split(";", 1)[0].strip() == "gzip" for part in encoding.split(","))
-
-
-def matches_etag(if_none_match, etag):
-    if not if_none_match or not etag:
-        return False
-    header = if_none_match.decode("ascii", errors="ignore").strip()
-    if header == "*":
-        return True
-    for candidate in header.split(","):
-        cleaned = candidate.strip()
-        if cleaned.startswith("W/"):
-            cleaned = cleaned[2:].strip()
-        if cleaned == etag:
-            return True
-    return False
 
 
 def normalize_url(value, *, website=False):
@@ -217,17 +188,6 @@ class ReloadableCertificate:
         socket.context = self.active_context
 
 
-@dataclass(frozen=True)
-class SnapshotParts:
-    etag: str
-    prefix: bytes
-    stable_json: bytes
-    suffix: bytes
-
-    def body(self):
-        return b"".join((self.prefix, memoryview(self.stable_json)[:-1], self.suffix))
-
-
 def account_source_id(source):
     """Stable across terminal moves. The bridge ID scopes each request separately."""
     key = (source.platform, source.server.strip().lower(), source.login.strip())
@@ -240,8 +200,43 @@ def terminal_order(label):
 
 
 def terminal_health(row):
-    return {key: row[key] for key in ("id", "label", "platform", "status", "checkedAt",
-                                     "readerVersion", "readerOutdated") if key in row}
+    health = {k: row[k] for k in ("id", "platform", "status", "readerVersion", "readerOutdated") if k in row}
+    health["checkedAtMs"] = int(row["checkedAt"] * 1000) if row.get("checkedAt") else None
+    return health
+
+
+def failure(code, **details):
+    return {"code": code, "bridgeVersion": BRIDGE_VERSION, **details}
+
+
+async def next_record(records, batch):
+    # A timeout may cancel the caller but must not release the execution slot or
+    # close the generator while a blocking SDK call is still running.
+    task = asyncio.create_task(asyncio.to_thread(next, records, None))
+    try:
+        async with asyncio.timeout(PROGRESS_TIMEOUT):
+            record = await asyncio.shield(task)
+    except (asyncio.CancelledError, TimeoutError):
+        batch.cancelled.set()
+        joined = asyncio.gather(task, return_exceptions=True)
+        while not joined.done():
+            try:
+                await asyncio.shield(joined)
+            except asyncio.CancelledError:
+                # A second cancellation (disconnect during shutdown) cannot
+                # abandon the same SDK worker either.
+                continue
+        raise
+    if record is None:
+        raise HistoryReadError("history_incomplete")
+    return record
+
+
+async def watch_disconnect(receive, operation):
+    while not operation.done():
+        if (await receive())["type"] == "http.disconnect":
+            operation.cancel()
+            return
 
 
 class RemoteReader:
@@ -259,12 +254,15 @@ class RemoteReader:
         self.sources = index_sources(sources)
         self.pending_sources = index_sources(pending_sources)
         self.terminals = terminals
-        self.read_slots = asyncio.Semaphore(4)
-        self.pending_snapshots = {}
+        self.read_slots = asyncio.Semaphore(1)
+        self.waiting = 0
+        self.flights = {}
+        self.cursors = CursorCache()
+        self.bindings = {}
+        self.rosters = OrderedDict()
         self.local_accounts = {}
         self.terminal_status = {}
-        self.failed_terminals = set()
-        self.last_reader = {}
+        self.failed_terminals = {}
         self.roster_lock = asyncio.Lock()
         self.auth_limiter = AuthRateLimiter()
 
@@ -283,7 +281,15 @@ class RemoteReader:
         original, confirmed = self.local_accounts.get(selected.id, (None, None))
         return confirmed if original is selected else None
 
-    def account_roster(self, sources, listed, verified):
+    def revision(self, selected, source):
+        previous = self.bindings.get(selected.id)
+        if previous and previous[0] is selected and previous[1] == source:
+            return previous[2]
+        revision = secrets.token_hex(16)
+        self.bindings[selected.id] = (selected, source, revision)
+        return revision
+
+    def account_roster(self, sources, listed, verified, base=None):
         # Preserve the last confirmed local login during an outage, never after a deselection.
         self.local_accounts = {
             key: (selected, verified.get(key) or self.bound_source(selected))
@@ -300,23 +306,52 @@ class RemoteReader:
             groups.setdefault(account_source_id(bound), []).append(
                 {**row, "login": bound.login, "server": bound.server})
         accounts = []
-        for key, rows in groups.items():
-            best = next((row for row in rows if row["status"] == "ready"), rows[0])
-            account = {**best, "id": key, "label": ", ".join(row["label"] for row in rows)}
-            if len(rows) > 1:
-                # Individual warnings are transient. Only the account can be queried.
-                account["terminals"] = [terminal_health(row) for row in rows]
-            accounts.append(account)
-        self.last_reader = {k: v for k, v in self.last_reader.items() if k in groups}
-        self.failed_terminals.intersection_update(
-            (key, row["id"]) for key, rows in groups.items() for row in rows)
-        return {
-            "protocol": BRIDGE_PROTOCOL, "version": 1,
-            "bridgeVersion": BRIDGE_VERSION, "bridgeId": self.bridge_id,
-            "sources": accounts, **({"pending": pending} if pending else {}),
+        self.bindings = {k: v for k, v in self.bindings.items() if sources.get(k) is v[0]}
+        self.failed_terminals = {
+            pair: self.failed_terminals[pair] for key, rows in groups.items() for row in rows
+            if (pair := (key, row["id"])) in self.failed_terminals
         }
+        for key, rows in groups.items():
+            best = min(rows, key=lambda row: (
+                row["status"] != "ready", self.failed_terminals.get((key, row["id"]), 0)))
+            selected = sources[best["id"]]
+            account = best.get("account")
+            live = None
+            if best["status"] == "ready" and account and best.get("checkedAt"):
+                live = {"balance": account["balance"], "equity": account["equity"], "floating": account["profit"],
+                        "sampledAtMs": int(best["checkedAt"] * 1000)}
+            accounts.append({
+                "accountId": key, "platform": best["platform"], "login": best["login"], "server": best["server"],
+                "bindingRevision": self.revision(selected, self.bound_source(selected)),
+                "currency": account["currency"] if live else None,
+                "health": [terminal_health(row) for row in rows], "live": live,
+            })
+        # A complete revision describes membership, not volatile sample data.
+        membership = {key: [r["id"] for r in rows] for key, rows in groups.items()}
+        revision = hashlib.sha256(encode_json(membership)).hexdigest()[:32]
+        complete = not pending and len(listed) == len(sources)
+        reply = {
+            "protocol": BRIDGE_PROTOCOL, "bridgeVersion": BRIDGE_VERSION, "bridgeId": self.bridge_id,
+            "rosterRevision": revision, "complete": complete, "accounts": accounts, "pending": pending,
+        }
+        if complete:
+            self.rosters[revision] = membership
+            self.rosters.move_to_end(revision)
+            if len(self.rosters) > 32:
+                self.rosters.popitem(last=False)
+        elif base in self.rosters:
+            # A missing row alone never proves removal. Check every previous reader
+            # for an explicit switch or deselection against a known complete roster.
+            confirmed = {k for ids in membership.values() for k in ids}
+            unknown = (sources.keys() | self.pending_sources.keys()) - confirmed
+            reply["baseRosterRevision"] = base
+            reply["removedAccountIds"] = [
+                key for key, readers in self.rosters[base].items()
+                if key not in groups and unknown.isdisjoint(readers)
+            ]
+        return reply
 
-    async def roster_response(self):
+    async def roster_response(self, base=None):
         async with self.roster_lock:
             for _ in range(2):
                 sources, pending = self.sources, self.pending_sources
@@ -324,9 +359,10 @@ class RemoteReader:
                 verified = {}
                 listed = await asyncio.to_thread(
                     self.terminals.roster, selected, verified_local=verified) if selected else []
-                if sources != self.sources or pending != self.pending_sources:
+                if (sources.keys() != self.sources.keys() or pending != self.pending_sources
+                        or any(self.sources.get(key) is not entry for key, entry in sources.items())):
                     continue
-                return 200, self.account_roster(sources, listed, verified)
+                return 200, self.account_roster(sources, listed, verified, base)
             return 503, {"code": "bridge_unavailable", "bridgeVersion": BRIDGE_VERSION}
 
     def candidates(self, account_id):
@@ -337,112 +373,172 @@ class RemoteReader:
                 result.append((selected, source))
         return sorted(result, key=lambda pair: (
             self.terminal_status.get(pair[0].id, "ready") != "ready",
-            (account_id, pair[0].id) in self.failed_terminals,
+            self.failed_terminals.get((account_id, pair[0].id), 0),
             terminal_order(pair[0].label),
         ))
 
     def still_selected(self, selected, source):
         return self.sources.get(selected.id) is selected and self.bound_source(selected) == source
 
-    async def snapshot_response(self, source_id, if_none_match=None, *, since=None):
-        candidates = self.candidates(source_id)
-        if not candidates and self.scheme == "http" and any(not self.bound_source(s) for s in self.sources.values()):
-            await self.roster_response()
-            candidates = self.candidates(source_id)
-        missing = (404, encode_json({"code": "remote_source_not_found", "bridgeVersion": BRIDGE_VERSION}), [])
-        failure = missing
-        for selected, source in candidates:
-            # A different terminal may have a shorter local history. Read it in full
-            # so the browser can check coverage before replacing the saved history.
-            previous = self.last_reader.get(source_id)
-            cursor = since if previous == selected.id or (previous is None and len(candidates) == 1) else None
-            status, payload, headers = await self.read_candidate(selected, source, source_id, cursor)
-            if not self.still_selected(selected, source):
-                continue
-            if status != 200:
-                failure = status, payload, headers
-                self.failed_terminals.add((source_id, selected.id))
-                since = None
-                continue
-            self.failed_terminals.discard((source_id, selected.id))
-            self.last_reader[source_id] = selected.id
-            if matches_etag(if_none_match, payload.etag):
-                return 304, b"", headers
-            body = await asyncio.to_thread(payload.body)
-            if self.still_selected(selected, source):
-                return 200, body, headers
-        return failure
+    async def serve_sync(self, account_id, cursor, full, retry, headers, receive, send, compress):
+        async def reject(status, data):
+            if status == 503:
+                headers.append((b"retry-after", b"3"))
+            await self.respond(send, status, headers, encode_json(data))
 
-    async def read_candidate(self, selected, source, account_id, since):
-        # Share only work in flight. Later reads must revalidate the running
-        # terminal and account, even when balance and trade counts are unchanged.
-        key = (id(selected), account_id, since)
-        task = self.pending_snapshots.get(key)
-        if task is None or task.done():
-            task = asyncio.create_task(self._read_snapshot(selected, source, account_id, since))
-            self.pending_snapshots[key] = task
-
-            def discard(done):
-                if self.pending_snapshots.get(key) is done:
-                    del self.pending_snapshots[key]
-
-            task.add_done_callback(discard)
-        return await asyncio.shield(task)
-
-    async def _read_snapshot(self, selected, source, account_id, since):
-        async with self.read_slots:
-            if not self.still_selected(selected, source):
-                return 404, b"", []
+        if self.waiting >= MAX_PENDING_SYNCS + 1:
+            return await reject(503, failure("bridge_busy"))
+        self.waiting += 1
+        watcher = asyncio.create_task(watch_disconnect(receive, asyncio.current_task())) if receive else None
+        try:
+            candidates = self.candidates(account_id)
+            if not candidates and self.scheme == "http" and any(not self.bound_source(s) for s in self.sources.values()):
+                await self.roster_response()
+                candidates = self.candidates(account_id)
+            if not candidates:
+                return await reject(404, failure("remote_source_not_found"))
+            # Only small, identical, in-flight results are shared. Slow clients
+            # cannot accumulate an independent queue of streamed pages.
+            key = (account_id, tuple(id(item[0]) for item in candidates), cursor, full, retry)
+            flight = self.flights.get(key)
+            if flight is not None:
+                try:
+                    result = await asyncio.wait_for(asyncio.shield(flight), QUEUE_TIMEOUT)
+                except TimeoutError:
+                    return await reject(503, failure("bridge_busy"))
+                if result and self.still_selected(*result[:2]):
+                    return await self.respond(send, 200, headers, result[2], use_gzip=compress)
+            flight = asyncio.get_running_loop().create_future()
+            self.flights[key] = flight
             try:
-                state, snapshot = await asyncio.to_thread(self.terminals.snapshot, source, since=since)
-            except HistoryReadError as error:
-                return 409, encode_json({
-                    "code": "history_unavailable", "bridgeVersion": BRIDGE_VERSION, **error.details,
-                }), []
-            extra_headers = []
-            if snapshot is None:
-                status, data = 409, {"code": state, "bridgeVersion": BRIDGE_VERSION}
                 try:
-                    payload = await asyncio.to_thread(encode_json, data)
-                except (ValueError, RecursionError):
-                    status = 502
-                    payload = encode_json({"code": "history_unavailable", "bridgeVersion": BRIDGE_VERSION})
-            else:
-                def build_snapshot_payload():
-                    snap = snapshot["snapshot"]
-                    captured_at = snap.get("capturedAt", "")
-                    stable_items = {k: v for k, v in snap.items() if k != "capturedAt"}
-                    # Encode the large history payload once and reuse those bytes for both ETag and response body.
-                    stable_json = encode_json(stable_items)
-                    digest = hashlib.sha256(f"{self.bridge_id}:{account_id}:{source.id}:{source.platform}:{since or 0}:".encode("ascii"))
-                    digest.update(stable_json)
-                    etag = '"' + digest.hexdigest()[:32] + '"'
-                    suffix = b',"capturedAt":' + encode_json(captured_at) + b"}}"
-                    prefix = encode_json({
-                        "bridgeVersion": BRIDGE_VERSION,
-                        "bridgeId": self.bridge_id,
-                        "sourceId": account_id,
-                        "platform": source.platform,
-                        "captured": snapshot["captured"],
-                    })
-                    prefix = prefix[:-1] + b',"snapshot":'
-                    if len(prefix) + len(stable_json) - 1 + len(suffix) > MAX_SNAPSHOT_BYTES:
-                        raise ValueError("History exceeds the response size limit.")
-                    return SnapshotParts(etag, prefix, stable_json, suffix)
+                    await asyncio.wait_for(self.read_slots.acquire(), QUEUE_TIMEOUT)
+                except TimeoutError:
+                    return await reject(503, failure("bridge_busy"))
+                try:
+                    error = await self.read_candidates(candidates, account_id, cursor, full, retry,
+                                                       flight, headers, send, compress)
+                finally:
+                    self.read_slots.release()
+                if error:
+                    return await reject(*error)
+            finally:
+                if not flight.done():
+                    flight.set_result(None)
+                if self.flights.get(key) is flight:
+                    del self.flights[key]
+        except asyncio.CancelledError:
+            if not watcher or not watcher.done():
+                raise
+        finally:
+            self.waiting -= 1
+            if watcher:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
 
-                try:
-                    payload = await asyncio.to_thread(build_snapshot_payload)
-                except (ValueError, RecursionError):
-                    status = 502
-                    payload = encode_json({"code": "history_unavailable", "bridgeVersion": BRIDGE_VERSION})
-                else:
-                    captured_header = str(snapshot["captured"]).encode("ascii")
-                    extra_headers.extend([
-                        (b"etag", payload.etag.encode("ascii")),
-                        (b"x-bridge-captured", captured_header),
-                    ])
-                    status = 200
-            return status, payload, extra_headers
+    async def read_candidates(self, candidates, account_id, cursor, full, retry, flight, headers, send, compress):
+        problem = 404, failure("remote_source_not_found")
+        async with asyncio.timeout(BATCH_TIMEOUT):
+            for index, (selected, source) in enumerate(candidates):
+                if not self.still_selected(selected, source):
+                    continue
+                revision = self.revision(selected, source)
+                prior = self.cursors.find(cursor, revision)
+                alternate = any(self.still_selected(*pair) and self.terminal_status.get(pair[0].id, "ready") == "ready"
+                                for pair in candidates[index + 1:])
+                for attempt in range(1 if retry or alternate else 2):
+                    if attempt:
+                        await asyncio.sleep(0.25)
+                    if not self.still_selected(selected, source):
+                        break
+                    header = {
+                        "protocol": BRIDGE_PROTOCOL, "bridgeVersion": BRIDGE_VERSION, "bridgeId": self.bridge_id,
+                        "accountId": account_id, "identity": {"platform": source.platform, "server": source.server,
+                                                             "login": source.login},
+                        "bindingRevision": revision, "batchId": secrets.token_hex(16), "baseCursor": cursor,
+                    }
+                    batch = SyncBatch(source, header, None if attempt or index else prior, full or attempt)
+                    with closing(batch.records(self.terminals)) as records:
+                        try:
+                            first = await next_record(records, batch)
+                        except TerminalError as error:
+                            problem = 409, failure(error.code)
+                            break
+                        except HistoryReadError as error:
+                            stage = error.details["stage"]
+                            if stage in ("history_too_large", "account_mismatch"):
+                                problem = (413 if stage == "history_too_large" else 409), failure(stage)
+                                break
+                            problem = 409, failure("history_unavailable", **error.details)
+                            # Release SDK rows and exception frames before retrying.
+                            continue
+                        except TimeoutError:
+                            return 503, failure("bridge_busy")
+                        except (OSError, ValueError, TypeError, SystemError, OverflowError):
+                            problem = 409, failure("history_unavailable")
+                            break
+                        if not self.still_selected(selected, source):
+                            break
+                        if batch.streamed:
+                            await self.stream(selected, source, batch, records, first, headers, send, compress,
+                                              can_retry=not (attempt or retry), alternate=alternate)
+                        else:
+                            self.cursors.remember(batch.token, batch.cursor)
+                            self.failed_terminals.pop((account_id, selected.id), None)
+                            flight.set_result((selected, source, first))
+                            await self.respond(send, 200, headers, first, use_gzip=compress)
+                        return None
+                if self.still_selected(selected, source):
+                    self.failed_terminals[account_id, selected.id] = time.monotonic()
+                # Another terminal might expose a different local history range.
+                full = True
+        return problem
+
+    async def stream(self, selected, source, batch, records, first, headers, send, compress, *, can_retry, alternate):
+        headers.append((b"content-type", b"application/x-ndjson; charset=utf-8"))
+        if compress:
+            compressor = zlib.compressobj(5, wbits=31)
+            headers.append((b"content-encoding", b"gzip"))
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
+
+        async def write(data, final=False):
+            if compress:
+                data = compressor.compress(data) + compressor.flush(zlib.Z_FINISH if final else zlib.Z_SYNC_FLUSH)
+            async with asyncio.timeout(PROGRESS_TIMEOUT):
+                await send({"type": "http.response.body", "body": data, "more_body": not final})
+
+        await write(first)
+        failed = (batch.header["accountId"], selected.id)
+        while True:
+            try:
+                if not self.still_selected(selected, source):
+                    raise HistoryReadError("account_mismatch")
+                line = await next_record(records, batch)
+                if not self.still_selected(selected, source):
+                    raise HistoryReadError("account_mismatch")
+            except TerminalError as error:
+                info = failure(error.code)
+            except HistoryReadError as error:
+                stage = error.details["stage"]
+                code = stage if stage in ("history_too_large", "account_mismatch") else "history_unavailable"
+                info = failure(code, **error.details)
+            except (OSError, ValueError, TypeError, SystemError, OverflowError):
+                info = failure("history_unavailable")
+            else:
+                if batch.cursor is not None:
+                    self.cursors.remember(batch.token, batch.cursor)
+                    self.failed_terminals.pop(failed, None)
+                    await write(line, final=True)
+                    return
+                await write(line)
+                continue
+            self.failed_terminals[failed] = time.monotonic()
+            # The client must discard every staged frame before trying another
+            # reader. Never splice two terminals into a single response.
+            if can_retry and (alternate or info["code"] == "history_unavailable"):
+                info["retryFull"] = True
+            await write(encode_json({"type": "error", "batchId": batch.batch, **info}) + b"\n", final=True)
+            return
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -454,8 +550,8 @@ class RemoteReader:
             allowed_origin = b"*"
         method = scope["method"]
         path = scope["path"]
-        snapshot_match = SNAPSHOT_ROUTE.fullmatch(path)
-        valid_path = path == BRIDGE_ROUTE or snapshot_match is not None
+        sync_match = SYNC_ROUTE.fullmatch(path)
+        valid_path = path == BRIDGE_ROUTE or sync_match is not None
         response_headers = [
             (b"cache-control", b"no-store"), (b"vary", b"Origin, Accept-Encoding"),
             (b"x-content-type-options", b"nosniff"),
@@ -463,33 +559,23 @@ class RemoteReader:
         ]
         if allowed_origin:
             response_headers.append((b"access-control-allow-origin", allowed_origin))
-            response_headers.append((b"access-control-expose-headers", b"X-Bridge-Version, ETag, X-Bridge-Captured"))
+            response_headers.append((b"access-control-expose-headers", b"X-Bridge-Version, Retry-After"))
         status, data = 200, None
-        query_string = scope["query_string"]
-        since = None
-        query_valid = True
-        if snapshot_match is not None and query_string:
-            try:
-                since = parse_since_query(query_string)
-            except ValueError:
-                query_valid = False
-        elif query_string:
-            query_valid = False
-
         if (
             scope["scheme"] != self.scheme or not allowed_origin
             or headers.get(b"host", b"").lower() != self.authority.encode("ascii")
         ):
             status, data = 403, {"code": "remote_origin_forbidden", "bridgeVersion": BRIDGE_VERSION}
-        elif not valid_path or not query_valid:
+        elif not valid_path or scope["query_string"]:
             status, data = 404, {"code": "route_not_found", "bridgeVersion": BRIDGE_VERSION}
         elif method == "OPTIONS":
             requested_headers = set(headers.get(b"access-control-request-headers", b"").lower().replace(b" ", b"").split(b","))
-            if headers.get(b"access-control-request-method") != b"GET" or requested_headers - {b"authorization", b"if-none-match", b""}:
+            allowed = {b"authorization", b"", b"x-sync-cursor", b"x-sync-mode", b"x-sync-retry", b"x-roster-revision"}
+            if headers.get(b"access-control-request-method") != b"GET" or requested_headers - allowed:
                 status, data = 403, {"code": "remote_origin_forbidden", "bridgeVersion": BRIDGE_VERSION}
             else:
                 status = 204
-                allow_headers = b"Authorization, If-None-Match" if b"if-none-match" in requested_headers else b"Authorization"
+                allow_headers = b"Authorization, X-Sync-Cursor, X-Sync-Mode, X-Sync-Retry, X-Roster-Revision"
                 response_headers.extend([
                     (b"access-control-allow-methods", b"GET"),
                     (b"access-control-allow-headers", allow_headers),
@@ -515,14 +601,20 @@ class RemoteReader:
                     status, data = 401, {"code": "remote_key_invalid", "bridgeVersion": BRIDGE_VERSION}
             else:
                 self.auth_limiter.record_success(client_ip)
-                if path == BRIDGE_ROUTE:
-                    status, data = await self.roster_response()
+                revision = headers.get(b"x-roster-revision")
+                cursor = headers.get(b"x-sync-cursor")
+                mode = headers.get(b"x-sync-mode", b"auto")
+                retry = headers.get(b"x-sync-retry")
+                if (retry is not None and (retry != b"1" or mode != b"full" or cursor is not None)) or mode not in (b"full", b"auto") or any(
+                    token is not None and not SYNC_TOKEN.fullmatch(token) for token in (cursor, revision)
+                ):
+                    status, data = 400, failure("invalid_request")
+                elif path == BRIDGE_ROUTE:
+                    status, data = await self.roster_response(revision.decode("ascii") if revision else None)
                 else:
-                    status, payload, extra_headers = await self.snapshot_response(
-                        snapshot_match.group(1), headers.get(b"if-none-match"), since=since,
-                    )
-                    response_headers.extend(extra_headers)
-                    await self.respond(send, status, response_headers, payload, use_gzip=accepts_gzip(headers))
+                    await self.serve_sync(sync_match.group(1), cursor.decode("ascii") if cursor else None,
+                                          mode == b"full", retry is not None, response_headers, receive, send,
+                                          accepts_gzip(headers))
                     return
         payload = encode_json(data) if data is not None else b""
         await self.respond(send, status, response_headers, payload, use_gzip=accepts_gzip(headers))
@@ -534,7 +626,7 @@ class RemoteReader:
             if use_gzip and len(payload) >= GZIP_MIN_BYTES:
                 payload = await asyncio.to_thread(gzip.compress, payload, 5)
                 headers.append((b"content-encoding", b"gzip"))
-        if status not in (204, 304):
+        if status != 204:
             headers.append((b"content-length", str(len(payload)).encode("ascii")))
         await send({"type": "http.response.start", "status": status, "headers": headers})
         await send({"type": "http.response.body", "body": payload})

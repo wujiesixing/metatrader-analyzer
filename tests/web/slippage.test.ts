@@ -8,6 +8,9 @@ import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts
 import { emptyTradeFilters } from '../../src/composables/useViewPreferences.ts'
 import { executionQuality, matchesExecution } from '../../src/lib/analytics/slippage.ts'
 import { pendingPrice, slipText, slipValue } from '../../src/lib/formatExecution.ts'
+import { readBridgeSnapshot } from '../../src/lib/metatrader/bridgeClient.ts'
+import { wireRoster, wireSync } from './bridgeFixtures.ts'
+import { terminalAccountId } from '../../src/lib/metatrader/localAccounts.ts'
 import { exportExcel, importFile, importTerminalSnapshot, parseRows } from '../../src/lib/reports/importer.ts'
 import { extractRawSnapshot, mergeDeltaSnapshot, nextDeltaSince } from '../../src/lib/reports/snapshotMerge.ts'
 import { parseSavedWorkspace } from '../../src/lib/workspaceValidation.ts'
@@ -42,6 +45,115 @@ function snapshot() {
 function paired(orderRows: unknown[][], dealRows: unknown[][]) {
   return parseRows([orders, ...orderRows, deals, ...dealRows], { platform: 'mt5', currency: 'USD' }).trades
 }
+
+function compactSnapshot(price = 4000) {
+  const frame = snapshot()
+  const table = frame.tables.orders
+  table.columns = table.columns.slice(0, -4)
+  table.rows = table.rows.map(row => row.slice(0, -4))
+  table.rows[0][7] = price
+  return { ...frame, symbolSpecs: { XAUUSD: [0.01, 0.05, 5, 5.5] } }
+}
+
+test('MT5 同品种参数引用可复用，参数无效或引用缺失时不接受同步结果', async (t) => {
+  const profile = { address: 'https://vps.example:8443', bridgeId: '03fd3881-7622-4f84-878c-6a5ebfad3510' }
+  const payload = wireSync({ ...profile, platform: 'mt5', sourceId: 'a', captured: 500, snapshot: compactSnapshot() })
+  t.mock.method(globalThis, 'fetch', async () => Response.json(payload))
+  const read = () => readBridgeSnapshot(profile, 'a', 'a'.repeat(43))
+  const [trade] = importTerminalSnapshot((await read()).snapshot).trades
+  assert.equal(slipValue(trade.openExecution), -35)
+  assert.equal(slipValue(trade.closeExecution), 12)
+  payload.specs.values.XAUUSD = [0.01, 0.05, 5]
+  await assert.rejects(read())
+  payload.specs.values.XAUUSD = [0.01, -1, 5, 5]
+  await assert.rejects(read())
+  delete payload.specs.values.XAUUSD
+  await assert.rejects(read())
+})
+
+test('成交质量随交易历史同步，打开、切换和重载无额外请求，失败保留原值，清除立即生效', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const values = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value) },
+    removeItem: (key: string) => { values.delete(key) },
+  }
+  const reopen = () => scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
+  const bridgeId = '03fd3881-7622-4f84-878c-6a5ebfad3510'
+  const source = { id: 'a', platform: 'mt5' as const, login: '123', server: 'Broker', status: 'ready', checkedAt: 10 }
+  const other = { ...source, id: 'b', login: '456' }
+  const id = terminalAccountId(source)
+  const requests: [string, string | null][] = []
+  let mode = 'ok'
+  t.mock.method(globalThis, 'fetch', async (input: string, options?: RequestInit) => {
+    const url = new URL(input)
+    const cursor = new Headers(options?.headers).get('X-Sync-Cursor')
+    requests.push([url.pathname + url.search, cursor])
+    if (url.pathname === '/v2/sources') {
+      return Response.json(wireRoster({ bridgeId, sources: [source, other] }))
+    }
+    if (mode === 'error') return Response.json({
+      code: 'history_unavailable', details: { stage: 'orders', expected: 0, received: 12769 },
+    }, { status: 409 })
+    const response = wireSync({
+      bridgeId, sourceId: source.id, platform: 'mt5', captured: 499 + requests.length,
+      snapshot: compactSnapshot(requests.length === 2 ? 4000 : 3999),
+    }, { cursor: cursor ?? undefined })
+    return Response.json(mode === 'cached' ? { ...response,
+      history: { mode: 'unchanged' }, positions: { mode: 'unchanged' } } : response)
+  })
+  async function showQuality(w: ReturnType<typeof reopen>) {
+    w.navigateTo('quality')
+    await nextTick()
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  const w = reopen()
+  assert.ok(await w.loadBridgeAccounts({ host: 'vps.example', port: '8443', pairingCode: 'a'.repeat(43), remember: true }))
+  const group = w.activeAccountId.value
+  await showQuality(w)
+  assert.equal(w.filtered.value.length, 0)
+  await w.switchAccount(id)
+  assert.deepEqual(requests, [['/v2/sources', null]])
+  await w.refreshTerminal()
+  assert.equal(w.activeRefreshError.value, '')
+  assert.deepEqual(requests.at(-1), ['/v2/accounts/a/sync', null])
+  assert.equal(w.trades.value.length, 1)
+  assert.equal(slipValue(w.filtered.value[0].openExecution), -35)
+  assert.equal(w.savedAccounts.value.find(row => row.id === id)?.action, 'clear')
+  await w.switchAccount(terminalAccountId(other))
+  assert.equal(w.filtered.value.length, 0)
+  await w.switchAccount(group)
+  assert.deepEqual(w.filtered.value.map(trade => trade.sourceAccountId), [id])
+  assert.equal(executionQuality(w.filtered.value, 'account').summary.samples, 2)
+  await w.switchAccount(id)
+  const restored = reopen()
+  assert.equal(restored.savedAccounts.value.find(row => row.id === id)?.action, 'clear')
+  await showQuality(restored)
+  assert.equal(requests.length, 2)
+  assert.equal(slipValue(restored.filtered.value[0].openExecution), -35)
+  restored.navigateTo('trades')
+  await restored.refreshTerminal()
+  assert.deepEqual(requests.at(-1), ['/v2/accounts/a/sync', null])
+  assert.equal(slipValue(restored.trades.value[0].openExecution), -135)
+  await showQuality(restored)
+  assert.equal(requests.length, 3)
+  assert.equal(slipValue(restored.filtered.value[0].openExecution), -135)
+  mode = 'cached'
+  await restored.refreshTerminal()
+  assert.deepEqual(requests.at(-1), ['/v2/accounts/a/sync', 'c502'])
+  assert.equal(restored.activeRefreshError.value, '')
+  assert.equal(slipValue(restored.filtered.value[0].openExecution), -135)
+  mode = 'error'
+  await restored.refreshTerminal()
+  assert.match(restored.activeRefreshError.value, /12769/)
+  assert.equal(slipValue(restored.filtered.value[0].openExecution), -135)
+  await restored.removeAccount(id)
+  assert.equal(restored.filtered.value.length, 0)
+  assert.equal(requests.length, 5)
+  assert.equal(restored.savedAccounts.value.find(row => row.id === id)?.action, 'forget')
+})
 
 test('MT5 挂单按实际买卖侧计算，点大小和最小跳动分开，滑点不重复计入盈亏', () => {
   const { trades: [t], report } = importTerminalSnapshot(snapshot())
@@ -238,7 +350,7 @@ test('增量跨日合并保留旧挂单，用最新成交重算，备份恢复�
   assert.equal(parseSavedWorkspace(saved), null)
 })
 
-test('交易页的滑点筛选联动搜索、分页和重置，绩效页使用自己的筛选范围', async (t) => {
+test('本地报告直接显示成交质量，品种重命名不覆盖原始数据或改变滑点，三个页面独立筛选', async (t) => {
   const scope = effectScope()
   t.after(() => scope.stop())
   const w = scope.run(() => createTradeWorkspace({ storage: null }))!
@@ -262,6 +374,23 @@ test('交易页的滑点筛选联动搜索、分页和重置，绩效页使用�
   assert.equal(w.filtered.value.length, 21)
   w.filters.value.symbols = ['GBPUSD']
   assert.equal(executionQuality(w.filtered.value, 'symbol').summary.samples, 0)
+  w.navigateTo('quality')
+  await nextTick()
+  assert.equal(w.filtered.value.length, 21)
+  assert.equal(executionQuality(w.filtered.value, 'symbol').summary.samples, 2)
+  w.navigateTo('symbols')
+  w.rulePrefixes.value = ['XAU']
+  w.ruleName.value = 'GOLD'
+  await w.addRule(['global'])
+  w.navigateTo('quality')
+  await nextTick()
+  w.filters.value.symbols = ['GOLD']
+  assert.equal(w.filtered.value.length, 1)
+  assert.equal(w.filtered.value[0].originalSymbol, 'XAUUSD')
+  assert.equal(slipValue(w.filtered.value[0].openExecution), -35)
+  assert.equal(w.trades.value[0].symbol, 'XAUUSD')
+  w.navigateTo('analysis')
+  assert.deepEqual(w.filters.value.symbols, ['GBPUSD'])
   w.page.value = 'trades'
   assert.equal(w.tableTrades.value.length, 1)
   w.resetFilters()
@@ -280,11 +409,16 @@ test('中英文 Excel 导出和重新导入保留可计算的两侧及真实零�
   t.after(() => { XLSX.set_fs(undefined); setLanguage(previous) })
   for (const lang of ['zh', 'en'] as const) {
     setLanguage(lang)
-    exportExcel([first, second, stopLimit], 'slippage.xlsx')
+    exportExcel([{ ...first, originalSymbol: 'GOLD' }, second, stopLimit], 'slippage.xlsx')
     assert.ok(exported)
+    const workbook = XLSX.read(exported)
+    const [header, row] = XLSX.utils.sheet_to_json<string[]>(workbook.Sheets[workbook.SheetNames[0]], { header: 1 })
+    assert.equal(row[header.indexOf(lang === 'zh' ? '统一品种' : 'Mapped Symbol')], first.symbol)
     const { trades } = await importFile(new Blob([new Uint8Array(exported)]))
     const measured = trades.find((trade) => trade.id === first.id)!
     const zero = trades.find((trade) => trade.id === second.id)!
+    assert.equal(measured.symbol, 'GOLD')
+    assert.equal(zero.symbol, second.symbol)
     assert.deepEqual(measured.openExecution, first.openExecution)
     assert.deepEqual(measured.closeExecution, first.closeExecution)
     assert.equal(slipValue(zero.openExecution), 0)

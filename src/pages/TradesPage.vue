@@ -255,7 +255,7 @@ watch([sortKey, sortDir], () => {
             <td>{{ t.time.replace('T', ' ') }}</td>
             <td class="subtle">{{ t.id }}</td>
             <td>{{ t.openTime?.replace('T', ' ') || '—' }}</td>
-            <td class="trade-symbol" :title="t.symbol">
+            <td class="trade-symbol" :title="t.originalSymbol ? translate('原始品种：{symbol}', { symbol: t.originalSymbol }) : t.symbol">
               <b>{{ t.symbol }}</b>
             </td>
             <td>

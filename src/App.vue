@@ -17,8 +17,9 @@ import DashboardPage from './pages/DashboardPage.vue'
 import AnalysisPage from './pages/AnalysisPage.vue'
 import TradesPage from './pages/TradesPage.vue'
 import FundsPage from './pages/FundsPage.vue'
-import StrategiesPage from './pages/StrategiesPage.vue'
+import RulesPage from './pages/RulesPage.vue'
 import CorrelationPage from './pages/CorrelationPage.vue'
+import QualityPage from './pages/QualityPage.vue'
 import SettingsPage from './pages/SettingsPage.vue'
 
 const { page, mobile, accountsReady, activeAccountId } = provideTradeWorkspace()
@@ -27,8 +28,10 @@ const pages: Record<PageId, Component> = {
   analysis: AnalysisPage,
   trades: TradesPage,
   funds: FundsPage,
-  strategies: StrategiesPage,
+  strategies: RulesPage,
+  symbols: RulesPage,
   correlation: CorrelationPage,
+  quality: QualityPage,
   settings: SettingsPage,
 }
 const currentPage = computed(() => pages[page.value] || DashboardPage)
@@ -44,7 +47,7 @@ const currentPage = computed(() => pages[page.value] || DashboardPage)
         <PageHeading />
         <LocalDataNotice v-if="page === 'dashboard'" />
         <DataNotice />
-        <component :is="currentPage" :key="activeAccountId" />
+        <component :is="currentPage" :key="page + ':' + activeAccountId" />
       </div>
       <div v-else class="content" role="status">{{ translate('正在加载本地数据…') }}</div>
     </main>

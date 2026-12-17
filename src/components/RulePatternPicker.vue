@@ -4,8 +4,8 @@ import { ChevronDown } from 'lucide-vue-next'
 import { translate } from '../i18n.ts'
 import { useDropdown } from '../composables/useDropdown.ts'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
-import { useCommentPicker } from '../composables/useCommentPicker.ts'
-import { ruleConditionCount } from '../lib/analytics/strategyRules.ts'
+import { useRulePicker } from '../composables/useRulePicker.ts'
+import { ruleConditionCount } from '../lib/analytics/classificationRules.ts'
 import RulePatternTag from './RulePatternTag.vue'
 
 defineProps<{ disabled?: boolean }>()
@@ -13,25 +13,27 @@ const prefixes = defineModel<string[]>('prefixes', { required: true })
 const suffixes = defineModel<string[]>('suffixes', { required: true })
 const exactMatches = defineModel<string[]>('exactMatches', { required: true })
 const label = computed(() => translate('匹配条件'))
-const placeholder = computed(() => translate('搜索备注或输入前缀、后缀'))
+const { ruleValueCounts, claimedPatterns, ruleLabel, symbolRules } = useTradeWorkspace()
+const placeholder = computed(() => translate(symbolRules.value ? '搜索品种或输入前缀、后缀' : '搜索备注或输入前缀、后缀'))
 const { open, root, trigger, panel, search: searchEl, nativePopover, toggle, closeAndFocus, onFocusOut, onKeydown } = useDropdown(() => 360)
 const id = useId()
 const options = ref<HTMLElement | null>(null)
 
-const { ruleCommentCounts, claimedComments, ruleLabel } = useTradeWorkspace()
 const {
   query, resetSearch, affixes, filtered, remaining, showMore,
   selectedExact, allFilteredSelected, toggleOne, toggleAllFiltered,
-} = useCommentPicker(
-  ruleCommentCounts,
+} = useRulePicker(
+  ruleValueCounts,
   { prefixes, suffixes, exactMatches },
-  claimedComments,
+  claimedPatterns,
 )
 const conditions = computed(() => ({ prefixes: prefixes.value, suffixes: suffixes.value, exactMatches: exactMatches.value }))
 const count = computed(() => ruleConditionCount(conditions.value))
-const commentCount = computed(() => {
+const optionCount = computed(() => {
   const shown = filtered.value.length
-  return translate('{count} 条备注', { count: remaining.value ? shown + ' / ' + (shown + remaining.value) : shown })
+  return translate(symbolRules.value ? '{count} 个品种' : '{count} 条备注', {
+    count: remaining.value ? shown + ' / ' + (shown + remaining.value) : shown,
+  })
 })
 const summary = computed(() => {
   if (!count.value) return placeholder.value
@@ -107,9 +109,9 @@ watch(open, (visible) => {
               :disabled="!filtered.length"
               @click="toggleAllFiltered"
             >
-              {{ allFilteredSelected ? translate('取消全选') : translate('全选所示备注') }}
+              {{ allFilteredSelected ? translate('取消全选') : translate(symbolRules ? '全选所示品种' : '全选所示备注') }}
             </button>
-            <span class="subtle">{{ commentCount }}</span>
+            <span class="subtle">{{ optionCount }}</span>
           </div>
         </div>
         <div ref="options" class="comment-picker-options">
@@ -129,7 +131,7 @@ watch(open, (visible) => {
             <RulePatternTag :field="item.field" :value="item.value" />
             <span class="comment-picker-count">
               {{ item.disabled ? translate('已占用') : item.count
-                ? translate('{remarks} 条 · {count} 笔', { remarks: item.remarks, count: item.count })
+                ? translate(symbolRules ? '{remarks} 个品种 · {count} 笔' : '{remarks} 条 · {count} 笔', { remarks: item.remarks, count: item.count })
                 : translate('暂无匹配') }}
             </span>
           </label>
@@ -151,7 +153,7 @@ watch(open, (visible) => {
             {{ translate('显示更多') }}
           </button>
           <p v-if="!filtered.length && !affixes.length" class="comment-picker-empty">
-            {{ translate('暂无可用备注，可直接输入匹配内容。') }}
+            {{ translate(symbolRules ? '暂无可用品种，可直接输入前缀或后缀。' : '暂无可用备注，可直接输入匹配内容。') }}
           </p>
         </div>
         <div class="comment-picker-foot">

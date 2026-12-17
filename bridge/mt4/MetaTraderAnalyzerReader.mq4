@@ -1,40 +1,55 @@
 // Copyright (c) 2026 wujiesixing. Distributed under the MIT License.
 #property strict
-#property version "1.40"
+#property version "2.00"
 #property indicator_chart_window
 #property indicator_buffers 0
 
-const string ReaderVersion = "1.40";
+const string ReaderVersion = "2.00";
 const string Exchange = "MetaTraderAnalyzerBridge\\";
 const int TimerIntervalMs = 50;
-const uint HeartbeatIntervalMs = 1500;
-const uint HistorySliceMs = 40;
+const uint IdlePollMs = 250;
+const uint HeartbeatIntervalMs = 4000;
+const uint HistorySliceMs = 25;
 const int HistoryBatchSize = 64;
-const uint ReplyLifetimeMs = 10000;
-const ulong MaxSnapshotBytes = 32 * 1024 * 1024;
+const int MaxPageRows = 2000;
+const ulong MaxPageBytes = 1024 * 1024;
+const uint ReplyLifetimeMs = 30000;
+const uint ExportLifetimeMs = 300000;
 
 int readerLock = INVALID_HANDLE;
 int snapshotFile = INVALID_HANDLE;
 string lastRequest = "";
 string snapshotLogin = "";
 string snapshotServer = "";
+string snapshotCurrency = "";
+double snapshotBalance = 0;
+double snapshotCredit = 0;
 string snapshotDraft = "";
 datetime requestSince = 0;
 datetime snapshotSince = 0;
+int requestSeq = 0;
+int snapshotSeq = 0;
+int pageRows = 0;
 int historyCount = 0;
 int closedCount = 0;
+int closedSent = 0;
+int positionsSent = 0;
 int openCount = 0;
 int nextOrder = 0;
-bool firstOrder = true;
+bool exporting = false;
 bool hasHeartbeat = false;
 bool heartbeatConnected = false;
 string heartbeatLogin = "";
 string heartbeatServer = "";
 int heartbeatHistoryCount = -1;
 int heartbeatOpenCount = -1;
+double heartbeatBalance = 0;
+double heartbeatCredit = 0;
 bool hasReply = false;
 uint heartbeatAt = 0;
 uint replyAt = 0;
+uint lastPoll = 0;
+uint exportAt = 0;
 
 string JsonString(const string text)
 {
@@ -84,53 +99,41 @@ string AccountEnvelope(const bool connected, const string login, const string se
           ",\"company\":" + JsonString(AccountCompany()) +
           ",\"currency\":" + JsonString(AccountCurrency()) +
           ",\"balance\":" + JsonNumber(AccountBalance()) +
+          ",\"credit\":" + JsonNumber(AccountCredit()) +
           ",\"equity\":" + JsonNumber(AccountEquity()) +
           ",\"profit\":" + JsonNumber(AccountProfit()) + "}" +
           ",\"historyCount\":" + IntegerToString(OrdersHistoryTotal()) +
           ",\"openCount\":" + IntegerToString(OrdersTotal());
 }
 
+// The bridge acknowledges a consumed page by replacing request.txt with
+// the same nonce and since, and exactly the next page number.
 string RequestNonce()
 {
-   requestSince = 0;
    int file = FileOpen(Exchange + "request.txt", FILE_READ | FILE_TXT | FILE_ANSI, 0, CP_UTF8);
    if(file == INVALID_HANDLE)
       return "";
    string raw = "";
-   ulong size = FileSize(file);
-   if(size >= 32 && size <= 48)
+   if(FileSize(file) <= 52)
       raw = FileReadString(file);
    FileClose(file);
-   int len = StringLen(raw);
-   if(len < 32)
+   string fields[];
+   if(StringSplit(raw, ':', fields) != 3 || StringLen(fields[0]) != 32 ||
+      StringLen(fields[1]) < 1 || StringLen(fields[1]) > 10 ||
+      StringLen(fields[2]) < 1 || StringLen(fields[2]) > 5)
       return "";
-   string nonce = StringSubstr(raw, 0, 32);
-   for(int i = 0; i < 32; ++i)
+   for(int f = 0; f < 3; ++f)
    {
-      ushort character = StringGetCharacter(nonce, i);
-      if(!(character >= '0' && character <= '9') && !(character >= 'a' && character <= 'f'))
-         return "";
-   }
-   if(len > 32)
-   {
-      if(StringGetCharacter(raw, 32) != ':')
-         return "";
-      string sincePart = StringSubstr(raw, 33);
-      int sinceLen = StringLen(sincePart);
-      if(sinceLen < 1 || sinceLen > 10)
-         return "";
-      for(int j = 0; j < sinceLen; ++j)
+      for(int j = 0; j < StringLen(fields[f]); ++j)
       {
-         ushort digit = StringGetCharacter(sincePart, j);
-         if(digit < '0' || digit > '9')
+         ushort ch = StringGetCharacter(fields[f], j);
+         if(!(ch >= '0' && ch <= '9') && !(f == 0 && ch >= 'a' && ch <= 'f'))
             return "";
       }
-      long parsed = StringToInteger(sincePart);
-      if(parsed <= 0)
-         return "";
-      requestSince = (datetime)parsed;
    }
-   return nonce;
+   requestSince = (datetime)StringToInteger(fields[1]);
+   requestSeq = (int)StringToInteger(fields[2]);
+   return fields[0];
 }
 
 bool PublishHeartbeat(const bool connected, const string login, const string server)
@@ -147,35 +150,30 @@ bool PublishHeartbeat(const bool connected, const string login, const string ser
    return published;
 }
 
-string Timestamp(const datetime time)
+string Milliseconds(const datetime stamp)
 {
-   return time > 0 ? TimeToString(time, TIME_DATE | TIME_SECONDS) : "";
+   return stamp > 0 ? IntegerToString((long)stamp * 1000) : "null";
 }
 
-string SelectedOrderJson(const int type)
+string SelectedOrderJson(const int type, const datetime openTime, const datetime closeTime)
 {
-   datetime openTime = OrderOpenTime();
-   const datetime closeTime = OrderCloseTime();
-   if((type == 6 || type == 7) && openTime == 0)
-      openTime = closeTime;
-   return "{\"ticket\":" + JsonString(IntegerToString(OrderTicket())) +
-          ",\"type\":" + IntegerToString(type) +
-          ",\"openTime\":" + JsonString(Timestamp(openTime)) +
-          ",\"closeTime\":" + JsonString(Timestamp(closeTime)) +
-          ",\"symbol\":" + JsonString(OrderSymbol()) +
-          ",\"volume\":" + JsonNumber(OrderLots()) +
-          ",\"openPrice\":" + JsonNumber(OrderOpenPrice()) +
-          ",\"closePrice\":" + JsonNumber(OrderClosePrice()) +
-          ",\"profit\":" + JsonNumber(OrderProfit()) +
-          ",\"commission\":" + JsonNumber(OrderCommission()) +
-          ",\"swap\":" + JsonNumber(OrderSwap()) +
-          ",\"magic\":" + JsonString(OrderMagicNumber() == 0 ? "" : IntegerToString(OrderMagicNumber())) +
-          ",\"comment\":" + JsonString(OrderComment()) + "}";
+   // The bridge splits these rows into mt4.closed.1 and positions.1.
+   return "[" + JsonString(IntegerToString(OrderTicket())) + "," + IntegerToString(type) +
+          "," + Milliseconds(openTime) + "," + Milliseconds(closeTime) +
+          "," + JsonString(OrderSymbol()) + "," + JsonNumber(OrderLots()) +
+          "," + JsonNumber(OrderOpenPrice()) + "," + JsonNumber(OrderClosePrice()) +
+          "," + JsonNumber(OrderProfit()) + "," + JsonNumber(OrderCommission()) +
+          "," + JsonNumber(OrderSwap()) +
+          "," + JsonString(OrderMagicNumber() == 0 ? "" : IntegerToString(OrderMagicNumber())) +
+          "," + JsonString(OrderComment()) + "]";
 }
 
-bool WriteHistory(const string text)
+bool SameHistory()
 {
-   return FileWriteString(snapshotFile, text) > 0 && FileTell(snapshotFile) <= MaxSnapshotBytes;
+   return IsConnected() && IntegerToString(AccountNumber()) == snapshotLogin &&
+          AccountServer() == snapshotServer && AccountCurrency() == snapshotCurrency &&
+          AccountBalance() == snapshotBalance && AccountCredit() == snapshotCredit &&
+          OrdersHistoryTotal() == historyCount && OrdersTotal() == openCount;
 }
 
 void DiscardHistory()
@@ -186,120 +184,129 @@ void DiscardHistory()
       snapshotFile = INVALID_HANDLE;
    }
    FileDelete(snapshotDraft);
+   FileDelete(Exchange + "snapshot.json");
+   exporting = false;
+   hasReply = false;
+}
+
+bool WriteHistory(const string text)
+{
+   return FileWriteString(snapshotFile, text) > 0 && FileTell(snapshotFile) <= MaxPageBytes;
+}
+
+bool BeginPage()
+{
+   pageRows = 0;
+   snapshotFile = FileOpen(snapshotDraft, FILE_WRITE | FILE_TXT | FILE_ANSI, 0, CP_UTF8);
+   return snapshotFile != INVALID_HANDLE &&
+          WriteHistory(AccountEnvelope(true, snapshotLogin, snapshotServer) +
+                       ",\"nonce\":" + JsonString(lastRequest) +
+                       ",\"seq\":" + IntegerToString(snapshotSeq) +
+                       ",\"since\":" + IntegerToString((long)snapshotSince) +
+                       ",\"rows\":[");
 }
 
 void BeginHistory(const string login, const string server)
 {
    snapshotLogin = login;
    snapshotServer = server;
+   snapshotCurrency = AccountCurrency();
+   snapshotBalance = AccountBalance();
+   snapshotCredit = AccountCredit();
    snapshotSince = requestSince;
    historyCount = OrdersHistoryTotal();
-   closedCount = 0;
    openCount = OrdersTotal();
-   nextOrder = 0;
-   firstOrder = true;
-   snapshotFile = FileOpen(snapshotDraft, FILE_WRITE | FILE_TXT | FILE_ANSI, 0, CP_UTF8);
-   if(snapshotFile == INVALID_HANDLE)
-      return;
-   string modeHeader = snapshotSince > 0
-      ? ",\"mode\":\"delta\",\"since\":" + IntegerToString((long)snapshotSince)
-      : ",\"mode\":\"full\"";
-   if(!WriteHistory(AccountEnvelope(true, login, server) +
-                    ",\"nonce\":" + JsonString(lastRequest) +
-                    modeHeader +
-                    ",\"historyTotal\":" + IntegerToString(historyCount) +
-                    ",\"orders\":["))
+   closedCount = closedSent = positionsSent = nextOrder = snapshotSeq = 0;
+   exportAt = GetTickCount();
+   exporting = true;
+   if(!BeginPage())
       DiscardHistory();
 }
 
-bool SameHistory()
+bool PublishPage(const bool done)
 {
-   return IsConnected() && IntegerToString(AccountNumber()) == snapshotLogin &&
-          AccountServer() == snapshotServer && OrdersHistoryTotal() == historyCount &&
-          OrdersTotal() == openCount;
+   if(RequestNonce() != lastRequest || requestSeq != snapshotSeq || requestSince != snapshotSince ||
+      !SameHistory() ||
+      !WriteHistory("],\"scanned\":" + IntegerToString(nextOrder) +
+                    ",\"closedTotal\":" + IntegerToString(closedCount) +
+                    ",\"closedSent\":" + IntegerToString(closedSent) +
+                    ",\"positionsSent\":" + IntegerToString(positionsSent) +
+                    ",\"last\":" + (done ? "true" : "false") + "}"))
+      return false;
+   FileClose(snapshotFile);
+   snapshotFile = INVALID_HANDLE;
+   if(!FileMove(snapshotDraft, 0, Exchange + "snapshot.json", FILE_REWRITE))
+      return false;
+   hasReply = true;
+   exporting = !done;
+   replyAt = GetTickCount();
+   return true;
 }
 
-void ContinueHistory()
+bool ContinueHistory()
 {
-   if(!SameHistory())
-   {
-      DiscardHistory();
-      return;
-   }
    uint started = GetTickCount();
    string chunk = "";
    int buffered = 0;
-   do
+   int total = historyCount + openCount;
+   while(nextOrder < total)
    {
-      if(nextOrder == historyCount + openCount)
-      {
-         if(buffered > 0)
-         {
-            if(!WriteHistory(chunk))
-            {
-               DiscardHistory();
-               return;
-            }
-            chunk = "";
-            buffered = 0;
-         }
-         if(!SameHistory() || RequestNonce() != lastRequest || !WriteHistory("],\"closedTotal\":" + IntegerToString(closedCount) + "}"))
-         {
-            DiscardHistory();
-            return;
-         }
-         FileClose(snapshotFile);
-         snapshotFile = INVALID_HANDLE;
-         if(FileMove(snapshotDraft, 0, Exchange + "snapshot.json", FILE_REWRITE))
-         {
-            hasReply = true;
-            replyAt = GetTickCount();
-         }
-         else
-            DiscardHistory();
-         return;
-      }
+      if((uint)(GetTickCount() - started) >= HistorySliceMs)
+         break;
       bool historical = nextOrder < historyCount;
       int index = historical ? nextOrder : nextOrder - historyCount;
-      ++nextOrder;
       if(!OrderSelect(index, SELECT_BY_POS, historical ? MODE_HISTORY : MODE_TRADES))
-      {
-         DiscardHistory();
-         return;
-      }
+         return false;
       int orderType = OrderType();
-      bool marketOrder = orderType == OP_BUY || orderType == OP_SELL;
-      // The history pool also contains account balance and credit entries.
-      bool cashEntry = historical && (orderType == 6 || orderType == 7);
-      if(!marketOrder && !cashEntry)
-         continue;
-      // Count exported history across the entire selection, excluding cancelled pending orders.
-      if(historical)
-         ++closedCount;
-      if(historical && snapshotSince > 0)
+      bool cash = historical && (orderType == 6 || orderType == 7);
+      if(!cash && orderType != OP_BUY && orderType != OP_SELL)
       {
-         datetime closeTime = OrderCloseTime();
-         datetime openTime = OrderOpenTime();
-         if(closeTime < snapshotSince && openTime < snapshotSince)
-            continue;
+         ++nextOrder; // Cancelled or pending order.
+         continue;
       }
-      chunk += (firstOrder ? "" : ",") + SelectedOrderJson(orderType);
-      firstOrder = false;
-      ++buffered;
-      if(buffered >= HistoryBatchSize)
+      datetime closed = OrderCloseTime();
+      datetime opened = OrderOpenTime();
+      if(cash && opened == 0)
+         opened = closed;
+      if(opened <= 0 || (!cash && historical != (closed > 0)))
+         return false;
+      datetime settled = closed > 0 ? closed : opened;
+      if(historical && settled < snapshotSince)
+      {
+         ++nextOrder;
+         ++closedCount;
+         continue;
+      }
+      string row = SelectedOrderJson(orderType, opened, closed);
+      // Three bytes per UTF-16 code unit bound the UTF-8 payload. Reserve
+      // space for the footer. Retry a deferred row on the next page.
+      if(FileTell(snapshotFile) + (ulong)(3 * (StringLen(chunk) + StringLen(row) + 1) + 256) > MaxPageBytes)
+         return pageRows > 0 && (buffered == 0 || WriteHistory(chunk)) && PublishPage(false);
+      chunk += (pageRows == 0 ? "" : ",") + row;
+      ++pageRows;
+      ++nextOrder;
+      if(historical)
+      {
+         ++closedCount;
+         ++closedSent;
+      }
+      else
+         ++positionsSent;
+      if(++buffered >= HistoryBatchSize)
       {
          if(!WriteHistory(chunk))
-         {
-            DiscardHistory();
-            return;
-         }
+            return false;
          chunk = "";
          buffered = 0;
       }
+      if(pageRows >= MaxPageRows)
+         break;
    }
-   while((uint)(GetTickCount() - started) < HistorySliceMs);
    if(buffered > 0 && !WriteHistory(chunk))
-      DiscardHistory();
+      return false;
+   if(nextOrder == total || pageRows >= MaxPageRows)
+      return PublishPage(nextOrder == total);
+   return true;
 }
 
 int OnInit()
@@ -340,19 +347,15 @@ void OnTimer()
    bool connected = IsConnected();
    int account = connected ? AccountNumber() : 0;
    string login = account > 0 ? IntegerToString(account) : "";
-   string server = account > 0 ? AccountServer() : "";
+   string server = connected ? AccountServer() : "";
    bool canRead = login != "" && server != "";
-   string nonce = RequestNonce();
-   if(hasReply && (!canRead || nonce != lastRequest || (uint)(now - replyAt) >= ReplyLifetimeMs))
-   {
-      FileDelete(Exchange + "snapshot.json");
-      hasReply = false;
-   }
-
    int curHistoryCount = canRead ? OrdersHistoryTotal() : -1;
    int curOpenCount = canRead ? OrdersTotal() : -1;
+   double balance = canRead ? AccountBalance() : 0;
+   double credit = canRead ? AccountCredit() : 0;
    if(!hasHeartbeat || connected != heartbeatConnected || login != heartbeatLogin || server != heartbeatServer ||
       curHistoryCount != heartbeatHistoryCount || curOpenCount != heartbeatOpenCount ||
+      balance != heartbeatBalance || credit != heartbeatCredit ||
       (uint)(now - heartbeatAt) >= HeartbeatIntervalMs)
    {
       hasHeartbeat = PublishHeartbeat(connected, login, server);
@@ -361,25 +364,35 @@ void OnTimer()
       heartbeatServer = server;
       heartbeatHistoryCount = curHistoryCount;
       heartbeatOpenCount = curOpenCount;
+      heartbeatBalance = balance;
+      heartbeatCredit = credit;
       heartbeatAt = now;
    }
-   if(!canRead)
-   {
-      if(snapshotFile != INVALID_HANDLE)
-         DiscardHistory();
-      if(nonce != "")
-         lastRequest = nonce; // A new request is required after reconnecting.
+
+   if(!exporting && !hasReply && (uint)(now - lastPoll) < IdlePollMs)
       return;
-   }
-   if(nonce != lastRequest && snapshotFile != INVALID_HANDLE)
+   lastPoll = now;
+   string nonce = RequestNonce();
+   if((exporting || hasReply) &&
+      (nonce != lastRequest || !SameHistory() || (uint)(now - exportAt) >= ExportLifetimeMs ||
+       (hasReply && (uint)(now - replyAt) >= ReplyLifetimeMs)))
       DiscardHistory();
+
    if(nonce != "" && nonce != lastRequest)
    {
       lastRequest = nonce;
-      BeginHistory(login, server);
+      if(canRead && requestSeq == 0)
+         BeginHistory(login, server);
    }
-   if(snapshotFile != INVALID_HANDLE)
-      ContinueHistory();
+   else if(exporting && hasReply && requestSeq == snapshotSeq + 1 && requestSince == snapshotSince)
+   {
+      hasReply = false;
+      ++snapshotSeq;
+      if(!BeginPage())
+         DiscardHistory();
+   }
+   if(exporting && !hasReply && !ContinueHistory())
+      DiscardHistory();
 }
 
 int OnCalculate(const int rates_total, const int prev_calculated, const datetime &time[],

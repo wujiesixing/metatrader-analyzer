@@ -1,3 +1,4 @@
+import { wireRoster } from './bridgeFixtures.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { effectScope, nextTick } from 'vue'
@@ -25,6 +26,35 @@ function setup() {
   return { workspace, scope, values, storage }
 }
 
+test('账户品种规则同时处理历史和持仓，候选项始终取原名，未命中和交易数值保持原样', async (t) => {
+  const { workspace: w, scope } = setup()
+  t.after(() => scope.stop())
+  const { trades, report } = parseRows([
+    ['时间', '品种', '类型', '利润'],
+    ['2026.01.02', 'XAUUSD.m', 'buy', 10],
+    ['2026.01.03', 'EURUSD', 'sell', -5],
+  ])
+  w.trades.value = trades
+  w.report.value = { ...report, openPositions: [
+    { ...trades[0], symbol: 'GOLD', openTime: trades[0].time, openingCost: 0 },
+  ] }
+  w.navigateTo('symbols')
+  w.rulePrefixes.value = ['XAUUSD.']
+  w.ruleExactMatches.value = ['GOLD']
+  w.ruleName.value = 'XAUUSD'
+  await w.addRule([w.activeAccountId.value])
+  assert.deepEqual(w.symbols.value, ['EURUSD', 'XAUUSD'])
+  assert.equal(w.resolvedOpen.value[0].symbol, 'XAUUSD')
+  assert.equal(w.resolvedOpen.value[0].originalSymbol, 'GOLD')
+  assert.equal(w.report.value.openPositions[0].symbol, 'GOLD')
+  assert.deepEqual(w.resolved.value.map((trade) => trade.net), trades.map((trade) => trade.net))
+  w.ruleTargets.value = [w.activeAccountId.value]
+  assert.deepEqual(w.ruleValueCounts.value.map((row) => row.value).sort(), ['EURUSD', 'GOLD', 'XAUUSD.m'])
+  await w.removeRule(w.ruleTables.value.current[0])
+  assert.deepEqual(w.symbols.value, ['EURUSD', 'XAUUSD.m'])
+  assert.equal(w.resolvedOpen.value[0].symbol, 'GOLD')
+})
+
 test('前缀、后缀和精确匹配分别判断，命中任一项即可，编辑后保留同层规则顺序', async (t) => {
   const { workspace: w, scope } = setup()
   t.after(() => scope.stop())
@@ -41,9 +71,9 @@ test('前缀、后缀和精确匹配分别判断，命中任一项即可，编�
   assert.deepEqual(w.rules.value, [{ name: '固定', suffixes: ['_FIXED', '组'] }])
   assert.equal(w.resolvedOpen.value[0].strategy, '固定')
   w.ruleTargets.value = [w.activeAccountId.value]
-  assert.ok(w.ruleCommentCounts.value.some((item) => item.value === 'OPEN_FIXED'))
-  assert.ok(w.claimedComments('suffixes').has('_FIXED'))
-  assert.ok(!w.claimedComments('prefixes').has('_FIXED'))
+  assert.ok(w.ruleValueCounts.value.some((item) => item.value === 'OPEN_FIXED'))
+  assert.ok(w.claimedPatterns('suffixes').has('_FIXED'))
+  assert.ok(!w.claimedPatterns('prefixes').has('_FIXED'))
   w.ruleName.value = '系列'
   w.rulePrefixes.value = ['EA_']
   await w.addRule([w.activeAccountId.value])
@@ -57,7 +87,7 @@ test('前缀、后缀和精确匹配分别判断，命中任一项即可，编�
   w.openRuleEditor(w.ruleTables.value.current[0])
   assert.deepEqual(w.rulePrefixes.value, [])
   assert.deepEqual(w.ruleSuffixes.value, ['_FIXED', '组'])
-  assert.equal(w.claimedComments('suffixes').size, 0)
+  assert.equal(w.claimedPatterns('suffixes').size, 0)
   w.ruleName.value = '组合'
   w.rulePrefixes.value = ['止盈']
   w.ruleSuffixes.value = ['_FIXED']
@@ -69,13 +99,13 @@ test('前缀、后缀和精确匹配分别判断，命中任一项即可，编�
   w.openRuleEditor(w.ruleTables.value.current[0])
   assert.deepEqual(w.ruleSuffixes.value, ['_FIXED'])
   assert.deepEqual(w.ruleExactMatches.value, ['_FIXED_EXTRA'])
-  assert.equal(w.claimedComments('exactMatches').size, 0)
+  assert.equal(w.claimedPatterns('exactMatches').size, 0)
   w.cancelEditRule()
   assert.deepEqual(w.ruleSuffixes.value, [])
   assert.deepEqual(w.rulePrefixes.value, [])
   assert.deepEqual(w.ruleExactMatches.value, [])
   w.ruleTargets.value = [w.activeAccountId.value]
-  assert.ok(w.claimedComments('exactMatches').has('_FIXED_EXTRA'))
+  assert.ok(w.claimedPatterns('exactMatches').has('_FIXED_EXTRA'))
 
   w.trades.value = ['BOT_1', 'BOT_10', 'ABOT_1', 'bot_1', ' BOT_1 '].map(trade)
   w.ruleName.value = '完整'
@@ -506,21 +536,14 @@ test('连接账户在切换列表与已保存数据中始终排在导入报告�
     const fetchBefore = globalThis.fetch
     globalThis.fetch = async (input) => {
       const url = new URL(String(input))
-      if (url.pathname === '/v1/sources') {
-        return Response.json({
-          bridgeId: '03fd3881-7622-4f84-878c-6a5ebfad3510',
-          protocol: 'metatrader-analyzer-bridge',
-          version: 1,
-          sources: [{ id: 'a', label: 'MT5-1', platform: 'mt5', login: '123', server: 'Broker-Live', status: 'ready', checkedAt: 10 }],
-        })
-      }
-      return Response.json({
+      assert.equal(url.pathname, '/v2/sources')
+      return Response.json(wireRoster({
         bridgeId: '03fd3881-7622-4f84-878c-6a5ebfad3510',
-        sourceId: 'a',
-        platform: 'mt5',
-        captured: 200,
-        account: { login: '123', server: 'Broker-Live', company: 'Broker', currency: 'USD', balance: 500, equity: 500, profit: 0 },
-      })
+        sources: [{
+          id: 'a', platform: 'mt5', login: '123', server: 'Broker-Live', status: 'ready', checkedAt: 10,
+          account: { currency: 'USD', balance: 500, equity: 500, profit: 0 },
+        }],
+      }))
     }
     try {
       await w.loadBridgeAccounts({ host: '127.0.0.1', port: '8765', pairingCode: 'a'.repeat(43), remember: true })
@@ -834,6 +857,10 @@ test('PWA 安装状态检测：支持 Chromium 唤起原生安装、iOS Safari �
 test('History 路由兼容根路径与 GitHub Pages 子路径并安全兜底未知路径', () => {
   assert.equal(pageToPath('dashboard', '/'), '/')
   assert.equal(pageToPath('analysis', '/'), '/analysis')
+  assert.equal(pageToPath('quality', '/metatrader-analyzer/'), '/metatrader-analyzer/execution-quality')
+  assert.equal(parsePageFromPath('/metatrader-analyzer/execution-quality', '/metatrader-analyzer/'), 'quality')
+  assert.equal(pageToPath('symbols', '/metatrader-analyzer/'), '/metatrader-analyzer/symbols')
+  assert.equal(parsePageFromPath('/metatrader-analyzer/symbols', '/metatrader-analyzer/'), 'symbols')
   assert.equal(pageToPath('settings', '/metatrader-analyzer/'), '/metatrader-analyzer/settings')
   assert.equal(pageToPath('dashboard', '/metatrader-analyzer/'), '/metatrader-analyzer/')
 

@@ -5,8 +5,10 @@ export type PageId =
   | 'trades'
   | 'funds'
   | 'strategies'
+  | 'symbols'
   | 'analysis'
   | 'correlation'
+  | 'quality'
   | 'settings'
 export type Direction = 'buy' | 'sell'
 export type CorrelationKey = 'strategy' | 'symbol' | 'strategySymbol' | 'account' | 'accountStrategy'
@@ -51,6 +53,8 @@ export interface Execution {
 export interface Trade extends TradeOutcome {
   id: string
   symbol: string
+  /** Only present on an analysis row when a symbol rule renamed the broker's instrument. */
+  originalSymbol?: string
   direction: Direction
   volume: number
   profit: number
@@ -153,11 +157,14 @@ export interface ImportResult {
   report: AccountReport
   sheet?: string
 }
-export interface StrategyRule {
+export type RuleKind = 'strategy' | 'symbol'
+export interface ClassificationRule {
   name: string
+  /** By default a rule classifies opening comments into strategies. */
+  kind?: RuleKind
   /** Shared only by the targets selected together in one rule editor. */
   assignmentId?: string
-  /** Any one condition on the opening comment selects this strategy. */
+  /** Any one condition on the source value is sufficient. */
   prefixes?: string[]
   suffixes?: string[]
   exactMatches?: string[]
@@ -199,7 +206,7 @@ export interface AccountGroup {
   id: string
   name: string
   accountIds: string[]
-  rules?: StrategyRule[]
+  rules?: ClassificationRule[]
   /** Only automatic groups have an address. Their membership follows that connection. */
   bridgeAddress?: string
   createdAt: number
@@ -247,7 +254,7 @@ export interface SavedWorkspace {
   trades: Trade[]
   initial: number
   currency: string
-  rules: StrategyRule[]
+  rules: ClassificationRule[]
   account: string
   sourceMode: 'positions' | 'deals'
   report: AccountReport | null
@@ -255,6 +262,7 @@ export interface SavedWorkspace {
 export interface StorageAdapter {
   getItem(key: string): string | null
   setItem(key: string, value: string): void
+  removeItem?(key: string): void
 }
 export interface WorkspaceOptions {
   storage?: StorageAdapter | null
@@ -267,7 +275,7 @@ export interface WorkspaceState {
   trades: Ref<Trade[]>
   initial: Ref<number>
   currency: Ref<string>
-  rules: Ref<StrategyRule[]>
+  rules: Ref<ClassificationRule[]>
   account: Ref<string>
   page: Ref<PageId>
   mobile: Ref<boolean>

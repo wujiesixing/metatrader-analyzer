@@ -75,7 +75,7 @@ function downloadTemplate() {
       ><span class="modal-icon"><FileSpreadsheet :size="30" /></span>
       <h2 id="import-title">{{ translate('导入交易报告') }}</h2>
       <p>
-        {{ translate('支持 MT4/MT5 的历史报告、策略测试报告和自定义表格。可识别账号的历史报告会更新之前导入的条目，并保留策略规则。') }}
+        {{ translate('支持 MT4/MT5 的历史报告、策略测试报告和自定义表格。可识别账号的历史报告会更新之前导入的条目，并保留策略和品种规则。') }}
       </p>
       <p v-if="activeIdentity" class="import-account-hint">
         {{ translate('当前账号') }} <b>{{ accountReference(activeIdentity) }}</b>

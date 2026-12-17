@@ -11,13 +11,14 @@ Review MT4 and MT5 trades and backtests in your browser. Compare performance by 
 **Connect a running terminal.** Select **Connect MT4/MT5** and download MetaTrader Analyzer Bridge on the computer or Windows VPS running your terminals. Select the terminals, start the bridge and enter the pairing code in the app. The bridge is read-only.
 
 - **MT5** — Enable **Python integration** under **Tools → Options → Community**.
-- **MT4** — Attach the **MetaTraderAnalyzerReader** indicator to one chart and select **All History** in Account History.
+- **MT4** — Attach the **MetaTraderAnalyzerReader** indicator to one chart and select **All History** in Account History. When upgrading to v2, update the bridge first, remove the old indicator and attach reader **2.00**.
 
 [Bridge setup and troubleshooting](docs/USER_GUIDE.md#connect-mt4mt5) · [Terminal alerts](docs/USER_GUIDE.md#terminal-status-and-email-alerts)
 
 ## Work with your data
 
-- Switch accounts and reports in **Analysis data**. Use **Refresh trade history** to load history immediately.
+- Switch accounts and reports in **Analysis data**. By default, the app refreshes account data every minute and the current selection’s history every 10 minutes. Use **Refresh trade history** for an immediate full check.
+- [Execution quality](docs/USER_GUIDE.md#pending-prices-and-slippage) shows entry and exit slippage from the current trade history. Results update whenever that history changes.
 - Selected terminals follow account switches. Account refresh updates automatic groups and leaves manual groups unchanged. Each account counts once, even across multiple terminals.
 - Trade data is processed and stored in your browser. [Export a backup](docs/USER_GUIDE.md#back-up-and-restore-data) before clearing site data or switching browsers.
 

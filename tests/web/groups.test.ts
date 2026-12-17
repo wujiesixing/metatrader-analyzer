@@ -1,3 +1,4 @@
+import { wireRoster, wireSync } from './bridgeFixtures.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { effectScope, nextTick } from 'vue'
@@ -50,21 +51,23 @@ test('默认每分钟更新账户、每十分钟同步历史，后台标签页�
     else Reflect.deleteProperty(globalThis, 'document')
   })
   const timers = t.mock.method(globalThis, 'setInterval', () => 1)
+  let clock = Date.now()
+  t.mock.method(Date, 'now', () => clock)
   const paths: string[] = []
   const first = { id: 't1', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'A', status: 'ready', checkedAt: 10 }
   const second = { ...first, id: 't2', label: 'MT5-2', login: '102' }
   let sources = [first]
-  t.mock.method(globalThis, 'fetch', async (input: string) => {
+  t.mock.method(globalThis, 'fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input).pathname
     paths.push(path)
-    if (path.endsWith('/snapshot')) {
-      return Response.json({ bridgeId: bridgeIdA, sourceId: 't1', platform: 'mt5', captured: 400,
-        snapshot: mt5Snapshot('101', 'A', 1000, []) })
+    if (path.endsWith('/sync')) {
+      return Response.json(wireSync({ bridgeId: bridgeIdA, sourceId: 't1', platform: 'mt5', captured: 400,
+        snapshot: mt5Snapshot('101', 'A', 1000, []) }, { cursor: new Headers(init?.headers).get('X-Sync-Cursor') ?? undefined }))
     }
-    return Response.json({
-      bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1,
+    return Response.json(wireRoster({
+      bridgeId: bridgeIdA,
       sources,
-    })
+    }))
   })
   const storage = browserStorage()
   const w = scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
@@ -78,6 +81,10 @@ test('默认每分钟更新账户、每十分钟同步历史，后台标签页�
   assert.equal(interval, 60_000)
   paths.length = 0
   sources = [first, second]
+  tick()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(paths, [])
+  clock += 60_000
   tab.visibilityState = 'hidden'
   tick()
   historyTick()
@@ -87,20 +94,27 @@ test('默认每分钟更新账户、每十分钟同步历史，后台标签页�
   tab.visibilityState = 'visible'
   tick()
   await new Promise((resolve) => setImmediate(resolve))
-  assert.deepEqual(paths, ['/v1/sources'])
+  assert.deepEqual(paths, ['/v2/sources'])
   assert.deepEqual(w.savedGroups.value[0].accountIds, [first, second].map(terminalAccountId))
   assert.equal(w.activeAccountId.value, terminalAccountId(first))
+  tick()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(paths, ['/v2/sources'])
+  clock += 600_000
   historyTick()
   await new Promise<void>((resolve, reject) => {
-    const deadline = Date.now() + 5000
+    const deadline = performance.now() + 5000
     function check() {
       if (!w.refreshingTerminal.value) return resolve()
-      if (Date.now() > deadline) return reject(new Error('History refresh timed out'))
+      if (performance.now() > deadline) return reject(new Error('History refresh timed out'))
       setTimeout(check, 10)
     }
     check()
   })
-  assert.deepEqual(paths, ['/v1/sources', '/v1/sources/t1/snapshot'])
+  assert.deepEqual(paths, ['/v2/sources', '/v2/accounts/t1/sync'])
+  historyTick()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(paths, ['/v2/sources', '/v2/accounts/t1/sync'])
 })
 
 test('连接首次获取至少两个不同账户时建组，自动组禁止手动改名、编辑成员和删除', async (t) => {
@@ -111,19 +125,17 @@ test('连接首次获取至少两个不同账户时建组，自动组禁止手�
   let terminals = [
     { id: 't1', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'Broker-A', status: 'ready', checkedAt: 10 },
   ]
-  globalThis.fetch = async (input) => {
+  globalThis.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname
-    if (path === '/v1/sources') {
-      return Response.json({
+    if (path === '/v2/sources') {
+      return Response.json(wireRoster({
         bridgeId: bridgeIdA,
         bridgeVersion: '1.5.0',
-        protocol: 'metatrader-analyzer-bridge',
-        version: 1,
         sources: terminals.map((item, idx) => ({
           ...item,
           account: { login: item.login, server: item.server, company: 'Broker', currency: 'USD', balance: 1000 + idx * 500, equity: 1000 + idx * 500, profit: 0 },
         })),
-      })
+      }))
     }
     return Response.json({ code: 'route_not_found' }, { status: 404 })
   }
@@ -178,17 +190,17 @@ test('账户刷新自动同步成员，保留手动组和历史，交易历史�
   let sources = [a, b]
   const paths: string[] = []
   let unavailable = false
-  globalThis.fetch = async (input) => {
+  globalThis.fetch = async (input, init) => {
     const url = new URL(String(input))
     assert.equal(url.origin, bridgeA)
     paths.push(url.pathname)
     if (unavailable) return Response.json({ code: 'bridge_unavailable' }, { status: 503 })
-    if (url.pathname === '/v1/sources') {
-      return Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources })
+    if (url.pathname === '/v2/sources') {
+      return Response.json(wireRoster({ bridgeId: bridgeIdA, sources }))
     }
     const terminal = url.pathname.includes('/a/') ? a : b
-    return Response.json({ bridgeId: bridgeIdA, sourceId: terminal.id, platform: terminal.platform, captured: 400,
-      snapshot: mt5Snapshot(terminal.login, terminal.server, 1000) })
+    return Response.json(wireSync({ bridgeId: bridgeIdA, sourceId: terminal.id, platform: terminal.platform, captured: 400,
+      snapshot: mt5Snapshot(terminal.login, terminal.server, 1000) }, { cursor: new Headers(init?.headers).get('X-Sync-Cursor') ?? undefined }))
   }
   const storage = browserStorage()
   const open = () => scope.run(() => createTradeWorkspace({ storage }))!
@@ -208,7 +220,7 @@ test('账户刷新自动同步成员，保留手动组和历史，交易历史�
   assert.equal(await w.refreshGroupMembers(manual.id), false)
   assert.deepEqual(paths, [])
   await w.checkTerminalStatus()
-  assert.deepEqual(paths, ['/v1/sources'])
+  assert.deepEqual(paths, ['/v2/sources'])
   assert.deepEqual(ids(), [b, c].map(terminalAccountId))
   assert.match(w.notice.value, /新增 1 个，移出 1 个/)
   assert.equal(w.activeAccountId.value, manual.id)
@@ -258,13 +270,13 @@ test('远程换号时放弃迟到的旧历史，切回原账号后恢复原历�
   const late = new Promise<Response>((resolve) => { finishRead = resolve })
   const reads: string[] = []
   function history(balance: number, captured: number) {
-    return Response.json({ bridgeId: bridgeIdA, sourceId: original.id, platform: original.platform, captured,
-      snapshot: mt5Snapshot(original.login, original.server, balance) })
+    return Response.json(wireSync({ bridgeId: bridgeIdA, sourceId: original.id, platform: original.platform, captured,
+      snapshot: mt5Snapshot(original.login, original.server, balance) }, { cursor: captured === 400 ? undefined : 'c400' }))
   }
-  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input)).pathname
-    if (path === '/v1/sources') {
-      return Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [current, second] })
+    if (path === '/v2/sources') {
+      return Response.json(wireRoster({ bridgeId: bridgeIdA, sources: [current, second] }))
     }
     reads.push(path)
     return reads.length === 1 ? history(1000, 400) : late
@@ -296,7 +308,7 @@ test('远程换号时放弃迟到的旧历史，切回原账号后恢复原历�
   await w.switchAccount(terminalAccountId(original))
   assert.equal(report()?.balance, 1000)
   assert.equal(binding()?.sourceId, original.id)
-  assert.deepEqual(reads, ['/v1/sources/old/snapshot', '/v1/sources/old/snapshot'])
+  assert.deepEqual(reads, ['/v2/accounts/old/sync', '/v2/accounts/old/sync'])
   assert.equal(storage.getItem('metatrader-analyzer-accounts')!.includes(codeA), false)
 })
 
@@ -308,18 +320,18 @@ test('更新成员后手动读取历史，409 显示失败环节，保留对应�
   let sources = [a, b]
   const reads: string[] = []
   let failure: Record<string, unknown> | undefined
-  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input))
-    if (url.pathname === '/v1/sources') {
-      return Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources })
+    if (url.pathname === '/v2/sources') {
+      return Response.json(wireRoster({ bridgeId: bridgeIdA, sources }))
     }
-    const source = sources.find((s) => url.pathname === '/v1/sources/' + s.id + '/snapshot')!
+    const source = sources.find((s) => url.pathname === '/v2/accounts/' + s.id + '/sync')!
     reads.push(source.id)
     if (source.login === a.login && failure) {
       return Response.json({ code: 'history_unavailable', ...failure }, { status: 409 })
     }
-    return Response.json({ bridgeId: bridgeIdA, sourceId: source.id, platform: source.platform, captured: 400,
-      snapshot: mt5Snapshot(source.login, source.server, 1234) })
+    return Response.json(wireSync({ bridgeId: bridgeIdA, sourceId: source.id, platform: source.platform, captured: 400,
+      snapshot: mt5Snapshot(source.login, source.server, 1234) }, { cursor: new Headers(init?.headers).get('X-Sync-Cursor') ?? undefined }))
   })
   const w = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
   assert.ok(await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: codeA, remember: true }))
@@ -349,10 +361,10 @@ test('移除空账户需确认，保留连接，重新获取后恢复。移除�
   const a = { id: 'a', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'Broker', status: 'ready', checkedAt: 10 }
   const b = { ...a, id: 'b', label: 'MT5-2', login: '102' }
   const idA = terminalAccountId(a), idB = terminalAccountId(b)
-  globalThis.fetch = async (input) => new URL(String(input)).pathname === '/v1/sources'
-    ? Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [a, b] })
-    : Response.json({ bridgeId: bridgeIdA, sourceId: b.id, platform: b.platform, captured: 400,
-        snapshot: mt5Snapshot(b.login, b.server, 1500) })
+  globalThis.fetch = async (input, init) => new URL(String(input)).pathname === '/v2/sources'
+    ? Response.json(wireRoster({ bridgeId: bridgeIdA, sources: [a, b] }))
+    : Response.json(wireSync({ bridgeId: bridgeIdA, sourceId: b.id, platform: b.platform, captured: 400,
+        snapshot: mt5Snapshot(b.login, b.server, 1500) }, { cursor: new Headers(init?.headers).get('X-Sync-Cursor') ?? undefined }))
   let approved = false
   const storage = browserStorage()
   const open = () => scope.run(() => createTradeWorkspace({ storage, confirm: () => approved }))!
@@ -404,9 +416,9 @@ test('跨浏览器恢复按连接合并自动组，成员取自实际账户绑�
   const a = { id: 'a', label: 'MT5-1', platform: 'mt5' as const, login: '101', server: 'Broker', status: 'ready', checkedAt: 10 }
   const b = { ...a, id: 'b', label: 'MT5-2', login: '102' }
   const c = { ...a, id: 'c', label: 'MT5-3', login: '103' }
-  globalThis.fetch = async () => Response.json({
-    bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources: [a, b, c],
-  })
+  globalThis.fetch = async () => Response.json(wireRoster({
+    bridgeId: bridgeIdA, sources: [a, b, c],
+  }))
   const items = new Map<string, string>()
   const open = () => scope.run(() => createTradeWorkspace({ storage: browserStorage(items), confirm: () => true }))!
   const w = open()
@@ -440,19 +452,19 @@ test('重连按平台、服务器和账号对比，换号、换终端、缩组�
   const reads: string[] = []
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input))
-    if (url.pathname === '/v1/sources') {
+    if (url.pathname === '/v2/sources') {
       const pending = checking ? [{ ...a, id: 'pending', status: 'checking' }] : []
-      return Response.json({ bridgeId: bridgeIdA, protocol: 'metatrader-analyzer-bridge', version: 1, sources, pending })
+      return Response.json(wireRoster({ bridgeId: bridgeIdA, sources, pending, complete: !checking }))
     }
     reads.push(url.pathname)
     if (historyUnavailable) return Response.json({ code: 'history_unavailable' }, { status: 409 })
-    assert.equal(new Headers(init?.headers).has('If-None-Match'), false)
+    assert.equal(new Headers(init?.headers).has('X-Sync-Cursor'), false)
     assert.equal(url.search, '')
-    const terminal = sources.find((s) => url.pathname === '/v1/sources/' + s.id + '/snapshot')!
-    return Response.json({
+    const terminal = sources.find((s) => url.pathname === '/v2/accounts/' + s.id + '/sync')!
+    return Response.json(wireSync({
       bridgeId: bridgeIdA, sourceId: terminal.id, platform: terminal.platform, captured: 400,
       snapshot: mt5Snapshot(terminal.login, terminal.server, 1234),
-    }, { headers: { ETag: '"abc"' } })
+    }, { cursor: new Headers(init?.headers).get('X-Sync-Cursor') ?? undefined }))
   }
   const storage = browserStorage()
   const open = () => scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
@@ -484,9 +496,9 @@ test('重连按平台、服务器和账号对比，换号、换终端、缩组�
   assert.equal(w.savedGroups.value.find((item) => item.id === group)?.name, 'vps1.example')
   await w.switchAccount(idA)
   assert.equal(w.report.value?.balance, 1234)
-  assert.equal(w.activeBridgeSource.value?.snapshotEtag, undefined)
+  assert.equal(w.activeBridgeSource.value?.syncCursor, undefined)
   await w.refreshTerminal()
-  assert.deepEqual(reads, ['/v1/sources/a/snapshot', '/v1/sources/new/snapshot'])
+  assert.deepEqual(reads, ['/v2/accounts/a/sync', '/v2/accounts/new/sync'])
   historyUnavailable = true
   await w.refreshTerminal()
   assert.ok(w.activeRefreshError.value)
@@ -502,10 +514,12 @@ test('重连按平台、服务器和账号对比，换号、换终端、缩组�
   assert.doesNotMatch(storage.getItem('metatrader-analyzer-accounts')!, /MT5-1, MT5-10/)
   sources = []
   checking = true
-  assert.ok(await connect())
-  assert.match(w.notice.value, /移出 1 个/)
-  assert.equal(members(group), undefined)
+  await w.checkTerminalStatus()
+  assert.deepEqual(members(group), [idA])
   checking = false
+  assert.ok(await w.refreshGroupMembers(group))
+  assert.match(w.notice.value, /移出 1 个/)
+  assert.deepEqual(w.settingsGroups.value.find(item => item.id === group)?.accountIds, [])
   assert.equal(await connect(), false)
   assert.match(w.terminalError.value, /暂无共享终端/)
   assert.equal(members(group), undefined)
@@ -528,12 +542,12 @@ test('同一账户可在两个连接中共享一份数据，移出一个连接�
   const b = { ...a, id: 'b', label: 'MT5-2', login: '102' }
   const c = { ...a, id: 'c', label: 'MT4-1', platform: 'mt4' as const }
   let share = true
-  globalThis.fetch = async (input) => {
+  globalThis.fetch = async (input, init) => {
     const first = new URL(String(input)).origin === bridgeA
-    return Response.json({
-      bridgeId: first ? bridgeIdA : bridgeIdB, protocol: 'metatrader-analyzer-bridge', version: 1,
+    return Response.json(wireRoster({
+      bridgeId: first ? bridgeIdA : bridgeIdB,
       sources: first ? [a, b] : share ? [c, { ...a, id: 'other' }] : [c],
-    })
+    }))
   }
   const storage = browserStorage()
   const open = () => scope.run(() => createTradeWorkspace({ storage }))!
@@ -578,29 +592,29 @@ test('自动组限定连接，手动组与单账户依次重试并分别记住�
     const bridgeId = first ? bridgeIdA : bridgeIdB
     const connection = first ? 'A' : 'B'
     const balance = first ? 100 : 200
-    const terminal = [a, b].find((item) => url.pathname === '/v1/sources/' + item.id + '/snapshot')
+    const terminal = [a, b].find((item) => url.pathname === '/v2/accounts/' + item.id + '/sync')
     const key = connection + (terminal?.id ?? '')
     reads.push(key)
     if (!terminal) {
-      assert.equal(url.pathname, '/v1/sources')
+      assert.equal(url.pathname, '/v2/sources')
       if (first && delayA) await new Promise((resolve) => setTimeout(resolve, 15))
       const sources = (first && removeA ? [b] : [a, b]).map((item) => ({
         ...item, status: first && disconnected && item === a ? 'disconnected' : 'ready',
         account: mt5Snapshot(item.login, item.server, balance).account,
       }))
-      return Response.json({ bridgeId, protocol: 'metatrader-analyzer-bridge', version: 1, sources })
+      return Response.json(wireRoster({ bridgeId, sources }))
     }
-    validators.set(key, new Headers(init?.headers).get('If-None-Match'))
+    validators.set(key, new Headers(init?.headers).get('X-Sync-Cursor'))
     if (first && unreachable) return Response.json({ code: 'bridge_unavailable' }, { status: 503 })
     if (failures.has(key)) return Response.json({ code: 'history_unavailable' }, { status: 409 })
     const rows = !first && shorter ? [] : [
       ['1', '1', '1', '2026.02.05 09:00:00', 0, 'EURUSD', 'buy', 'in', 0.1, 1.1, 0, 0, 0, 0, '', ''],
       ['2', '1', '1', '2026.02.05 10:00:00', 0, 'EURUSD', 'sell', 'out', 0.1, 1.2, 10, 0, 0, 0, '', ''],
     ]
-    return Response.json({
+    return Response.json(wireSync({
       bridgeId, sourceId: terminal.id, platform: 'mt5', captured: 400,
       snapshot: mt5Snapshot(terminal.login, terminal.server, balance, rows),
-    }, { headers: { ETag: '"' + key + '"' } })
+    }, { cursor: new Headers(init?.headers).get('X-Sync-Cursor') ?? undefined }))
   })
   const w = scope.run(() => createTradeWorkspace({ storage: browserStorage() }))!
   assert.ok(await w.loadBridgeAccounts({ host: 'vps1.example', port: '8443', pairingCode: codeA, remember: true }))
@@ -841,60 +855,60 @@ test('Forward-Fill 联合余额曲线准确剔除跨账户出入金，计算组�
   assert.deepEqual(agg.trades.map((trade) => trade.strategy), ['策略一', '策略一'])
 })
 
-test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 ETag 304 + 账户维度相关性', async (t) => {
+test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 历史未变化 + 账户维度相关性', async (t) => {
   const scope = effectScope()
   const fetchBefore = globalThis.fetch
   t.after(() => { scope.stop(); globalThis.fetch = fetchBefore })
 
   let bridgeBOffline = false
-  let etagSentCount = 0
+  let unchangedCount = 0
   const termA = { id: 'a1', label: 'MT5-VPS1', platform: 'mt5' as const, login: '1001', server: 'S1', status: 'ready', checkedAt: 10 }
   const termB = { id: 'b1', label: 'MT5-VPS2', platform: 'mt5' as const, login: '2001', server: 'S2', status: 'ready', checkedAt: 10 }
   const termBad = { id: 'a2', label: 'MT4-VPS1', platform: 'mt4' as const, login: '', server: '', status: 'mt4_indicator_required', checkedAt: 10 }
 
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input))
-    const ifNoneMatch = new Headers(init?.headers).get('If-None-Match')
+    const cursor = new Headers(init?.headers).get('X-Sync-Cursor') ?? undefined
     if (url.origin === bridgeB && bridgeBOffline) throw new TypeError('Failed to fetch')
 
-    if (url.pathname === '/v1/sources') {
+    if (url.pathname === '/v2/sources') {
       return url.origin === bridgeA
-        ? Response.json({
-            bridgeId: bridgeIdA, bridgeVersion: '1.3.0', protocol: 'metatrader-analyzer-bridge', version: 1,
+        ? Response.json(wireRoster({
+            bridgeId: bridgeIdA, bridgeVersion: '1.3.0',
             sources: [{
               ...termA,
               account: { login: termA.login, server: termA.server, company: 'B', currency: 'USD', balance: 1500, equity: 1505, profit: 5 },
               watermark: { historyCount: 10 },
             }],
             pending: [termBad],
-          })
-        : Response.json({
-            bridgeId: bridgeIdB, bridgeVersion: currentAppVersion, protocol: 'metatrader-analyzer-bridge', version: 1,
+          }))
+        : Response.json(wireRoster({
+            bridgeId: bridgeIdB, bridgeVersion: currentAppVersion,
             sources: [{
               ...termB,
               account: { login: termB.login, server: termB.server, company: 'B', currency: 'USD', balance: 1500, equity: 1505, profit: 5 },
               watermark: { historyCount: 10 },
             }],
-          })
+          }))
     }
-    if (url.pathname.endsWith('/snapshot')) {
-      const tag = url.origin === bridgeA ? '"etag-a"' : '"etag-b"'
+    if (url.pathname.endsWith('/sync')) {
       const ver = url.origin === bridgeA ? '1.3.0' : currentAppVersion
-      if (ifNoneMatch === tag) {
-        etagSentCount++
-        return new Response(null, { status: 304, headers: { ETag: tag, 'X-Bridge-Captured': '405', 'X-Bridge-Version': ver } })
-      }
       const target = url.origin === bridgeA ? termA : termB
       const dealRows = [1, 2, 3, 4, 5].flatMap((day) => [
         [String(day * 2 - 1), String(day), String(day), `2026.02.0${day} 09:00:00`, 0, 'EURUSD', 'buy', 'in', 0.1, 1.1, 0, 0, 0, 0, '', 'StratA'],
         [String(day * 2), String(day), String(day), `2026.02.0${day} 10:00:00`, 0, 'EURUSD', 'sell', 'out', 0.1, 1.2, day * 10, 0, 0, 0, '', ''],
       ])
-      return new Response(JSON.stringify({
+      const payload = wireSync({
         bridgeId: url.origin === bridgeA ? bridgeIdA : bridgeIdB,
         bridgeVersion: ver,
         sourceId: target.id, platform: target.platform, captured: 400,
         snapshot: mt5Snapshot(target.login, target.server, 1500, dealRows),
-      }), { status: 200, headers: { 'Content-Type': 'application/json', ETag: tag, 'X-Bridge-Version': ver } })
+      }, { cursor })
+      if (cursor) {
+        unchangedCount++
+        return Response.json({ ...payload, capturedAtMs: 405000, history: { mode: 'unchanged' }, positions: { mode: 'unchanged' } })
+      }
+      return Response.json(payload)
     }
     return Response.json({ code: 'route_not_found' }, { status: 404 })
   }
@@ -910,13 +924,13 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
   const combo = await w.createGroup({ name: '双VPS组合', accountIds: [idA, idB], selectAfter: true })
   assert.ok(combo && isGroupId(w.activeAccountId.value))
 
-  // 手动同步组内全部历史（第 1 次全量，第 2 次全部命中 ETag 304）。
+  // 手动同步组内全部历史（第 1 次全量，第 2 次全部命中 历史未变化）。
   await w.refreshTerminal()
   assert.equal(w.trades.value.length, 10)
   assert.equal(w.report.value?.balance, 3000)
 
   await w.refreshTerminal()
-  assert.equal(etagSentCount, 2)
+  assert.equal(unchangedCount, 2)
 
   // 相关性页支持按账户维度分组。
   w.page.value = 'correlation'
@@ -964,12 +978,12 @@ test('多桥接平铺异常提醒 + 组内手动刷新跨桥接并发且支持 E
   let historyCalls = 0
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input))
-    if (url.pathname.endsWith('/snapshot')) historyCalls++
+    if (url.pathname.endsWith('/sync')) historyCalls++
     if (url.origin === bridgeB) await slow
     const response = await originalFetch(input, init)
     if (url.origin !== bridgeA) return response
     const data = await response.json()
-    data.sources[0].account.balance = 2000
+    data.accounts[0].live.balance = 2000
     return Response.json(data)
   }
   const pending = w.checkTerminalStatus()
@@ -1200,9 +1214,9 @@ test('前缀、后缀和完整备注按分组、账号、全局依次匹配并�
   const accB = w.activeAccountId.value
 
   // 选中全局通用后才跨所有账户汇总开仓备注。
-  assert.deepEqual(w.ruleCommentCounts.value, [])
+  assert.deepEqual(w.ruleValueCounts.value, [])
   w.ruleTargets.value = ['global']
-  assert.equal(w.ruleCommentCounts.value.length, 4)
+  assert.equal(w.ruleValueCounts.value.length, 4)
 
   // 添加全局公共前缀规则（一次配置，所有账户含未来新版本 BTCUSD_RB2_11_NEW 自动命中）
   w.ruleName.value = 'BTC突破系列'

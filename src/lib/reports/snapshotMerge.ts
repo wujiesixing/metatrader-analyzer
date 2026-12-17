@@ -24,7 +24,13 @@ export interface RawMt4Snapshot {
   periodStart?: number
 }
 
-export type RawBridgeSnapshot = RawMt5Snapshot | RawMt4Snapshot
+export type RawBridgeSnapshot = (RawMt5Snapshot | RawMt4Snapshot) & {
+  balance?: number
+  currency?: string
+  ledgerChange?: number
+  credit?: number
+  creditFlow?: number
+}
 
 /** 将终端时间格式 `YYYY.MM.DD HH:MM:SS` 解析为无时区偏移的 Unix 秒数。 */
 export function parseTerminalUnixTime(text: unknown): number {
@@ -75,12 +81,13 @@ function readMt5Tables(snapshot: Record<string, unknown>) {
     const time = columns.indexOf('Time')
     if (ticket < 0 || time < 0) return null
     const seen = new Set<string>()
+    const getTime = rowTime(columns)
     for (const row of table.rows as unknown[][]) {
       if (!Array.isArray(row) || row.length !== columns.length || typeof row[ticket] !== 'string' ||
           !row[ticket].trim() || seen.has(row[ticket])) return null
-      const timestamp = parseTerminalUnixTime(row[time])
+      const timestamp = getTime(row)
       if (!timestamp) return null
-      if (table !== positions) cursor = Math.max(cursor, timestamp)
+      if (table !== positions) cursor = Math.max(cursor, Math.floor(timestamp))
       seen.add(row[ticket])
     }
   }
@@ -146,24 +153,18 @@ export function extractRawSnapshot(
   return null
 }
 
-// Rows in the overlap are authoritative, including removals. Older tickets may
-// reappear when a pending order placed before the boundary is filled later.
-function replaceWindow<T>(
-  previous: T[], incoming: T[], since: number, time: (row: T) => number, key: (row: T) => unknown,
-) {
-  const rows = new Map<unknown, T>()
-  for (const row of previous) if (time(row) < since) rows.set(key(row), row)
-  for (const row of incoming) rows.set(key(row), row)
-  return [...rows.values()]
-}
-
 function rowTime(columns: string[]) {
-  const index = columns.indexOf('Time')
-  return (row: unknown[]) => parseTerminalUnixTime(row[index])
+  const done = columns.indexOf('Time Done MSC')
+  const msc = columns.indexOf('Time MSC')
+  const time = columns.indexOf('Time')
+  return (row: unknown[]) => {
+    const tick = row[done] || row[msc]
+    return typeof tick === 'number' && tick > 0 ? tick / 1000 : parseTerminalUnixTime(row[time])
+  }
 }
 
 function mt4Time(order: Record<string, unknown>) {
-  return Math.max(parseTerminalUnixTime(order.openTime), parseTerminalUnixTime(order.closeTime))
+  return parseTerminalUnixTime(order.closeTime) || parseTerminalUnixTime(order.openTime)
 }
 
 function lostHistory<T>(
@@ -196,45 +197,91 @@ export function mergeDeltaSnapshot(
   base: RawBridgeSnapshot,
   incoming: Record<string, unknown>,
 ): { merged: Record<string, unknown>; nextRaw: RawBridgeSnapshot } | null {
-  const since = nextDeltaSince(base)
-  if (!since || incoming.platform !== base.platform || incoming.mode !== 'delta' || incoming.since !== since) return null
+  if (incoming.platform !== base.platform || incoming.mode !== 'delta') return null
+  const unchanged = incoming.historyUnchanged === true
+  const positionsSame = incoming.positionsUnchanged === true
+  const start = typeof incoming.fromMs === 'number' ? incoming.fromMs / 1000 : incoming.since
+  const end = typeof incoming.toExclusiveMs === 'number' ? incoming.toExclusiveMs / 1000 : Infinity
+  if (!unchanged && (typeof start !== 'number' || !(start >= 0 && start < end) ||
+    (incoming.fromMs === undefined && start !== nextDeltaSince(base)) ||
+    (base.cursor && (start > base.cursor || end <= base.cursor)))) return null
+
+  // Keep rows outside the half-open replacement window. extractRawSnapshot rejects
+  // cross-boundary duplicates, including a ticket shifted out of the saved range.
+  function splice<T>(old: T[], batch: T[], time: (row: T) => number) {
+    if (unchanged) return batch.length ? null : old
+    const inside = (row: T) => time(row) >= (start as number) && time(row) < end
+    if (!batch.every(inside)) return null
+    return old.filter((row) => !inside(row)).concat(batch)
+  }
   const merged: Record<string, unknown> = { ...incoming, mode: 'full' }
   delete merged.since
   if (base.platform === 'mt5') {
     const tables = readMt5Tables(incoming)
-    if (!tables || incoming.dealsTotal === undefined || incoming.ordersTotal === undefined ||
-        !sameColumns(base.ordersColumns, tables.ordersColumns) ||
+    if (!tables || !sameColumns(base.ordersColumns, tables.ordersColumns) ||
         !sameColumns(base.dealsColumns, tables.dealsColumns) ||
         !sameColumns(base.positionsColumns, tables.positionsColumns)) return null
-    const replace = (columns: string[], old: unknown[][], rows: unknown[][]) => {
-      const ticket = columns.indexOf('Ticket')
-      return { columns, rows: replaceWindow(old, rows, since, rowTime(columns), (row) => row[ticket]) }
-    }
+    const orders = splice(base.orders, tables.orders, rowTime(base.ordersColumns))
+    const deals = splice(base.deals, tables.deals, rowTime(base.dealsColumns))
+    if (!orders || !deals) return null
     merged.tables = {
-      orders: replace(base.ordersColumns, base.orders, tables.orders),
-      deals: replace(base.dealsColumns, base.deals, tables.deals),
-      positions: { columns: tables.positionsColumns, rows: tables.positions },
+      orders: { columns: base.ordersColumns, rows: orders },
+      deals: { columns: base.dealsColumns, rows: deals },
+      positions: { columns: base.positionsColumns, rows: positionsSame ? base.positions : tables.positions },
     }
   } else {
-    if (!Array.isArray(incoming.orders) || incoming.closedTotal === undefined ||
+    if (!Array.isArray(incoming.orders) || !incoming.orders.every(isRecord) ||
         typeof incoming.historyTotal !== 'number' || incoming.historyTotal < base.historyTotal) return null
-    const tickets = new Set<string>()
-    for (const item of incoming.orders) {
-      if (!isRecord(item) || typeof item.ticket !== 'string' || tickets.has(item.ticket)) return null
-      tickets.add(item.ticket)
-    }
-    merged.orders = replaceWindow(base.closedOrders, incoming.orders, since, mt4Time, (row) => row.ticket)
+    const closed = splice(base.closedOrders, incoming.orders.filter(isMt4ClosedOrder), mt4Time)
+    if (!closed) return null
+    merged.orders = closed.concat(positionsSame ? base.openOrders : incoming.orders.filter((r) => !isMt4ClosedOrder(r)))
   }
 
   const nextRaw = extractRawSnapshot(merged, base.periodStart)
-  if (!nextRaw || historyNarrowed(base, nextRaw, false)) return null
+  if (!nextRaw || historyNarrowed(base, nextRaw)) return null
   return { merged, nextRaw }
 }
 
-// A missing or changed opening balance invalidates the merged ledger.
+// A historical fill keeps its original conversion values across overlap reads.
+// Changes to actual order fields and newly available specifications are accepted.
+export function retainExecutionSpecs(base: RawBridgeSnapshot, incoming: Record<string, unknown>) {
+  if (base.platform !== 'mt5' || incoming.platform !== 'mt5' || incoming.historyUnchanged) return
+  const tables = readMt5Tables(incoming)
+  if (!tables || !sameColumns(base.ordersColumns, tables.ordersColumns)) return
+  const fields = tables.ordersColumns
+  const start = fields.indexOf('Point')
+  const ticket = fields.indexOf('Ticket')
+  if (start < 0) return
+  const prior = new Map(base.orders.map(row => [row[ticket], row]))
+  for (const row of tables.orders) {
+    const old = prior.get(row[ticket])
+    if (!old || !old[start] || !old[start+1] || !old[start+2] || !old[start+3]) continue
+    if (row.slice(0, start).every((value, index) => old[index] === value)) {
+      for (let i = start; i < start + 4; i++) row[i] = old[i]
+    }
+  }
+}
+
+function creditFlow(report: AccountReport) {
+  return report.cashflows.reduce((sum, entry) =>
+    entry.direction === 'credit' || entry.direction === '信用' ? sum + entry.net : sum, 0)
+}
+
+export function recordAnchor(raw: RawBridgeSnapshot, report: AccountReport, credit: unknown) {
+  raw.periodStart = report.periodStart
+  raw.balance = report.balance
+  raw.currency = report.currency
+  raw.ledgerChange = report.ledgerChange ?? 0
+  raw.credit = typeof credit === 'number' ? credit : undefined
+  raw.creditFlow = creditFlow(report)
+}
+
+// A reconstructed opening balance is not independent proof. Compare movements
+// since the last committed sample with the terminal's new balance and credit.
 export function verifyDeltaReconciliation(
   base: RawBridgeSnapshot,
   mergedReport: AccountReport,
+  credit?: unknown,
 ): boolean {
   if (
     mergedReport.reconciliationDifference !== undefined &&
@@ -242,6 +289,13 @@ export function verifyDeltaReconciliation(
   ) {
     return false
   }
+  if (base.currency && mergedReport.currency !== base.currency) return false
+  if (base.balance !== undefined && base.ledgerChange !== undefined) {
+    const expected = base.balance + (mergedReport.ledgerChange ?? 0) - base.ledgerChange
+    if (mergedReport.balance === undefined || Math.abs(expected - mergedReport.balance) > 1e-4) return false
+  }
+  if (base.credit !== undefined && base.creditFlow !== undefined && typeof credit === 'number' &&
+      Math.abs(base.credit + creditFlow(mergedReport) - base.creditFlow - credit) > 1e-4) return false
   if (base.periodStart !== undefined) {
     if (mergedReport.periodStart === undefined) return false
     if (Math.abs(mergedReport.periodStart - base.periodStart) > 1e-4) {

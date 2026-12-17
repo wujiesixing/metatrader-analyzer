@@ -22,6 +22,7 @@ const {
   downloadBackup,
   restoreBackup,
   backupCount,
+  globalRules,
   savedAccounts,
   settingsGroups: savedGroups,
   groupEligibleAccounts,
@@ -46,6 +47,9 @@ const {
 } = useTradeWorkspace()
 
 const backupFile = ref<HTMLInputElement | null>(null)
+const showFullBackup = computed(() => backupCount.value > 0 && (
+  backupCount.value > 1 || !hasActiveAccount.value || globalRules.value.length > 0 || savedGroups.value.length > 0
+))
 function restoreFromInput(event: Event) {
   const input = event.currentTarget
   if (!(input instanceof HTMLInputElement)) return
@@ -527,7 +531,7 @@ function commitNumberInput(event: KeyboardEvent) {
   <section class="panel form-panel">
     <h2>{{ translate('备份与恢复') }}</h2>
     <p>
-      {{ translate('JSON 备份包含交易历史、资金流水、策略规则、账户分组和账户设置。换浏览器恢复后，桥接账户可用原配对码重新连接。') }}
+      {{ translate('JSON 备份包含交易历史、资金流水、策略规则、品种规则、账户分组和账户设置。换浏览器恢复后，桥接账户可用原配对码重新连接。') }}
     </p>
     <p>
       {{ translate('恢复时添加新条目。覆盖已有条目前会先确认。') }}
@@ -536,7 +540,7 @@ function commitNumberInput(event: KeyboardEvent) {
       <button type="button" class="button" :disabled="busy || !hasActiveAccount" @click="downloadBackup('current')">
         <Download :size="16" />{{ translate('备份当前数据') }}
       </button>
-      <button v-if="backupCount > 1 || (!hasActiveAccount && backupCount > 0)" type="button" class="button"
+      <button v-if="showFullBackup" type="button" class="button"
         :disabled="busy" @click="downloadBackup('all')">
         <Download :size="16" />{{ translate('备份全部数据') }}
       </button>
