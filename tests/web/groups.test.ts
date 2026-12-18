@@ -1130,6 +1130,8 @@ test('每个组、账户、报告的每页筛选条件独立保留，切换页�
 
   // 在组视图下为四页分别设置不同筛选条件。
   w.navigateTo('analysis')
+  const metrics = ['name', 'net'] as const
+  w.useTableSort('performance:strategy', metrics).toggleSort('net', 'desc')
   w.filters.value = { ...w.filters.value, from: '2026-01-01', symbols: ['EURUSD'] }
   w.splitAccounts.value = true
 
@@ -1158,6 +1160,7 @@ test('每个组、账户、报告的每页筛选条件独立保留，切换页�
   // 切换到单账户 A 并设置其独立筛选条件。
   await w.switchAccount(accA)
   w.navigateTo('trades')
+  assert.equal(w.useTableSort('performance:strategy', metrics).ariaSort('net'), 'descending')
   assert.deepEqual(w.filters.value.symbols, [])
   assert.equal(w.search.value, '')
   w.filters.value = { ...w.filters.value, from: '2026-01-02', symbols: ['EURUSD'] }
@@ -1191,6 +1194,8 @@ test('每个组、账户、报告的每页筛选条件独立保留，切换页�
   assert.deepEqual(reopened.filters.value.symbols, ['EURUSD'])
   assert.equal(reopened.search.value, 'A-only')
   assert.equal(reopened.fundsFilters.value.search, 'wire')
+  reopened.navigateTo('analysis')
+  assert.equal(reopened.useTableSort('performance:strategy', metrics).ariaSort('net'), 'descending')
 })
 
 test('前缀、后缀和完整备注按分组、账号、全局依次匹配并支持 v4 备份恢复', async (t) => {
@@ -1213,16 +1218,15 @@ test('前缀、后缀和完整备注按分组、账号、全局依次匹配并�
   await w.loadFile(new File([makeHtml('502 (USD, Broker-2)', ['BTCUSD_RB2_11_NEW', 'DE40_E_FIXED'])], 'b.html', { type: 'text/html' }))
   const accB = w.activeAccountId.value
 
-  // 选中全局通用后才跨所有账户汇总开仓备注。
-  assert.deepEqual(w.ruleValueCounts.value, [])
-  w.ruleTargets.value = ['global']
+  // 新建默认全局，直接汇总所有账户的开仓备注。
+  assert.deepEqual(w.ruleTargets.value, ['global'])
   assert.equal(w.ruleValueCounts.value.length, 4)
 
   // 添加全局公共前缀规则（一次配置，所有账户含未来新版本 BTCUSD_RB2_11_NEW 自动命中）
   w.ruleName.value = 'BTC突破系列'
   w.rulePrefixes.value = ['BTCUSD_RB2_']
   await w.addRule()
-  w.ruleTargets.value = ['global']
+  assert.deepEqual(w.ruleTargets.value, ['global'])
   w.ruleName.value = '固定系列'
   w.ruleSuffixes.value = ['_FIXED']
   await w.addRule()

@@ -88,6 +88,7 @@ test('品种与同名策略分别归类，分组、筛选、搜索、持久化�
   t.after(f.stop)
   const { w } = f
   w.navigateTo('symbols')
+  assert.deepEqual(w.ruleTargets.value, [global])
   w.ruleTargets.value = [a, auto, manual]
   assert.deepEqual(w.ruleValueCounts.value, [{ value: 'XAUUSD', count: 2 }, { value: 'GOLD', count: 1 }])
   w.ruleTargets.value = [global]
@@ -195,7 +196,7 @@ test('多选账户和报告只显示一行，重载可回显、改名和取消�
   const f = fixture(global)
   t.after(f.stop)
   const { w } = f
-  assert.equal(w.ruleTargets.value.length, 0)
+  assert.deepEqual(w.ruleTargets.value, [global])
   w.ruleTargets.value = [a, b, report]
   assert.deepEqual(w.ruleValueCounts.value, [{ value: 'EA_beta', count: 3 }])
   w.ruleSuffixes.value = ['_beta']
@@ -203,6 +204,7 @@ test('多选账户和报告只显示一行，重载可回显、改名和取消�
   w.rulePrefixes.value = ['Another']
   assert.equal(w.ruleName.value, '_beta')
   await w.addRule()
+  assert.deepEqual(w.ruleTargets.value, [global])
   assert.equal(f.writes(), 1)
   assert.equal(w.ruleTables.value.current.length, 2)
   assert.equal(w.ruleTables.value.other.length, 0)

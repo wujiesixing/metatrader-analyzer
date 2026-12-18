@@ -9,12 +9,12 @@ import SortableTh from '../components/SortableTh.vue'
 import DateRangeFields from '../components/analysis/DateRangeFields.vue'
 import FilterPanel from '../components/analysis/FilterPanel.vue'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
-import { compareNullableNumber, compareText, useTableSort } from '../composables/useTableSort.ts'
+import { compareNullableNumber, compareText } from '../composables/useTableSort.ts'
 import { isDayInRange } from '../lib/dateRange.ts'
 import { isExternalCashFlow, roundLedgerAmount } from '../lib/reports/balanceLedger.ts'
 import type { LedgerRecord } from '../types/trading.ts'
 
-type FundsSortKey = 'account' | 'time' | 'kind' | 'orderId' | 'direction' | 'net' | 'balance' | 'comment'
+const sortKeys = ['account', 'time', 'kind', 'orderId', 'direction', 'net', 'balance', 'comment'] as const
 
 const {
   report,
@@ -30,6 +30,7 @@ const {
   fundsFilters,
   resetFundsFilters,
   exportCashflows,
+  useTableSort,
 } = useTradeWorkspace()
 const from = computed({
   get: () => fundsFilters.value.from,
@@ -93,7 +94,9 @@ const summary = computed(() => {
   }
 })
 
-const { sortKey, sortDir, toggleSort } = useTableSort<FundsSortKey>()
+const { sortKey, sortDir, toggleSort } = useTableSort('funds', () =>
+  isGroupView.value ? sortKeys : sortKeys.filter(key => key !== 'account'),
+)
 
 const sortedFlows = computed(() => {
   const key = sortKey.value

@@ -47,7 +47,9 @@ const tables = computed(() => [
 const disabled = computed(() => busy.value || !accountsReady.value)
 const hasConditions = computed(() => rulePrefixes.value.length || ruleSuffixes.value.length || ruleExactMatches.value.length)
 const canSave = computed(() => !disabled.value && ruleTargets.value.length && ruleName.value.trim() && hasConditions.value)
-const canReset = computed(() => originalRule.value || ruleTargets.value.length || ruleName.value || hasConditions.value)
+const canReset = computed(() =>
+  originalRule.value || ruleTargets.value[0] !== 'global' || ruleName.value || hasConditions.value,
+)
 
 const editor = ref<HTMLFormElement>()
 watch(originalRule, (rule) => {

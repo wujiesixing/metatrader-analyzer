@@ -1,34 +1,60 @@
-import { ref } from 'vue'
+import { computed, shallowReactive, toValue, type MaybeRefOrGetter } from 'vue'
+import type { StorageAdapter } from '../types/trading.ts'
 
 export type SortDirection = 'asc' | 'desc'
+type SortSelection = { key: string; dir: SortDirection }
+const storagePrefix = 'metatrader-analyzer-table-sort:'
 
-/** 三态表头排序：首次点击按 initialDir 排序，再次点击切反向，第三次点击恢复默认未排序状态。 */
-export function useTableSort<K extends string>() {
-  const sortKey = ref<K | null>(null)
-  const sortDir = ref<SortDirection | null>(null)
-  let columnInitialDir: SortDirection = 'desc'
+/** 只按表格记忆排序。同一工作空间内即使浏览器禁止持久化，切换账户和页面也能保留。 */
+export function createTableSort(storage?: StorageAdapter | null) {
+  const selections = shallowReactive(new Map<string, SortSelection | null>())
 
-  function toggleSort(key: K, initialDir: SortDirection = 'desc') {
-    if (sortKey.value !== key) {
-      sortKey.value = key
-      sortDir.value = initialDir
-      columnInitialDir = initialDir
-      return
-    }
-    if (sortDir.value === columnInitialDir) {
-      sortDir.value = columnInitialDir === 'desc' ? 'asc' : 'desc'
-      return
-    }
-    sortKey.value = null
-    sortDir.value = null
+  function read(table: string): SortSelection | null {
+    if (selections.has(table)) return selections.get(table) ?? null
+    try {
+      const raw = storage?.getItem(storagePrefix + table)
+      const saved = raw && JSON.parse(raw)
+      if (typeof saved?.key === 'string' && (saved.dir === 'asc' || saved.dir === 'desc')) {
+        return { key: saved.key, dir: saved.dir }
+      }
+    } catch {}
+    return null
   }
 
-  function ariaSort(key: K): 'ascending' | 'descending' | 'none' {
-    if (sortKey.value !== key || !sortDir.value) return 'none'
-    return sortDir.value === 'asc' ? 'ascending' : 'descending'
-  }
+  return function useTableSort<K extends string>(
+    table: MaybeRefOrGetter<string>,
+    visibleKeys: MaybeRefOrGetter<readonly K[]>,
+  ) {
+    const selected = computed(() => read(toValue(table)))
+    // 账户、费用、开平仓等列可能暂时隐藏，列恢复时再应用原来的排序。
+    const sortKey = computed(() => {
+      const key = selected.value?.key
+      return key ? toValue(visibleKeys).find(item => item === key) ?? null : null
+    })
+    const sortDir = computed(() => sortKey.value ? selected.value?.dir ?? null : null)
 
-  return { sortKey, sortDir, toggleSort, ariaSort }
+    function toggleSort(key: K, initialDir: SortDirection = 'desc') {
+      const id = toValue(table)
+      let dir: SortDirection | null = initialDir
+      if (sortKey.value === key) {
+        const reverse = initialDir === 'desc' ? 'asc' : 'desc'
+        dir = sortDir.value === initialDir ? reverse : null
+      }
+      const next = dir ? { key, dir } : null
+      selections.set(id, next)
+      try {
+        if (!next && storage?.removeItem) storage.removeItem(storagePrefix + id)
+        else storage?.setItem(storagePrefix + id, JSON.stringify(next))
+      } catch {}
+    }
+
+    function ariaSort(key: K): 'ascending' | 'descending' | 'none' {
+      if (sortKey.value !== key || !sortDir.value) return 'none'
+      return sortDir.value === 'asc' ? 'ascending' : 'descending'
+    }
+
+    return { sortKey, sortDir, toggleSort, ariaSort }
+  }
 }
 
 /** 缺失值（null / undefined / NaN）在正序和倒序下始终排在末尾；支持 Infinity（如盈利因子 ∞）。 */

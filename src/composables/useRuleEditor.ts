@@ -17,7 +17,7 @@ export function useRuleEditor(
   confirm: (message: string) => boolean,
 ) {
   const originalRule = ref<RuleAssignment>()
-  const ruleTargets = ref<string[]>([])
+  const ruleTargets = ref<string[]>(['global'])
   const ruleName = ref('')
   const rulePrefixes = ref<string[]>([])
   const ruleSuffixes = ref<string[]>([])
@@ -38,7 +38,7 @@ export function useRuleEditor(
 
   function cancelEditRule() {
     originalRule.value = undefined
-    ruleTargets.value = []
+    ruleTargets.value = ['global']
     ruleName.value = ''
     rulePrefixes.value = []
     ruleSuffixes.value = []

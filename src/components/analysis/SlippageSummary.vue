@@ -3,7 +3,6 @@ import { computed, ref, watch } from 'vue'
 import { Download, Gauge, Search } from 'lucide-vue-next'
 import { translate } from '../../i18n.ts'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
-import { useTableSort } from '../../composables/useTableSort.ts'
 import { selectSlippageRows, slippageLabel, type SlippageSortKey } from '../../composables/slippageTable.ts'
 import { summarizeSlippage, type SlippageDimension } from '../../lib/analytics/slippage.ts'
 import { impactText, slipText, tone } from '../../lib/formatSlippage.ts'
@@ -12,7 +11,7 @@ import CompactValue from '../CompactValue.vue'
 import SortableTh from '../SortableTh.vue'
 import KpiGrid from './KpiGrid.vue'
 
-const { filtered, filters, isGroupView, pct, count, compactCount, compactNum, exportSlippage } = useTradeWorkspace()
+const { filtered, filters, isGroupView, pct, count, compactCount, compactNum, exportSlippage, useTableSort } = useTradeWorkspace()
 const split = ref<SlippageDimension>('symbol')
 const side = computed(() => filters.value.slippageSide)
 const dimensions = [
@@ -96,15 +95,13 @@ const columns = computed(() => {
 const search = ref('')
 const page = ref(1)
 const pageSize = 20
-const { sortKey, sortDir, toggleSort } = useTableSort<SlippageSortKey>()
+const { sortKey, sortDir, toggleSort } = useTableSort(
+  () => `slippage:${split.value}`, () => columns.value.map(c => c.key),
+)
 const rows = computed(() => selectSlippageRows(stats.value.rows, search.value, sortKey.value, sortDir.value))
 const pages = computed(() => Math.max(1, Math.ceil(rows.value.length / pageSize)))
 const pagedRows = computed(() => rows.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 watch(split, () => { search.value = '' })
-watch([split, side], () => {
-  sortKey.value = null
-  sortDir.value = null
-})
 watch([stats, search, sortKey, sortDir], () => { page.value = 1 })
 const emptyText = computed(() => {
   if (!filtered.value.length) return translate('没有符合筛选条件的平仓交易。')

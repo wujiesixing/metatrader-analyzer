@@ -1,10 +1,10 @@
 import { wireRoster } from './bridgeFixtures.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { effectScope, nextTick } from 'vue'
+import { effectScope, nextTick, ref } from 'vue'
 import type { StorageAdapter, Trade } from '../../src/types/trading.ts'
 import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts'
-import { compareNullableNumber, compareText, useTableSort } from '../../src/composables/useTableSort.ts'
+import { compareNullableNumber, compareText, createTableSort } from '../../src/composables/useTableSort.ts'
 import { createPwaInstallState, isIosSafariBrowser, isStandaloneDisplay, type BeforeInstallPromptEvent } from '../../src/composables/usePwaInstall.ts'
 import { pageToPath, parsePageFromPath } from '../../src/lib/router.ts'
 import { correlationLayout, correlationViewport } from '../../src/lib/analytics/correlationViewport.ts'
@@ -142,19 +142,19 @@ test('前后缀的首尾和连续空格在保存、编辑和实际归类时有�
     ['EA X', 'Y END', ' EA', 'B ', 'A  B'])
 })
 
-test('常驻策略表单必须指定归属，重名保留草稿，保存、重置和删除后清空', async (t) => {
+test('策略新建默认全局，清空归属不能保存，重名保留草稿，保存、重置和删除后恢复全局', async (t) => {
   const { workspace: w, scope } = setup()
   t.after(() => scope.stop())
-  assert.deepEqual(w.ruleTargets.value, [])
+  assert.deepEqual(w.ruleTargets.value, ['global'])
+  w.ruleTargets.value = []
   w.ruleName.value = '黄金'
   w.rulePrefixes.value = ['AU_']
   await w.addRule()
   assert.deepEqual(w.globalRules.value, [])
   w.ruleTargets.value = ['global']
   await w.addRule()
-  assert.deepEqual(w.ruleTargets.value, [])
+  assert.deepEqual(w.ruleTargets.value, ['global'])
   assert.equal(w.ruleName.value, '')
-  w.ruleTargets.value = ['global']
   w.ruleName.value = '黄金'
   w.ruleSuffixes.value = ['_USD']
   await w.addRule()
@@ -163,7 +163,7 @@ test('常驻策略表单必须指定归属，重名保留草稿，保存、重�
   assert.deepEqual(w.ruleSuffixes.value, ['_USD'])
   w.cancelEditRule()
   assert.equal(w.ruleError.value, '')
-  assert.deepEqual(w.ruleTargets.value, [])
+  assert.deepEqual(w.ruleTargets.value, ['global'])
   assert.deepEqual(w.ruleSuffixes.value, [])
   w.openRuleEditor(w.ruleTables.value.current[0])
   assert.deepEqual(w.ruleTargets.value, ['global'])
@@ -175,7 +175,7 @@ test('常驻策略表单必须指定归属，重名保留草稿，保存、重�
   w.openRuleEditor(w.ruleTables.value.current[0])
   await w.removeRule(w.ruleTables.value.current[0])
   assert.equal(w.originalRule.value, undefined)
-  assert.deepEqual(w.ruleTargets.value, [])
+  assert.deepEqual(w.ruleTargets.value, ['global'])
 })
 
 test('汇总数字按语言缩写，并保留可查看的完整金额', (t) => {
@@ -787,8 +787,67 @@ test('绩效分析拆分策略时同图分色、各自从起始资金累计', ()
   }
 })
 
+test('表格与拆分维度独立记录排序，重新打开后继续三态切换，取消后不再恢复', () => {
+  const data = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => data.set(key, value),
+    removeItem: (key: string) => data.delete(key),
+  }
+  const useTableSort = createTableSort(storage)
+  const dimension = ref('strategy')
+  const metrics = ['name', 'net'] as const
+  const table = useTableSort(() => `performance:${dimension.value}`, metrics)
+  table.toggleSort('net', 'desc')
+  dimension.value = 'symbol'
+  assert.equal(table.sortKey.value, null)
+  table.toggleSort('name', 'asc')
+  dimension.value = 'strategy'
+  assert.equal(table.ariaSort('net'), 'descending')
+  assert.equal(useTableSort('trades', ['net']).sortKey.value, null)
+
+  const reopen = () => createTableSort(storage)('performance:symbol', metrics)
+  const first = reopen()
+  assert.equal(first.ariaSort('name'), 'ascending')
+  first.toggleSort('name', 'asc')
+  const second = reopen()
+  assert.equal(second.ariaSort('name'), 'descending')
+  second.toggleSort('name', 'asc')
+  assert.equal(reopen().sortKey.value, null)
+  assert.equal(data.size, 1)
+  assert.equal(createTableSort(storage)('performance:strategy', metrics).ariaSort('net'), 'descending')
+})
+
+test('排序列暂时隐藏时使用默认顺序，列恢复后重新应用排序', () => {
+  const showOpen = ref(true)
+  const useTableSort = createTableSort()
+  const table = useTableSort('slippage:symbol', () => showOpen.value ? ['avgOpen', 'worst'] : ['worst'])
+  table.toggleSort('avgOpen')
+  showOpen.value = false
+  assert.equal(table.sortKey.value, null)
+  assert.equal(table.sortDir.value, null)
+  showOpen.value = true
+  assert.equal(table.ariaSort('avgOpen'), 'descending')
+  showOpen.value = false
+  table.toggleSort('worst', 'asc')
+  showOpen.value = true
+  assert.equal(table.ariaSort('worst'), 'ascending')
+})
+
+test('忽略损坏或失效的排序记录，浏览器禁用存储时仍可在当前会话复用排序', () => {
+  for (const raw of ['{', '{"key":"unknown","dir":"asc"}', '{"key":"net","dir":"invalid"}']) {
+    const table = createTableSort({ getItem: () => raw, setItem() {} })('funds', ['net'])
+    assert.equal(table.sortKey.value, null)
+    assert.equal(table.sortDir.value, null)
+  }
+  const denied = () => { throw new Error('Storage disabled') }
+  const useTableSort = createTableSort({ getItem: denied, setItem: denied, removeItem: denied })
+  useTableSort('trades', ['net']).toggleSort('net')
+  assert.equal(useTableSort('trades', ['net']).ariaSort('net'), 'descending')
+})
+
 test('通用表头排序支持三态切换（正序/倒序/恢复默认）、缺失值置底、自然数字序与无限值', () => {
-  const { sortKey, sortDir, toggleSort, ariaSort } = useTableSort<'name' | 'net'>()
+  const { sortKey, sortDir, toggleSort, ariaSort } = createTableSort()('performance:strategy', ['name', 'net'])
   assert.equal(sortKey.value, null)
   assert.equal(sortDir.value, null)
   assert.equal(ariaSort('net'), 'none')

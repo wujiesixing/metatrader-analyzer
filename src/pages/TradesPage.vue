@@ -3,7 +3,7 @@ import { computed, watch } from 'vue'
 import { ArrowRightLeft, Download, Search } from 'lucide-vue-next'
 import { translate } from '../i18n.ts'
 import { useTradeWorkspace } from '../composables/useTradeWorkspace.ts'
-import { compareNullableNumber, compareText, useTableSort } from '../composables/useTableSort.ts'
+import { compareNullableNumber, compareText } from '../composables/useTableSort.ts'
 import { confirmedOpeningTime } from '../lib/analytics/openingOverlap.ts'
 import { cleanTradeNumber, formatTradeNumber } from '../lib/reports/tradeNumbers.ts'
 import type { Trade } from '../types/trading.ts'
@@ -28,9 +28,8 @@ const {
   pageCount,
   exportTrades,
   isGroupView,
+  useTableSort,
 } = useTradeWorkspace()
-
-const { sortKey, sortDir, toggleSort } = useTableSort<TradeSortKey>()
 
 const searchHint = computed(() => translate(isGroupView.value
   ? '按账户、编号、品种、策略、备注或 Magic 搜索'
@@ -56,6 +55,7 @@ const columns = computed(() => {
   return headers.filter(({ key }) =>
     (key !== 'account' || isGroupView.value) && (key !== 'fee' || hasFees.value))
 })
+const { sortKey, sortDir, toggleSort } = useTableSort('trades', () => columns.value.map(c => c.key))
 
 function displayStrategy(name: string) {
   return name === '未分配' ? translate(name) : name
@@ -125,12 +125,6 @@ const pagedRows = computed(() => {
 
 watch([sortKey, sortDir], () => {
   currentPage.value = 1
-})
-watch(hasFees, visible => {
-  if (!visible && sortKey.value === 'fee') {
-    sortKey.value = null
-    sortDir.value = null
-  }
 })
 watch(pageCount, n => {
   if (currentPage.value > n) currentPage.value = n

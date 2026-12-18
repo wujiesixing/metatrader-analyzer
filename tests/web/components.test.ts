@@ -126,16 +126,18 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       const html = await renderToString(app)
       assert.ok(html.length > 100, `${name} rendered content`)
       assert.deepEqual(warnings, [], `${name} rendered without warnings`)
-      if (id === 'strategies') {
+      if (id === 'strategies' || id === 'symbols') {
         assert.match(html, /<form class="filters panel rule-editor"/)
-        assert.match(html, /请选择目标/)
+        assert.match(html, /归属 · 全局通用/)
+        assert.match(html, /<button\b[^>]*disabled[^>]*>\s*重置\s*<\/button>/)
+      }
+      if (id === 'strategies') {
         assert.match(html, /class="saved-data-empty">尚未添加策略规则。/)
         assert.match(html, /<button\b[^>]*type="submit"[^>]*disabled/)
         assert.match(html, /新建规则\s*<\/button>/)
         assert.doesNotMatch(html, /<table|当前生效策略|其他策略/)
       }
       if (id === 'symbols') {
-        assert.match(html, /<form class="filters panel rule-editor"/)
         assert.match(html, /品种名称/)
         assert.match(html, /当前生效品种/)
         assert.match(html, /汇总欧元/)
@@ -308,7 +310,6 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
             }) : null,
           setItem() {},
         } }))
-        w.ruleTargets.value = ['global']
         w.ruleName.value = '精确测试'
         w.ruleExactMatches.value = ['The Gold Reaper 8008']
         return () => h(RulesPage)

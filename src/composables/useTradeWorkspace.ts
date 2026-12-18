@@ -70,6 +70,7 @@ import { useRuleEditor } from './useRuleEditor.ts'
 import { useTradeAnalytics } from './useTradeAnalytics.ts'
 import { useChartOptions } from './useChartOptions.ts'
 import { useViewPreferences } from './useViewPreferences.ts'
+import { createTableSort } from './useTableSort.ts'
 import { translate } from '../i18n.ts'
 
 export type TradeWorkspace = ReturnType<typeof createTradeWorkspace>
@@ -2025,6 +2026,7 @@ export function createTradeWorkspace({
     ...state,
     ...analytics,
     ...charts,
+    useTableSort: createTableSort(storage),
     analysisFilters,
     tradesFilters,
     fundsFilters,

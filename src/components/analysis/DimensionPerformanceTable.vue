@@ -3,12 +3,12 @@ import { computed, ref, watch } from 'vue'
 import { Download, Layers3, Coins, Users, Search, Filter, X } from 'lucide-vue-next'
 import { translate } from '../../i18n.ts'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
-import { compareNullableNumber, compareText, useTableSort } from '../../composables/useTableSort.ts'
+import { compareNullableNumber, compareText } from '../../composables/useTableSort.ts'
 import CompactValue from '../CompactValue.vue'
 import SortableTh from '../SortableTh.vue'
 
 export type BreakdownDimension = 'account' | 'strategy' | 'symbol'
-type MetricSortKey = 'name' | 'count' | 'net' | 'winRate' | 'factor' | 'expectancy' | 'dd' | 'recovery'
+const sortKeys = ['name', 'count', 'net', 'winRate', 'factor', 'expectancy', 'dd', 'recovery'] as const
 
 const props = defineProps<{
   dimension: BreakdownDimension
@@ -28,12 +28,13 @@ const {
   count,
   compactCount,
   exportDimensionStats,
+  useTableSort,
 } = useTradeWorkspace()
 
 const search = ref('')
 const currentPage = ref(1)
 const pageSize = 20
-const { sortKey, sortDir, toggleSort } = useTableSort<MetricSortKey>()
+const { sortKey, sortDir, toggleSort } = useTableSort(() => `performance:${props.dimension}`, sortKeys)
 const totalTrades = computed(() => stats.value.count)
 const selectedRule = computed(() => performanceDetail.value?.dimension === props.dimension
   ? performanceDetail.value.name : undefined)
@@ -133,8 +134,6 @@ const pagedRows = computed(() => {
 watch([() => props.dimension, selectedRule], () => {
   search.value = ''
   currentPage.value = 1
-  sortKey.value = null
-  sortDir.value = null
 })
 watch([search, sortKey, sortDir], () => {
   currentPage.value = 1
