@@ -15,7 +15,7 @@ import type { SlippageDimension, SlippageRow, SlippageSide } from '../analytics/
 import { cleanTradeNumber } from './tradeNumbers.ts'
 import { executionKinds } from '../../types/trading.ts'
 import {
-  combineExecutions, execution, fillExecution, orderType, positive,
+  combineExecutions, directExitEntries, execution, fillExecution, orderType, positive,
   type ExecutionOrder, type ExecutionPart,
 } from './execution.ts'
 
@@ -304,7 +304,6 @@ function reportSource(rows: unknown[][]): Pick<ReportMetadata, 'platform' | 'kin
   return mt5 ? { platform: 'mt5' } : {}
 }
 const ENTRY_IN = new Set(['in', '入', '入场'])
-const ENTRY_OUT = new Set(['out', 'out by', '出', '出场', '平仓'])
 const ENTRY_INOUT = new Set(['in/out', '进出'])
 const CASH_DIRECTIONS = new Set([
   'balance', 'credit', 'charge', 'correction', 'bonus', 'commission',
@@ -326,6 +325,7 @@ function readOrder(
     symbol, direction: type.direction, kind,
     positionId: String(get('positionId') ?? '').trim(),
     volume: optionalNumber(String(get('volume') ?? '').split('/')[0]) ?? undefined,
+    filledVolume: 0,
     // For Stop Limit the trigger creates a limit order. Only that limit is a fill benchmark.
     reference: field(kind === 'stopLimit' ? 'stopLimit' : kind === 'market' ? 'requestPrice' : 'price'),
     trigger: kind === 'stopLimit' ? field('price') : undefined,
@@ -391,7 +391,7 @@ function averagePrice(average: WeightedPrice) {
 }
 function entryKind(entry: string) {
   if (ENTRY_IN.has(entry)) return 'in' as const
-  if (ENTRY_OUT.has(entry)) return 'out' as const
+  if (directExitEntries.has(entry) || entry === 'out by') return 'out' as const
   if (ENTRY_INOUT.has(entry)) return 'inout' as const
   return null
 }
@@ -807,8 +807,12 @@ export function parseRows(rows: unknown[][], snapshot?: ReportMetadata): ImportR
   // 历史持仓号对应开仓成交的订单号；退出订单号不同，不能拿止损/止盈备注识别 EA。
   for (const id of ambiguousIds) ordersById.delete(id)
   const openingByOrder = new Map<string, LedgerRecord>()
-  for (const d of records.deals.filter((d) => entryKind(d.entry) === 'in'))
-    if (!openingByOrder.has(d.orderId)) openingByOrder.set(d.orderId, d)
+  for (const d of records.deals) {
+    // Count raw fills once, before FIFO can split a deal across several trades.
+    const order = ordersById.get(d.orderId)
+    if (order && isTrade(d) && positive(d.volume)) order.filledVolume += d.volume
+    if (entryKind(d.entry) === 'in' && !openingByOrder.has(d.orderId)) openingByOrder.set(d.orderId, d)
+  }
   // MT5 桥接和策略测试报告没有历史持仓表，以成交还原已平仓记录。
   const openingCostsByPosition = new Map<string, number>()
   const openingsByPosition = new Map<string, LedgerRecord>()
@@ -1221,20 +1225,24 @@ export function exportSlippageExcel(
   const headers = [
     ...(dimension === 'symbol' ? [] : [dimensionLabel[dimension]]),
     '品种', ...(open ? ['开仓样本'] : []), ...(close ? ['平仓样本'] : []),
+    ...(side === 'both' ? ['平均滑点'] : []),
     ...(open ? ['平均开仓滑点'] : []), ...(close ? ['平均平仓滑点'] : []), '最大不利滑点', '单位',
-    '有利占比', '零滑点占比', '不利占比', '估算净影响', '币种',
+    '有利占比', '零滑点占比', '不利占比', '可估算样本', '金额覆盖率',
+    '估算有利金额', '估算不利金额', '估算净影响', '币种',
   ].map(key => translate(key))
   const body = rows.map(row => {
     const point = row.point && row.point > 0 ? row.point : undefined
     const value = (delta?: number) => delta === undefined ? null : cleanTradeNumber(delta / (point ?? 1))
     const share = (count: number) => row.samples ? { t: 'n', v: count / row.samples, z: '0.00%' } : null
+    const money = (amount?: number) => amount === undefined || !row.currency ? null : cleanTradeNumber(amount)
     const label = row.label === '未分配' || row.label === '未知' ? translate(row.label) : row.label
     return [
       ...(dimension === 'symbol' ? [] : [label]),
       row.symbol, ...(open ? [row.openings] : []), ...(close ? [row.closings] : []),
+      ...(side === 'both' ? [value(row.avg)] : []),
       ...(open ? [value(row.avgOpen)] : []), ...(close ? [value(row.avgClose)] : []), value(row.worst),
       translate(point ? '点' : '价差'), share(row.favorable), share(row.flat), share(row.adverse),
-      row.amount === undefined || !row.currency ? null : cleanTradeNumber(row.amount),
+      row.priced, share(row.priced), money(row.favorableAmount), money(row.adverseAmount), money(row.amount),
       row.currency === null ? translate('多币种') : row.currency || null,
     ]
   })

@@ -10,10 +10,32 @@ export function measured(leg?: Execution): leg is Execution & { delta: number } 
     leg.reference !== undefined && Number.isFinite(leg.reference) && leg.reference > 0
 }
 
+// Neumaier summation keeps rounding errors from accumulating into a fictitious
+// gain or loss when thousands of fills offset one another.
+class SlippageSum {
+  private sum = 0
+  private correction = 0
+  private scale = 0
+
+  add(n: number) {
+    const next = this.sum + n
+    this.correction += Math.abs(this.sum) >= Math.abs(n) ? (this.sum - next) + n : (n - next) + this.sum
+    this.sum = next
+    this.scale = Math.max(this.scale, Math.abs(n))
+  }
+
+  get value() {
+    const result = this.sum + this.correction
+    return Math.abs(result) <= 8 * Number.EPSILON * this.scale ? 0 : result
+  }
+}
+
 function totals() {
   return {
     trades: 0, samples: 0, favorable: 0, adverse: 0, flat: 0,
-    priced: 0, amount: undefined as number | undefined, currency: '' as string | null,
+    priced: 0, favorablePriced: 0, adversePriced: 0,
+    currency: '' as string | null,
+    gains: new SlippageSum(), losses: new SlippageSum(),
   }
 }
 
@@ -26,13 +48,21 @@ function addSample(summary: Totals, leg: Execution & { delta: number }) {
   else summary.flat++
   if (leg.amount === undefined || !Number.isFinite(leg.amount) || !leg.currency) return
   summary.priced++
+  if (leg.amount > 0) summary.favorablePriced++
+  if (leg.amount < 0) summary.adversePriced++
   if (summary.currency === '') summary.currency = leg.currency
-  if (summary.currency !== leg.currency) {
-    summary.currency = null
-    summary.amount = undefined
-    return
+  if (summary.currency !== leg.currency) summary.currency = null
+  if (summary.currency) (leg.amount > 0 ? summary.gains : summary.losses).add(leg.amount)
+}
+
+function finish<T extends Totals>({ gains, losses, ...stats }: T) {
+  // A zero amount requires at least one estimate and a single currency.
+  return {
+    ...stats,
+    favorableAmount: stats.currency ? gains.value : undefined,
+    adverseAmount: stats.currency ? losses.value : undefined,
+    amount: stats.currency ? add(gains.value, losses.value) : undefined,
   }
-  summary.amount = add(summary.amount ?? 0, leg.amount)
 }
 
 function add(a: number, b: number) {
@@ -43,7 +73,7 @@ function add(a: number, b: number) {
 function group(symbol: string, label: string) {
   return {
     ...totals(), symbol, label, point: undefined as number | undefined,
-    openings: 0, closings: 0, openSum: 0, closeSum: 0, worst: undefined as number | undefined,
+    openings: 0, closings: 0, openSum: new SlippageSum(), closeSum: new SlippageSum(), worst: undefined as number | undefined,
   }
 }
 
@@ -60,10 +90,10 @@ function groupBy(trade: Trade, dimension: SlippageDimension): [string, string] {
 /** Each closed trade contributes at most one volume-weighted observation per side.
  * Price differences never cross instruments. A group without a common Point stays in price units. */
 export function summarizeSlippage(trades: readonly Trade[], dimension: SlippageDimension, scope: SlippageSide = 'both') {
-  const summary = totals()
   const groups = new Map<string, ReturnType<typeof group>>()
   const sides = (['openExecution', 'closeExecution'] as const).filter(side =>
     scope === 'both' || side === (scope === 'open' ? 'openExecution' : 'closeExecution'))
+  const summary = { ...totals(), possibleSamples: trades.length * sides.length }
   for (const trade of trades) {
     if (!sides.some(side => measured(trade[side]))) continue
     const [id, label] = groupBy(trade, dimension)
@@ -84,20 +114,21 @@ export function summarizeSlippage(trades: readonly Trade[], dimension: SlippageD
       addSample(row, leg)
       if (side === 'openExecution') {
         row.openings++
-        row.openSum = add(row.openSum, leg.delta)
+        row.openSum.add(leg.delta)
       } else {
         row.closings++
-        row.closeSum = add(row.closeSum, leg.delta)
+        row.closeSum.add(leg.delta)
       }
       if (leg.delta < (row.worst ?? 0)) row.worst = leg.delta
     }
   }
-  const rows = Array.from(groups, ([key, row]) => ({
-    ...row, key,
-    avgOpen: row.openings ? cleanSlippage(row.openSum / row.openings) : undefined,
-    avgClose: row.closings ? cleanSlippage(row.closeSum / row.closings) : undefined,
+  const rows = Array.from(groups, ([key, { openSum, closeSum, ...row }]) => ({
+    ...finish(row), key,
+    avg: cleanSlippage(add(openSum.value, closeSum.value) / row.samples),
+    avgOpen: row.openings ? cleanSlippage(openSum.value / row.openings) : undefined,
+    avgClose: row.closings ? cleanSlippage(closeSum.value / row.closings) : undefined,
   }))
   rows.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }) ||
     a.symbol.localeCompare(b.symbol, undefined, { numeric: true }))
-  return { summary, rows }
+  return { summary: finish(summary), rows }
 }

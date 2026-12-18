@@ -214,6 +214,53 @@ test('不可计算与零滑点互斥，普通市价成交、无效订单和错�
   assert.equal(summarizeSlippage([t], 'symbol').summary.flat, 1)
 })
 
+test('止损止盈只使用可核对的直接平仓订单价，拒绝反手、对冲平仓和矛盾的持仓或手数', () => {
+  const opening = order('1', 'buy_stop', 100)
+  const entry = deal('1', '1', 'buy', 'in', 1, 100.1)
+  const exit = deal('2', '2', 'sell', 'out', 1, 99.9)
+  const stop = order('2', 'sell', 100, 'sl')
+  const [valid] = paired([opening, stop], [entry, exit])
+  assert.equal(valid.closeExecution?.delta, -0.1)
+  const withoutPosition = [...stop]
+  withoutPosition[1] = ''
+  // Reports can omit position IDs on both sides while preserving the order ticket.
+  const noPositionExit = [...exit]
+  noPositionExit[2] = ''
+  const [byTicket] = paired([opening, withoutPosition], [entry, noPositionExit])
+  assert.equal(byTicket.closeExecution?.delta, -0.1)
+  const small = [...stop]
+  small[6] = 0.5
+  for (const [closingOrder, fill] of [
+    [withoutPosition, exit], [small, exit], [order('2', 'sell', 0, 'sl'), exit],
+    [stop, deal('2', '2', 'sell', 'out by', 1, 99.9)],
+    [stop, deal('2', '2', 'sell', 'in/out', 1, 99.9)],
+  ]) {
+    const [trade] = paired([opening, closingOrder], [entry, fill])
+    assert.equal(trade.net, valid.net)
+    assert.equal(trade.openExecution?.delta, -0.1)
+    assert.equal(trade.closeExecution?.delta, undefined)
+    assert.equal(summarizeSlippage([trade], 'symbol').summary.samples, 1)
+  }
+})
+
+test('同一订单多次成交按原始合计手数校验，超额时只排除该侧的滑点', () => {
+  const opening = order('1', 'buy_stop', 100)
+  const fills = [deal('1', '1', 'buy', 'in', 1, 100.1),
+    deal('2', '2', 'sell', 'out', 0.6, 104.9), deal('3', '2', 'sell', 'out', 0.4, 104.8)]
+  for (const reason of ['sl', 'tp']) {
+    const exit = order('2', 'sell', 105, reason)
+    const [valid] = paired([opening, exit], fills)
+    assert.equal(valid.closeExecution?.delta, -0.14)
+    assert.equal(valid.closeExecution?.amount, -15.4)
+    exit[6] = 0.6
+    const [invalid] = paired([opening, exit], fills)
+    assert.equal(invalid.closeExecution?.delta, undefined)
+    assert.deepEqual(invalid.openExecution, valid.openExecution)
+    assert.equal(invalid.net, valid.net)
+    assert.equal(summarizeSlippage([invalid], 'symbol').summary.samples, 1)
+  }
+})
+
 test('多次成交按实际手数加权，只要一部分缺参考价就排除该侧，保留另一侧', () => {
   const orders = [order('1', 'buy_stop', 100), order('2', 'buy_limit', 101),
     order('3', 'sell', 105, 'tp'), order('4', 'sell', 106, 'tp')]
@@ -340,6 +387,69 @@ test('滑点统计按侧计数，空值不占分母，零值参与，品种、�
   assert.deepEqual([exits.summary.trades, exits.summary.samples, exits.summary.favorable], [2, 2, 2])
   assert.ok(exits.rows.every(r => !r.openings && r.avgOpen === undefined && r.worst === undefined))
   assert.equal(exits.summary.currency, null)
+})
+
+test('覆盖率按选定开平仓样本计，金额覆盖率只使用已知滑点，平均值按实际样本数计算', () => {
+  const trade = importTerminalSnapshot(snapshot()).trades[0]
+  const trades = Array.from({ length: 100 }, (_, i) => ({
+    ...trade, id: String(i),
+    openExecution: i < 60 ? trade.openExecution : undefined,
+    closeExecution: i < 40 ? trade.closeExecution : i < 60 || i >= 90 ? undefined
+      : { ...trade.closeExecution!, amount: undefined, currency: undefined },
+  }))
+  const { summary: both, rows: [row] } = summarizeSlippage(trades, 'symbol')
+  assert.deepEqual([both.trades, both.samples, both.possibleSamples, both.priced], [90, 130, 200, 100])
+  assert.equal(both.samples / both.possibleSamples, 0.65)
+  assert.equal((both.priced / both.samples * 100).toFixed(2), '76.92')
+  assert.equal(both.adversePriced, 60)
+  assert.equal(both.favorablePriced, 40)
+  assert.ok(Math.abs(both.favorableAmount! - 48) < 1e-9)
+  assert.ok(Math.abs(both.adverseAmount! + 231) < 1e-9)
+  assert.ok(Math.abs(both.amount! + 183) < 1e-9)
+  assert.ok(Math.abs(row.avg - (-0.35 * 60 + 0.12 * 70) / 130) < 1e-12)
+  const entry = summarizeSlippage(trades, 'symbol', 'open').summary
+  assert.deepEqual([entry.samples, entry.possibleSamples, entry.priced, entry.favorableAmount], [60, 100, 60, 0])
+  const exit = summarizeSlippage(trades, 'symbol', 'close').summary
+  assert.deepEqual([exit.samples, exit.possibleSamples, exit.priced, exit.adverseAmount], [70, 100, 40, 0])
+  const empty = summarizeSlippage([], 'symbol').summary
+  assert.deepEqual([empty.possibleSamples, empty.samples, empty.priced, empty.amount], [0, 0, 0, undefined])
+})
+
+test('大量正负滑点相抵时均值与净额为零，并保留真实的微小滑点', () => {
+  const t = importTerminalSnapshot(snapshot()).trades[0]
+  const trades = Array.from({ length: 1000 }, (_, i) => ({
+    ...t,
+    openExecution: { ...t.openExecution!, delta: 0.01, amount: 0.1 },
+    closeExecution: { ...t.closeExecution!, delta: i % 2 ? -0.02 : 0, amount: i % 2 ? -0.2 : 0 },
+  }))
+  const { summary, rows: [row] } = summarizeSlippage(trades, 'symbol')
+  assert.deepEqual([summary.favorableAmount, summary.adverseAmount, summary.amount], [100, -100, 0])
+  assert.deepEqual([row.avg, row.amount], [0, 0])
+  trades[0].closeExecution.delta = 1e-10
+  trades[0].closeExecution.amount = 1e-9
+  const residual = summarizeSlippage(trades, 'symbol')
+  assert.ok(Math.abs(residual.summary.amount! - 1e-9) < 1e-13)
+  assert.ok(Math.abs(residual.rows[0].avg - 5e-14) < 1e-17)
+})
+
+test('金额、平均滑点和金额覆盖率按显示口径排序，跨币种不合计，无金额与零金额分开', () => {
+  const trade = importTerminalSnapshot(snapshot()).trades[0]
+  const result = summarizeSlippage([
+    { ...trade, symbol: 'A', closeExecution: { ...trade.closeExecution!, amount: undefined } },
+    { ...trade, symbol: 'B', openExecution: undefined, closeExecution: { ...trade.closeExecution!, currency: 'EUR' } },
+    { ...trade, symbol: 'C', openExecution: undefined, closeExecution: { ...trade.closeExecution!, amount: undefined } },
+    { ...trade, symbol: 'D', openExecution: undefined, closeExecution: { ...trade.closeExecution!, delta: 0, amount: 0 } },
+  ], 'symbol')
+  const s = result.summary
+  assert.deepEqual([s.samples, s.priced, s.currency, s.amount, s.favorableAmount, s.adverseAmount],
+    [5, 3, null, undefined, undefined, undefined])
+  const cols = (key: 'avg' | 'priced' | 'amountCoverage' | 'favorableAmount' | 'adverseAmount') =>
+    selectSlippageRows(result.rows, '', key, 'asc').map(row => row.symbol).join('')
+  assert.equal(cols('avg'), 'ADBC')
+  assert.equal(cols('priced'), 'CABD')
+  assert.equal(cols('amountCoverage'), 'CABD')
+  assert.equal(cols('favorableAmount'), 'BADC')
+  assert.equal(cols('adverseAmount'), 'BADC')
 })
 
 test('滑点表按占比和显示单位排序，缺失值置底，搜索维度或品种不改变原始顺序', () => {

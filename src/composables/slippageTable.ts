@@ -2,8 +2,9 @@ import { translate } from '../i18n.ts'
 import type { SlippageRow } from '../lib/analytics/slippage.ts'
 import { compareNullableNumber, compareText, type SortDirection } from './useTableSort.ts'
 
-export type SlippageSortKey = 'label' | 'symbol' | 'openings' | 'closings' | 'avgOpen' | 'avgClose' |
-  'worst' | 'favorable' | 'flat' | 'adverse' | 'amount'
+export type SlippageSortKey = 'label' | 'symbol' | 'openings' | 'closings' | 'avg' | 'avgOpen' | 'avgClose' |
+  'worst' | 'favorable' | 'flat' | 'adverse' | 'priced' | 'amountCoverage' |
+  'favorableAmount' | 'adverseAmount' | 'amount'
 
 export function slippageLabel(name: string) {
   return name === '未分配' || name === '未知' ? translate(name) : name
@@ -17,9 +18,14 @@ function compareRows(a: SlippageRow, b: SlippageRow, key: SlippageSortKey, dir: 
     case 'flat':
     case 'adverse':
       return compareNullableNumber(a[key] / a.samples, b[key] / b.samples, dir)
+    case 'amountCoverage':
+      return compareNullableNumber(a.priced / a.samples, b.priced / b.samples, dir)
+    case 'favorableAmount':
+    case 'adverseAmount':
     case 'amount':
-      if (a.amount === undefined || b.amount === undefined) return compareNullableNumber(a.amount, b.amount, dir)
-      return compareText(a.currency, b.currency, 'asc') || compareNullableNumber(a.amount, b.amount, dir)
+      if (a[key] === undefined || b[key] === undefined) return compareNullableNumber(a[key], b[key], dir)
+      return compareText(a.currency, b.currency, 'asc') || compareNullableNumber(a[key], b[key], dir)
+    case 'avg':
     case 'avgOpen':
     case 'avgClose':
     case 'worst': {

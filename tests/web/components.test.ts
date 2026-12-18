@@ -14,6 +14,7 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
     logLevel: 'error',
   })
   try {
+    const { setLanguage } = await server.ssrLoadModule('/src/i18n.ts')
     const { createTradeWorkspace, provideTradeWorkspace } =
       (await server.ssrLoadModule(
         '/src/composables/useTradeWorkspace.ts',
@@ -33,7 +34,7 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
         `/src/pages/${name}.vue`,
       )
       const warnings: string[] = []
-      const app = createSSRApp({
+      const createPageApp = () => createSSRApp({
         setup() {
           const w = provideTradeWorkspace(
             createTradeWorkspace({ storage: null, confirm: () => true }),
@@ -115,6 +116,7 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
           return () => h(Page)
         },
       })
+      const app = createPageApp()
       app.config.warnHandler = (m) => warnings.push(m)
       const html = await renderToString(app)
       assert.ok(html.length > 100, `${name} rendered content`)
@@ -142,12 +144,25 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
         assert.ok(html.indexOf('slippage-kpis') < html.indexOf('slippage-panel'))
         assert.match(html, /滑点明细/)
         assert.match(html, /滑点覆盖率/)
+        assert.match(html, /1 \/ 2 个样本/)
+        assert.match(html, /金额覆盖率/)
+        assert.match(html, /0 \/ 1 个样本/)
+        assert.match(html, /估算有利金额/)
+        assert.match(html, /估算不利金额/)
+        assert.match(html, /平均滑点/)
         assert.match(html, /搜索品种/)
         assert.match(html, /统计范围/)
         assert.match(html, /零滑点占比/)
         assert.match(html, /平均开仓滑点/)
         assert.match(html, /-3 点/)
         assert.doesNotMatch(html, /terminal-refresh-panel|上次加载|组内最早加载时间/)
+        setLanguage('en')
+        const english = await renderToString(createPageApp())
+        setLanguage('zh')
+        assert.match(english, />1 \/ 2 samples</)
+        assert.match(english, />0 \/ 1 sample</)
+        assert.match(english, />1 sample</)
+        assert.match(english, />0 samples</)
       }
       if (id === 'correlation') {
         const reset = html.match(/<button\b[^>]*aria-label="重置相关性设置"[^>]*>/)?.[0]
@@ -216,7 +231,6 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
     const { default: PageHeading } = await server.ssrLoadModule('/src/components/layout/PageHeading.vue')
     const { default: AppSidebar } = await server.ssrLoadModule('/src/components/layout/AppSidebar.vue')
     const { parseRows } = await server.ssrLoadModule('/src/lib/reports/importer.ts')
-    const { setLanguage } = await server.ssrLoadModule('/src/i18n.ts')
     const report = parseRows([
       ['Strategy Tester Report'], ['Symbol:', 'EURUSD'], ['Initial Deposit:', 1000],
       ['#', 'Time', 'Type', 'Order', 'Size', 'Price', 'S/L', 'T/P', 'Profit', 'Balance'],

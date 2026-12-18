@@ -9,6 +9,7 @@ export interface ExecutionOrder {
   trigger?: number
   positionId?: string
   volume?: number
+  filledVolume: number
   point?: number
   tickSize?: number
   tickProfit?: number
@@ -30,6 +31,8 @@ export function orderType(type: string): { direction: Direction; kind: Execution
 export function positive(value: number | null | undefined): value is number {
   return value != null && Number.isFinite(value) && value > 0
 }
+
+export const directExitEntries = new Set(['out', '出', '出场', '平仓'])
 
 // Subtract on a decimal grid when possible. Direct subtraction of nearby
 // quotes such as 4000.35 and 4000 introduces noise even before division by Point.
@@ -60,8 +63,14 @@ export function fillExecution(
 ): Execution | undefined {
   if (!order || order.symbol !== fill.symbol || order.direction !== fill.direction ||
       (order.positionId && fill.positionId && order.positionId !== fill.positionId) ||
-      !positive(volume) || (positive(order.volume) && volume > order.volume + 1e-8) ||
-      (!closing && (order.kind === 'sl' || order.kind === 'tp'))) return
+      !positive(volume) || (positive(order.volume) && Math.max(volume, order.filledVolume) > order.volume + 1e-8)) return
+  if (order.kind === 'sl' || order.kind === 'tp') {
+    // The Python SDK exposes the closing order price, not DEAL_SL / DEAL_TP.
+    // Never apply it to a reversal, a close-by, or a conflicting position.
+    if (!closing || !directExitEntries.has(fill.entry) || !fill.orderId || fill.orderId === '0' ||
+        (order.positionId || '') !== (fill.positionId || '') || fill.positionId === '0' ||
+        !positive(order.reference) || !positive(order.volume)) return
+  }
   const result = execution(order.kind, order.reference, fill.openPrice, fill.direction, order.point)
   if (positive(order.trigger)) result.trigger = order.trigger
   if (result.delta === undefined) return result

@@ -25,35 +25,49 @@ const dimensions = [
 const dimension = computed(() => dimensions.find(d => d.key === split.value)!)
 const stats = computed(() => summarizeSlippage(filtered.value, split.value, side.value))
 const summary = computed(() => stats.value.summary)
+const amountColumns = [
+  { key: 'favorableAmount', title: '估算有利金额' },
+  { key: 'adverseAmount', title: '估算不利金额' },
+  { key: 'amount', title: '估算净影响' },
+] as const
+function sampleCount(n: number, format: typeof count) {
+  return n === 1 ? translate('1 个样本') : translate('{n} 个样本', { n: format(n) })
+}
 const kpis = computed<KpiItem[]>(() => {
   const s = summary.value
-  const coverage = (format: typeof count) => translate('{valid} / {total} 笔', {
-    valid: format(s.trades), total: format(filtered.value.length),
-  })
+  const coverage = (label: string, valid: number, total: number): KpiItem => {
+    const ratio = (format: typeof count) => `${format(valid)} / ${sampleCount(total, format)}`
+    return {
+      label: translate(label), color: 'blue', value: total ? pct(valid / total * 100) : '—',
+      detail: ratio(compactCount), fullDetail: ratio(count),
+    }
+  }
   const outcome = (label: string, samples: number, color: KpiItem['color']): KpiItem => ({
     label: translate(label), color,
     value: s.samples ? pct(samples / s.samples * 100) : '—',
-    detail: translate('{n} 个样本', { n: compactCount(samples) }),
-    fullDetail: translate('{n} 个样本', { n: count(samples) }),
+    detail: sampleCount(samples, compactCount),
+    fullDetail: sampleCount(samples, count),
   })
-  const impact = s.currency === null ? translate('多币种') : impactText(s.amount, s.currency)
-  const priced = (format: typeof count) => s.currency === null
-    ? translate('不同币种不合计') : translate('{n} 次可估算', { n: format(s.priced) })
+  const amounts = amountColumns.map(({ key, title }): KpiItem => {
+    const value = s[key]
+    const samples = key === 'amount' ? s.priced : key === 'favorableAmount' ? s.favorablePriced : s.adversePriced
+    const fullValue = s.currency === null ? translate('多币种') : impactText(value, s.currency)
+    const detail = (format: typeof count) => s.currency === null
+      ? translate('不同币种不合计') : translate('{n} 次可估算', { n: format(samples) })
+    return {
+      label: translate(title), color: !value ? 'blue' : value > 0 ? 'green' : 'red',
+      value: s.currency && value !== undefined && Math.abs(value) >= 10000
+        ? (value > 0 ? '+' : '') + compactNum(value) + ' ' + s.currency : fullValue,
+      fullValue, detail: detail(compactCount), fullDetail: detail(count),
+    }
+  })
   return [
-    {
-      label: translate('滑点覆盖率'), color: 'blue',
-      value: filtered.value.length ? pct(s.trades / filtered.value.length * 100) : '—',
-      detail: coverage(compactCount), fullDetail: coverage(count),
-    },
+    coverage('滑点覆盖率', s.samples, s.possibleSamples),
     outcome('有利滑点', s.favorable, 'green'),
     outcome('零滑点', s.flat, 'blue'),
     outcome('不利滑点', s.adverse, 'red'),
-    {
-      label: translate('估算净影响'), color: !s.amount ? 'blue' : s.amount > 0 ? 'green' : 'red',
-      value: s.currency && s.amount !== undefined && Math.abs(s.amount) >= 10000
-        ? (s.amount > 0 ? '+' : '') + compactNum(s.amount) + ' ' + s.currency : impact,
-      fullValue: impact, detail: priced(compactCount), fullDetail: priced(count),
-    },
+    coverage('金额覆盖率', s.priced, s.samples),
+    ...amounts,
   ]
 })
 
@@ -64,6 +78,7 @@ const columns = computed(() => {
   list.push({ key: 'symbol', title: '品种' })
   if (side.value !== 'close') list.push({ key: 'openings', title: '开仓样本' })
   if (side.value !== 'open') list.push({ key: 'closings', title: '平仓样本' })
+  if (side.value === 'both') list.push({ key: 'avg', title: '平均滑点' })
   if (side.value !== 'close') list.push({ key: 'avgOpen', title: '平均开仓滑点' })
   if (side.value !== 'open') list.push({ key: 'avgClose', title: '平均平仓滑点' })
   list.push(
@@ -71,7 +86,9 @@ const columns = computed(() => {
     { key: 'favorable', title: '有利占比' },
     { key: 'flat', title: '零滑点占比' },
     { key: 'adverse', title: '不利占比' },
-    { key: 'amount', title: '估算净影响' },
+    { key: 'priced', title: '可估算样本' },
+    { key: 'amountCoverage', title: '金额覆盖率' },
+    ...amountColumns,
   )
   return list
 })
@@ -130,9 +147,9 @@ const emptyText = computed(() => {
             <SortableTh
               v-for="col in columns" :key="col.key" :label="translate(col.title)"
               :active="sortKey === col.key" :dir="sortDir" :numeric="col.key !== 'label' && col.key !== 'symbol'"
-              :title="col.key === 'amount' ? translate('按交易币种分别排序')
-                : ['avgOpen', 'avgClose', 'worst'].includes(col.key) ? translate('按点和价差分别排序') : undefined"
-              @sort="toggleSort(col.key, ['label', 'symbol', 'worst'].includes(col.key) ? 'asc' : 'desc')"
+              :title="amountColumns.some(a => a.key === col.key) ? translate('按交易币种分别排序')
+                : ['avg', 'avgOpen', 'avgClose', 'worst'].includes(col.key) ? translate('按点和价差分别排序') : undefined"
+              @sort="toggleSort(col.key, ['label', 'symbol', 'worst', 'adverseAmount'].includes(col.key) ? 'asc' : 'desc')"
             />
           </tr>
         </thead>
@@ -142,14 +159,17 @@ const emptyText = computed(() => {
             <td :title="r.symbol"><span class="strategy-list-name">{{ r.symbol }}</span></td>
             <td v-if="side !== 'close'" class="numeric">{{ count(r.openings) }}</td>
             <td v-if="side !== 'open'" class="numeric">{{ count(r.closings) }}</td>
+            <td v-if="side === 'both'" class="numeric" :class="tone(r.avg)">{{ slipText(r.avg, r.point) }}</td>
             <td v-if="side !== 'close'" class="numeric" :class="tone(r.avgOpen)">{{ slipText(r.avgOpen, r.point) }}</td>
             <td v-if="side !== 'open'" class="numeric" :class="tone(r.avgClose)">{{ slipText(r.avgClose, r.point) }}</td>
             <td class="numeric" :class="tone(r.worst)">{{ slipText(r.worst, r.point) }}</td>
             <td class="numeric">{{ pct(r.favorable / r.samples * 100) }}</td>
             <td class="numeric">{{ pct(r.flat / r.samples * 100) }}</td>
             <td class="numeric">{{ pct(r.adverse / r.samples * 100) }}</td>
-            <td class="numeric" :class="tone(r.amount)" :title="translate('{n} 次可估算', { n: count(r.priced) })">
-              {{ r.currency === null ? translate('多币种') : impactText(r.amount, r.currency) }}
+            <td class="numeric">{{ count(r.priced) }}</td>
+            <td class="numeric">{{ pct(r.priced / r.samples * 100) }}</td>
+            <td v-for="{ key } in amountColumns" :key="key" class="numeric" :class="tone(r[key])">
+              {{ r.currency === null ? translate('多币种') : impactText(r[key], r.currency) }}
             </td>
           </tr>
         </tbody>
@@ -165,7 +185,8 @@ const emptyText = computed(() => {
       </div>
     </div>
     <p class="slippage-note">
-      {{ translate('覆盖率按筛选后的平仓交易计算。开仓、平仓分别计样本，缺少参考价的一侧不参与统计。分批成交按手数加权，点大小不一致或未知时显示价差。') }}
+      {{ translate('开仓、平仓各算一个样本。滑点覆盖率按所选范围内的全部样本计算，金额覆盖率按可计算滑点的样本计算。') }}
+      {{ translate('分批成交按手数加权。MT5 桥接的止损、止盈以平仓订单指定价为参考。缺少可靠参考价时不计滑点。') }}
       {{ translate('金额按同步时的跳动价值估算，已反映在实际成交价中，不再计入盈亏。') }}
     </p>
   </section>
@@ -173,7 +194,7 @@ const emptyText = computed(() => {
 
 <style scoped>
 .kpi-grid.slippage-kpis {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .slippage-panel .panel-title { flex-wrap: wrap; }
 .slippage-panel h2 { margin-right: auto; }
@@ -190,18 +211,12 @@ const emptyText = computed(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   background-color: var(--panel);
+  box-shadow: 1px 0 var(--border);
   z-index: 1;
 }
 .slippage-panel :deep(th:first-child) { background-color: #1b2332; }
-@media (max-width: 1080px) {
-  .kpi-grid.slippage-kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .slippage-kpis :deep(.kpi) { grid-column: span 2; }
-  .slippage-kpis :deep(.kpi:nth-child(n+4)) { grid-column: span 3; }
-}
 @media (max-width: 720px) {
   .kpi-grid.slippage-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .slippage-kpis :deep(.kpi:nth-child(n)) { grid-column: auto; }
-  .slippage-kpis :deep(.kpi:last-child) { grid-column: 1 / -1; }
   .slippage-panel .segmented, .slippage-panel .table-actions { width: 100%; }
   .slippage-panel .segmented button { padding-inline: 6px; }
   .slippage-panel .search { flex: 1; }
@@ -210,5 +225,8 @@ const emptyText = computed(() => {
 @media (max-width: 420px) {
   .slippage-panel .search { flex-basis: 100%; }
   .slippage-panel .table-actions .button { width: 100%; }
+}
+@media (max-width: 360px) {
+  .slippage-panel th, .slippage-panel td { padding-inline: 6px; }
 }
 </style>
