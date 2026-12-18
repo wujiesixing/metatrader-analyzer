@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { language, translate } from "../../i18n.ts"
+import { translate } from '../../i18n.ts'
 
 import { computed, ref } from 'vue'
 import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw } from 'lucide-vue-next'
@@ -9,7 +9,6 @@ import { isExternalCashFlow } from '../../lib/reports/balanceLedger.ts'
 
 const {
   report,
-  currency,
   money,
   narrowMoney,
   narrowSigned,
@@ -21,7 +20,6 @@ const {
   groupAggregation,
   activeGroup,
   activeLiveAccount,
-  activeLiveTimestamp,
   switchAccount,
   refreshAccountHistory,
   refreshingHistoryIds,
@@ -29,7 +27,6 @@ const {
 } = useTradeWorkspace()
 
 const membersExpanded = ref(true)
-const timeLocale = computed(() => (language.value === 'zh' ? 'zh-CN' : 'en'))
 
 const showSnapshot = computed(() => Boolean(report.value || activeLiveAccount.value))
 
@@ -61,19 +58,6 @@ const snapshotMetrics = computed(() => {
   ]
 })
 
-const subtitleText = computed(() => {
-  const parts: string[] = []
-  if (activeLiveTimestamp.value) {
-    parts.push(translate('实时 {time}', { time: activeLiveTimestamp.value.toLocaleTimeString(timeLocale.value) }))
-  }
-  if (report.value?.date) parts.push(report.value.date)
-  else if (!activeLiveTimestamp.value) parts.push(translate('导入时'))
-  parts.push(groupAggregation.value?.mixedCurrency
-    ? groupAggregation.value.currencies.join(' / ')
-    : (activeLiveAccount.value?.currency || report.value?.currency || currency.value))
-  return parts.join(' · ')
-})
-
 async function syncMember(id: string) {
   try {
     await refreshAccountHistory(id, { onlyAddress: activeGroup.value?.bridgeAddress })
@@ -85,7 +69,6 @@ async function syncMember(id: string) {
   <section v-if="showSnapshot" class="panel report-overview">
     <div class="panel-title">
       <h2>{{ translate(isGroupView ? '账户组汇总快照' : '报告账户快照') }}</h2>
-      <span class="subtle">{{ subtitleText }}</span>
     </div>
     <p v-if="groupAggregation?.mixedCurrency" class="mixed-currency-notice" role="status">
       <AlertTriangle :size="15" aria-hidden="true" />

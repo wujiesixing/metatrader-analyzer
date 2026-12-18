@@ -21,6 +21,7 @@
   --control-border: #3a4a5c;
   --control-focus: #73bfae;
   --control-radius: 8px;
+  --control-height: 38px;
   --app-header-height: 61px;
   --sidebar-width: 248px;
   --sidebar-gutter: 16px;
@@ -86,6 +87,14 @@ a:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+/* Size the outer control once. Multiline selections and wrapped groups can grow. */
+:where(
+  input:not([type='checkbox'], [type='radio'], [type='file'], [type='range']),
+  select, .control-input, .app-select-trigger, .app-select-done,
+  .button, .reset, .search, .segmented
+) {
+  min-height: var(--control-height);
+}
 input,
 select,
 .control-input {
@@ -93,7 +102,7 @@ select,
   background: var(--control-bg);
   border: 1px solid var(--control-border);
   border-radius: var(--control-radius);
-  padding: 10px 12px;
+  padding: 6px 12px;
   min-width: 0;
   color-scheme: dark;
   outline: none;
@@ -199,6 +208,7 @@ small {
 }
 .account-picker .app-select-trigger {
   min-height: 56px;
+  padding-block: 10px;
   font-weight: 650;
 }
 .account-picker .app-select-label {
@@ -438,7 +448,7 @@ ul.terminal-warnings {
   border: 1px solid var(--control-border);
   border-radius: var(--control-radius);
   background: var(--control-bg);
-  padding: 10px 14px;
+  padding: 6px 14px;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -830,7 +840,7 @@ ul.terminal-warnings {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: end;
   gap: inherit;
-  flex: 1 1 16rem;
+  flex: 1 1 18rem;
   min-width: 0;
   max-width: min(100%, 26rem);
 }
@@ -852,7 +862,11 @@ ul.terminal-warnings {
 .corr-filters > .corr-group-select {
   flex-basis: 9.5rem;
 }
+.filters.corr-filters .app-select-trigger {
+  padding-block: 4px;
+}
 .corr-filters .select-text > span {
+  line-height: 1.25;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -868,7 +882,7 @@ ul.terminal-warnings {
 .filters .date-filter > input,
 .filters .app-select-trigger {
   font-size: 11px;
-  padding: 10px;
+  padding: 6px 10px;
   width: 100%;
 }
 .app-select {
@@ -894,7 +908,7 @@ ul.terminal-warnings {
   background: var(--control-bg);
   border: 1px solid var(--control-border);
   border-radius: var(--control-radius);
-  padding: 10px 12px;
+  padding: 6px 12px;
   color: #e0e6f3;
   text-align: left;
   outline: none;
@@ -1001,6 +1015,9 @@ ul.terminal-warnings {
   line-height: 1.5;
 }
 @media (pointer: coarse), (hover: none) {
+  :root {
+    --control-height: 44px;
+  }
   .comment-picker-search .control-input {
     font-size: 16px;
   }
@@ -1158,7 +1175,6 @@ ul.terminal-warnings {
 }
 .reset {
   align-self: end;
-  height: 36px;
 }
 .search {
   display: flex;
@@ -1178,11 +1194,13 @@ ul.terminal-warnings {
   border-color: var(--control-focus);
 }
 .search input {
+  align-self: stretch;
+  min-height: 0;
   border: 0 !important;
   background: none !important;
   box-shadow: none !important;
   outline: none !important;
-  padding: 9px 0;
+  padding: 0;
   width: 200px;
   font-size: 11px;
 }
@@ -1283,6 +1301,7 @@ tr:hover td {
   gap: 14px;
 }
 .pagination .button {
+  min-height: 0;
   font-size: 10px;
   padding: 7px 12px;
 }
@@ -1628,10 +1647,8 @@ tr:hover td {
 .perf-split-bar {
   max-width: 100%;
   overflow-x: auto;
-  height: 34px;
 }
-.perf-split-bar button {
-  height: 100%;
+.segmented.perf-split-bar button {
   padding: 0 11px;
   white-space: nowrap;
 }
@@ -1639,7 +1656,6 @@ tr:hover td {
   min-width: 108px;
 }
 .perf-view-select .app-select-trigger {
-  height: 34px;
   padding: 0 10px 0 12px;
   font-size: 12px;
   border-color: var(--border);
@@ -1654,6 +1670,7 @@ tr:hover td {
   color: var(--muted);
 }
 .compact-table-btn {
+  min-height: 0;
   padding: 5px 10px;
   font-size: 11px;
   gap: 5px;
@@ -1765,7 +1782,7 @@ th.numeric .sort-th-btn {
 }
 .segmented {
   display: inline-flex;
-  align-items: center;
+  align-items: stretch;
   background: var(--control-bg);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1773,6 +1790,8 @@ th.numeric .sort-th-btn {
   gap: 4px;
 }
 .segmented button {
+  /* Keep each row equally tall when the group wraps (3px inset + 1px border per side). */
+  min-height: calc(var(--control-height) - 8px);
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -2162,7 +2181,7 @@ th.numeric .sort-th-btn {
 }
 .drop-zone .button {
   margin-top: 7px;
-  padding: 10px 24px;
+  padding-inline: 24px;
 }
 .archived-account-cell {
   display: flex;
@@ -2293,7 +2312,7 @@ th.numeric .sort-th-btn {
     padding: 0 20px;
   }
   .heading-actions .button {
-    padding: 9px 10px;
+    padding-inline: 10px;
     font-size: 10px;
   }
   .chart-grid {
@@ -2377,7 +2396,7 @@ th.numeric .sort-th-btn {
   .heading-actions .button {
     font-size: 12px;
     flex: 1;
-    padding: 11px;
+    padding-inline: 11px;
   }
   .data-notice {
     font-size: 10px;
@@ -2778,6 +2797,7 @@ th.numeric .sort-th-btn {
   to { transform: rotate(360deg); }
 }
 .compact-button {
+  min-height: 0;
   padding: 4px 10px;
   font-size: 12px;
 }
@@ -2990,6 +3010,7 @@ th.numeric .sort-th-btn {
   text-align: left;
 }
 .compact-number-input {
+  min-height: 0;
   width: 72px;
   padding: 5px 8px;
   text-align: center;
