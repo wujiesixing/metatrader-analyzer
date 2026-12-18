@@ -196,9 +196,9 @@ const emptyText = computed(() => {
 .kpi-grid.slippage-kpis {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
-.slippage-panel .panel-title { flex-wrap: wrap; }
+.slippage-panel .panel-title { flex-wrap: wrap; justify-content: flex-end; }
 .slippage-panel h2 { margin-right: auto; }
-.slippage-panel .segmented { margin-left: auto; max-width: 100%; flex-wrap: wrap; }
+.slippage-panel .segmented { max-width: 100%; flex-wrap: wrap; }
 .slippage-panel .segmented button { flex: 1 0 auto; }
 .slippage-panel .table-actions, .slippage-panel .search { min-width: 0; }
 .slippage-panel .search input { min-width: 0; }

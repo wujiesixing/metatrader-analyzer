@@ -625,6 +625,65 @@ test('账户夏普按实际入金后的余额计算，筛选交易时切回交�
   }
 })
 
+test('绩效单选规则且按同一维度拆分时，曲线和明细使用原名，筛选与合计保留归类', async (t) => {
+  const { workspace: w, scope } = setup()
+  t.after(() => scope.stop())
+  w.trades.value = parseRows([
+    ['时间', '品种', '类型', '利润', '备注'],
+    ['2026.01.01', 'GOLD', 'buy', 10, 'EA_A'],
+    ['2026.01.01', 'XAUUSD.m', 'sell', -20, 'B_FIX'],
+    ['2026.01.02', 'XAUUSD', 'buy', 30, 'EA_A'],
+    ['2026.01.03', 'EURUSD', 'buy', 40, 'Other'],
+  ]).trades
+  w.rules.value = [
+    { name: 'EA_A', prefixes: ['EA_'], suffixes: ['_FIX'] },
+    { kind: 'symbol', name: 'XAUUSD', exactMatches: ['GOLD', 'XAUUSD.m'] },
+  ]
+  w.navigateTo('analysis')
+  w.initial.value = 1000
+  w.performanceMode.value = 'balance'
+  w.performanceSplit.value = 'strategy'
+  const lines = () => w.balanceOption.value.series as { name: string; data: number[]; showSymbol: boolean }[]
+  const names = () => lines().map(line => line.name)
+  assert.deepEqual(names(), ['EA_A', 'Other'])
+  w.filters.value = { ...w.filters.value, strategies: ['Other', 'EA_A'] }
+  assert.deepEqual(names(), ['Other', 'EA_A'])
+  w.filters.value = { ...w.filters.value, strategies: ['Other'] }
+  assert.equal(w.performanceDetail.value, undefined)
+  assert.deepEqual(names(), ['Other'])
+
+  w.filters.value = { ...w.filters.value, strategies: ['EA_A'], symbols: ['XAUUSD'] }
+  await nextTick()
+  assert.deepEqual(w.filterFacets.value.strategies, ['EA_A'])
+  assert.deepEqual(w.filterFacets.value.symbols, ['XAUUSD'])
+  assert.equal(w.stats.value.net, 20)
+  assert.deepEqual(lines().map(s => [s.name, s.data]), [['B_FIX', [980, 980]], ['EA_A', [1010, 1040]]])
+  assert.deepEqual(w.strategyStats.value.map(s => [s.name, s.count, s.net]), [['B_FIX', 1, -20], ['EA_A', 2, 40]])
+  assert.deepEqual(w.symbolStats.value.map(s => s.name), ['XAUUSD'])
+  w.performanceMode.value = 'growth'
+  assert.deepEqual(names(), ['B_FIX', 'EA_A'])
+  w.drawdown.value = true
+  assert.deepEqual(lines().map(s => s.data), [[-20, -20], [0, 0]])
+
+  w.performanceSplit.value = 'symbol'
+  assert.deepEqual(names(), ['GOLD', 'XAUUSD', 'XAUUSD.m'])
+  assert.deepEqual(w.symbolStats.value.map(s => [s.name, s.net]), [['GOLD', 10], ['XAUUSD', 30], ['XAUUSD.m', -20]])
+  assert.deepEqual(w.strategyStats.value.map(s => s.name), ['EA_A'])
+  assert.equal(w.stats.value.net, 20)
+  w.filters.value = { ...w.filters.value, from: '2026-01-02' }
+  assert.deepEqual(names(), ['XAUUSD'])
+  assert.equal(lines()[0].showSymbol, true)
+  assert.deepEqual(w.performanceDetail.value, { dimension: 'symbol', name: 'XAUUSD' })
+  w.filters.value = { ...w.filters.value, from: '', strategies: [], symbols: ['XAUUSD', 'EURUSD'] }
+  assert.deepEqual(names(), ['XAUUSD', 'EURUSD'])
+  w.filters.value = { ...w.filters.value, symbols: ['XAUUSD'] }
+  w.performanceSplit.value = 'none'
+  assert.equal(w.performanceDetail.value, undefined)
+  assert.deepEqual(w.symbolStats.value.map(s => [s.name, s.count]), [['XAUUSD', 3]])
+  assert.equal(w.trades.value[1].strategy, 'B_FIX')
+  assert.equal(w.trades.value[1].symbol, 'XAUUSD.m')
+})
+
 test('绩效分析拆分策略时同图分色、各自从起始资金累计', () => {
   const { workspace: w, scope } = setup()
   const trade = (id: string, strategy: string, time: string, net: number): Trade => ({

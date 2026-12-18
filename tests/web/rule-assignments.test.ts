@@ -64,6 +64,25 @@ function fixture(source: string, otherRules: ClassificationRule[] = [], secondSy
   return { w, get, open, saved: () => saved, writes: () => writes, fail: () => { fail = true }, stop: () => scope.stop() }
 }
 
+test('账户组按成员规则展开绩效，沿用原始策略与品种且不重复计算同名成员', async (t) => {
+  const f = fixture(a, [{ kind: 'symbol', name: 'XAUUSD', exactMatches: ['GOLD'] }], 'GOLD')
+  t.after(f.stop)
+  const { w } = f
+  await w.switchAccount(auto)
+  w.navigateTo('analysis')
+  w.performanceSplit.value = 'symbol'
+  w.filters.value = { ...w.filters.value, symbols: ['XAUUSD'] }
+  assert.deepEqual(w.symbolStats.value.map(s => [s.name, s.count]), [['GOLD', 1], ['XAUUSD', 1]])
+  assert.equal(w.stats.value.count, 2)
+  w.performanceSplit.value = 'strategy'
+  w.filters.value = { ...w.filters.value, strategies: [rule.name] }
+  assert.deepEqual(w.strategyStats.value.map(s => [s.name, s.net]), [['original', 3]])
+  assert.deepEqual(w.activeTrades.value.map(t => t.sourceAccountId), [a])
+  w.performanceSplit.value = 'account'
+  assert.equal(w.performanceDetail.value, undefined)
+  assert.deepEqual(w.accountStats.value.map(s => s.key), [a])
+})
+
 test('品种与同名策略分别归类，分组、筛选、搜索、持久化和恢复均保留原始品种', async (t) => {
   const f = fixture(global, [], 'GOLD')
   t.after(f.stop)

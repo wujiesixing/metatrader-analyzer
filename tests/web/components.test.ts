@@ -58,6 +58,11 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
               comment: '示例策略',
             },
           ]
+          if (id === 'analysis') {
+            w.rules.value = [{ name: '组合', prefixes: ['示例'] }]
+            w.filters.value.strategies = ['组合']
+            w.performanceSplit.value = 'strategy'
+          }
           if (id === 'symbols' || id === 'trades') {
             w.rules.value = [
               { kind: 'symbol', name: '汇总欧元', exactMatches: ['EURUSD'] },
@@ -138,6 +143,12 @@ test('所有功能页面、共享布局和导入弹窗可渲染且没有缺失�
       }
       if (id === 'dashboard' || id === 'analysis') {
         assert.doesNotMatch(html, /account-strip|已筛选|slippage-panel/)
+      }
+      if (id === 'analysis') {
+        assert.match(html, /原始策略/)
+        assert.match(html, /class="strategy-list-name">示例策略</)
+        assert.match(html, /取消筛选/)
+        assert.doesNotMatch(html, /仅看此策略/)
       }
       if (id === 'slippage') {
         assert.match(html, /kpi-grid slippage-kpis/)

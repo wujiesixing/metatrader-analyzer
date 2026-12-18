@@ -1,7 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import type { Ref } from 'vue'
 import { language, translate } from '../i18n.ts'
-import type { WorkspaceState, KpiItem, ClassificationRule, Trade } from '../types/trading.ts'
+import type { WorkspaceState, KpiItem, ClassificationRule, RuleKind, Trade } from '../types/trading.ts'
 import { metrics, monthlyPnlHeatmap } from '../lib/analytics/statistics.ts'
 import { createTradeClassifier } from '../lib/analytics/classificationRules.ts'
 import {
@@ -373,9 +373,31 @@ export function useTradeAnalytics(
       currentPage.value * 20,
     ),
   )
+  // Filter by the resolved rule first. Group members may have matched different
+  // account rules, so use the original values retained by the classifier.
+  const performanceDetail = computed(() => {
+    if (page.value !== 'analysis') return
+    const { strategies, symbols } = filters.value
+    if (state.splitStrategies.value && strategies.length === 1 &&
+        resolved.value.some(t => t.strategy === strategies[0] && t.originalStrategy !== undefined)) {
+      return { dimension: 'strategy', name: strategies[0] } as const
+    }
+    if (state.splitSymbols.value && symbols.length === 1 &&
+        resolved.value.some(t => t.symbol === symbols[0] && t.originalSymbol !== undefined)) {
+      return { dimension: 'symbol', name: symbols[0] } as const
+    }
+  })
+
+  function performanceKey(dimension: RuleKind) {
+    const original = performanceDetail.value?.dimension === dimension
+    return dimension === 'strategy'
+      ? (t: Trade) => (original && t.originalStrategy) || t.strategy
+      : (t: Trade) => (original && t.originalSymbol) || t.symbol || '未知'
+  }
+
   function buildDimensionStats(
     keyOf: (trade: Trade) => string,
-    nameOf: (trade: Trade) => string,
+    nameOf = keyOf,
   ) {
     const groups = new Map<string, { name: string; trades: Trade[] }>()
     for (const trade of activeTrades.value) {
@@ -393,12 +415,8 @@ export function useTradeAnalytics(
       }))
   }
 
-  const strategyStats = computed(() =>
-    buildDimensionStats((t) => t.strategy, (t) => t.strategy),
-  )
-  const symbolStats = computed(() =>
-    buildDimensionStats((t) => t.symbol || '未知', (t) => t.symbol || '未知'),
-  )
+  const strategyStats = computed(() => buildDimensionStats(performanceKey('strategy')))
+  const symbolStats = computed(() => buildDimensionStats(performanceKey('symbol')))
   const accountStats = computed(() =>
     buildDimensionStats(
       (t) => t.sourceAccountId || t.sourceAccountName || '未分配',
@@ -440,6 +458,8 @@ export function useTradeAnalytics(
     tableTrades,
     pageCount,
     rows,
+    performanceDetail,
+    performanceKey,
     strategyStats,
     symbolStats,
     accountStats,

@@ -723,6 +723,8 @@ export const english: Readonly<Record<string, string>> = {
   "品种规则已保存": "Instrument rule saved",
   "品种规则已更新": "Instrument rule updated",
   "原始品种：{symbol}": "Original symbol · {symbol}",
+  "原始品种": "Original symbol",
+  "原始策略": "Original strategy",
   "删除全部全局通用品种规则？": "Delete all global instrument rules?",
   "已删除全部全局品种规则。": "Deleted all global instrument rules.",
   "删除 {account} 的全部品种规则？": "Delete all instrument rules for {account}?",

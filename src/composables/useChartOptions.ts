@@ -1,7 +1,7 @@
 import { computed } from 'vue'
 import { format } from 'echarts/core'
 import type { EChartsOption } from 'echarts'
-import type { WorkspaceState, GroupValue } from '../types/trading.ts'
+import type { WorkspaceState, GroupValue, Trade } from '../types/trading.ts'
 import type { useTradeAnalytics } from './useTradeAnalytics.ts'
 import { splitTooltip } from '../lib/analytics/splitTooltip.ts'
 import { useCorrelationMatrix } from './useCorrelationMatrix.ts'
@@ -29,6 +29,7 @@ export function useChartOptions(
     splitSymbols,
     splitAccounts,
     performanceMode,
+    performanceKey,
     activeTrades,
     filters,
     resolved,
@@ -193,13 +194,11 @@ export function useChartOptions(
     by: 'strategy' | 'symbol' | 'account',
   ): EChartsOption | null {
     const groups = new Map<string, typeof activeTrades.value>()
+    const groupKey = by === 'account'
+      ? (trade: Trade) => trade.sourceAccountName || '未分配'
+      : performanceKey(by)
     for (const trade of activeTrades.value) {
-      const groupName =
-        by === 'account'
-          ? (trade.sourceAccountName || '未分配')
-          : by === 'symbol'
-            ? (trade.symbol || '未知')
-            : trade.strategy
+      const groupName = groupKey(trade)
       const list = groups.get(groupName)
       if (list) list.push(trade)
       else groups.set(groupName, [trade])
@@ -210,11 +209,10 @@ export function useChartOptions(
         : by === 'symbol'
           ? filters.value.symbols
           : []
-    const names = (
-      picked.length
-        ? picked
-        : [...groups.keys()].sort((a, b) => a.localeCompare(b, 'zh'))
-    ).filter((name) => groups.has(name))
+    // Preserve multi-select order. A single rule can expand to names outside the picker.
+    const names = picked.length > 1
+      ? picked.filter(name => groups.has(name))
+      : [...groups.keys()].sort((a, b) => a.localeCompare(b, 'zh'))
     if (!names.length) return null
     const start = initial.value
     const lines = names.map((name, index) => {
@@ -302,7 +300,7 @@ export function useChartOptions(
       series: lines.map((line, index) => ({
         name: line.name,
         type: 'line' as const,
-        showSymbol: false,
+        showSymbol: days.length === 1,
         data: seriesData[index],
         lineStyle: { color: line.color, width: 2 },
         itemStyle: { color: line.color },

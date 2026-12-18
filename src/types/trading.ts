@@ -63,6 +63,8 @@ export interface Trade extends TradeOutcome {
   fee?: number
   magic: string
   strategy: string
+  /** Strategy before a classification rule grouped it with other strategies. */
+  originalStrategy?: string
   comment: string
   openTime?: string
   /** Whether the source identified an opening time with a clock. */

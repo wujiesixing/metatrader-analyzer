@@ -86,7 +86,7 @@ export function createTradeClassifier(...layers: readonly (readonly Classificati
     if (!strategy && symbol === trade.symbol) return trade
     return {
       ...trade,
-      ...(strategy && { strategy }),
+      ...(strategy && { strategy, originalStrategy: trade.originalStrategy ?? trade.strategy }),
       ...(symbol !== trade.symbol && { symbol, originalSymbol: original }),
     }
   }

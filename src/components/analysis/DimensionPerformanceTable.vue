@@ -18,6 +18,7 @@ const {
   accountStats,
   strategyStats,
   symbolStats,
+  performanceDetail,
   stats,
   filters,
   money,
@@ -34,6 +35,8 @@ const currentPage = ref(1)
 const pageSize = 20
 const { sortKey, sortDir, toggleSort } = useTableSort<MetricSortKey>()
 const totalTrades = computed(() => stats.value.count)
+const selectedRule = computed(() => performanceDetail.value?.dimension === props.dimension
+  ? performanceDetail.value.name : undefined)
 
 const meta = computed(() => {
   if (props.dimension === 'account') {
@@ -52,7 +55,7 @@ const meta = computed(() => {
     return {
       icon: Coins,
       title: translate('品种绩效明细'),
-      columnLabel: translate('品种'),
+      columnLabel: selectedRule.value ? translate('原始品种') : translate('品种'),
       searchPlaceholder: translate('搜索品种'),
       focusLabel: translate('仅看此品种'),
       emptyText: translate('没有匹配的品种。'),
@@ -63,7 +66,7 @@ const meta = computed(() => {
   return {
     icon: Layers3,
     title: translate('策略绩效明细'),
-    columnLabel: translate('策略'),
+    columnLabel: selectedRule.value ? translate('原始策略') : translate('策略'),
     searchPlaceholder: translate('搜索策略'),
     focusLabel: translate('仅看此策略'),
     emptyText: translate('没有匹配的策略。'),
@@ -127,7 +130,7 @@ const pagedRows = computed(() => {
   return sortedRows.value.slice(start, start + pageSize)
 })
 
-watch(() => props.dimension, () => {
+watch([() => props.dimension, selectedRule], () => {
   search.value = ''
   currentPage.value = 1
   sortKey.value = null
@@ -174,6 +177,9 @@ function toggleFocusFilter(key: string) {
         <span class="count"><CompactValue :compact="compactCount(sortedRows.length)" :full="count(sortedRows.length)" /></span>
       </h2>
       <div class="table-actions">
+        <button v-if="selectedRule" class="button" type="button" @click="toggleFocusFilter(selectedRule)">
+          <X :size="15" />{{ translate('取消筛选') }}
+        </button>
         <div class="search">
           <Search :size="16" /><input
             v-model="search"
@@ -185,7 +191,7 @@ function toggleFocusFilter(key: string) {
           class="button"
           type="button"
           :disabled="!sortedRows.length"
-          @click="exportDimensionStats(sortedRows, dimension, totalTrades)"
+          @click="exportDimensionStats(sortedRows, dimension, totalTrades, meta.columnLabel)"
         >
           <Download :size="15" />{{ translate('导出结果') }}
         </button>
@@ -250,7 +256,7 @@ function toggleFocusFilter(key: string) {
               numeric
               @sort="toggleSort('recovery', 'desc')"
             />
-            <th scope="col"></th>
+            <th v-if="!selectedRule" scope="col"></th>
           </tr>
         </thead>
         <tbody>
@@ -272,7 +278,7 @@ function toggleFocusFilter(key: string) {
             </td>
             <td class="numeric">{{ money(item.dd) }}</td>
             <td class="numeric">{{ fmt(item.recovery) }}</td>
-            <td class="table-actions-cell">
+            <td v-if="!selectedRule" class="table-actions-cell">
               <button
                 type="button"
                 class="button compact-table-btn"

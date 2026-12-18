@@ -36,6 +36,7 @@ function hasTradeFields(value: unknown): value is Record<string, unknown> {
       finite(value[k]),
     ) &&
     (value.originalSymbol === undefined || typeof value.originalSymbol === 'string') &&
+    (value.originalStrategy === undefined || typeof value.originalStrategy === 'string') &&
     (value.fee === undefined || finite(value.fee)) &&
     validExecution(value.openExecution) && validExecution(value.closeExecution) &&
     (value.openTime === undefined || typeof value.openTime === 'string') &&

@@ -864,10 +864,11 @@ export function createTradeWorkspace({
     list: readonly DimensionStatExportRow[],
     dimension: 'account' | 'strategy' | 'symbol',
     totalTrades: number,
+    columnLabel: string,
   ) {
     try {
       const importer = await loadReportImporter()
-      importer?.exportDimensionStatsExcel(list, { dimension, totalTrades })
+      importer?.exportDimensionStatsExcel(list, { dimension, totalTrades, columnLabel })
     } catch {
       notify(translate('无法导出 Excel 文件。'))
     }

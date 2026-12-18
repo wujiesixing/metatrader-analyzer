@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { effectScope } from 'vue'
 import * as XLSX from 'xlsx'
-import { language, setLanguage } from '../../src/i18n.ts'
+import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts'
+import { language, setLanguage, translate } from '../../src/i18n.ts'
 import { exportCashflowsExcel, exportDimensionStatsExcel, exportExcel, importFile, parseRows } from '../../src/lib/reports/importer.ts'
 test('真实xlsx字节读取，跳过说明页并识别中文交易与费用', async () => {
   const wb = XLSX.utils.book_new()
@@ -233,7 +235,7 @@ test('绩效页账户、策略、品种三维度表格均支持导出 Excel 并�
       dd: 200,
       recovery: -0.5,
     },
-  ], { dimension: 'strategy', totalTrades: 100, filename: 'strategy-stats.xlsx' })
+  ], { dimension: 'strategy', totalTrades: 100, columnLabel: '策略', filename: 'strategy-stats.xlsx' })
   assert.ok(exported)
   const wb = XLSX.read(exported)
   assert.equal(wb.SheetNames[0], '策略绩效明细')
@@ -248,4 +250,46 @@ test('绩效页账户、策略、品种三维度表格均支持导出 Excel 并�
   assert.equal(sheet.A3.v, '未分配')
   assert.equal(sheet.C3.v, 75)
   assert.equal(sheet.F3.v, 0.85)
+})
+
+test('绩效规则展开后 Excel 沿用原始名称、表头、排序和筛选后的总笔数', async (t) => {
+  const scope = effectScope()
+  const w = scope.run(() => createTradeWorkspace({ storage: null, confirm: () => true }))!
+  const previousLanguage = language.value
+  let exported: Uint8Array | undefined
+  XLSX.set_fs({ writeFileSync: (_: string, bytes: Uint8Array) => { exported = bytes } })
+  t.after(() => {
+    XLSX.set_fs(undefined)
+    setLanguage(previousLanguage)
+    scope.stop()
+  })
+  w.trades.value = parseRows([
+    ['时间', '品种', '类型', '利润', '备注'],
+    ['2026.01.01', 'GOLD', 'buy', 10, 'EA_A'],
+    ['2026.01.02', 'XAUUSD.m', 'sell', -20, 'EA_B'],
+    ['2026.01.03', 'EURUSD', 'buy', 50, 'Other'],
+  ]).trades
+  w.rules.value = [
+    { name: 'EA', prefixes: ['EA_'] },
+    { kind: 'symbol', name: 'XAUUSD', exactMatches: ['GOLD', 'XAUUSD.m'] },
+  ]
+  w.navigateTo('analysis')
+  w.filters.value = { ...w.filters.value, strategies: ['EA'], symbols: ['XAUUSD'] }
+  for (const locale of ['zh', 'en'] as const) {
+    setLanguage(locale)
+    for (const dimension of ['strategy', 'symbol'] as const) {
+      w.performanceSplit.value = dimension
+      const strategy = dimension === 'strategy'
+      const rows = strategy ? w.strategyStats.value : w.symbolStats.value
+      const label = strategy ? '原始策略' : '原始品种'
+      exported = undefined
+      await w.exportDimensionStats([...rows].reverse(), dimension, w.stats.value.count, translate(label))
+      assert.ok(exported)
+      const wb = XLSX.read(exported)
+      const sheet = wb.Sheets[wb.SheetNames[0]]
+      assert.equal(sheet.A1.v, locale === 'zh' ? label : strategy ? 'Original strategy' : 'Original symbol')
+      assert.deepEqual([sheet.A2.v, sheet.A3.v], strategy ? ['EA_B', 'EA_A'] : ['XAUUSD.m', 'GOLD'])
+      assert.deepEqual([sheet.C2.v, sheet.D2.v, sheet.D3.v], [50, -20, 10])
+    }
+  }
 })
