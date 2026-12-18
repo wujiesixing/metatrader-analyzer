@@ -2,6 +2,7 @@
 import { translate } from "../../i18n.ts"
 
 import { computed } from 'vue'
+import { performanceViews } from '../../config/trading.ts'
 import { ChartNoAxesCombined, TrendingUp } from 'lucide-vue-next'
 import AppSelect from '../AppSelect.vue'
 import Chart from '../Chart.vue'
@@ -16,9 +17,8 @@ const {
   page,
   filters,
   analysisDateSpan,
-  drawdown,
+  performanceOptions,
   performanceSplit,
-  isGroupView,
   performanceMode,
   stats,
   equitySeries,
@@ -45,25 +45,12 @@ const {
 
 const endingBalance = computed(() => equityCurve.value.at(-1)?.balance ?? displayedBalance.value)
 
-const activeDimension = computed(() =>
-  performanceSplit.value === 'account' && !isGroupView.value ? 'none' : performanceSplit.value,
-)
-
-const chartViews = computed(() => [
-  { value: 'growth', label: translate('收益率') },
-  { value: 'balance', label: translate('结余') },
-  { value: 'drawdown', label: translate('回撤') },
-])
+const chartViews = computed(() => performanceViews.map(({ value, label }) => ({ value, label: translate(label) })))
 
 function setDateRange(next: { from: string; to: string }) {
   filters.value = { ...filters.value, from: next.from, to: next.to }
 }
 
-function setChartView(view: unknown) {
-  if (view !== 'growth' && view !== 'balance' && view !== 'drawdown') return
-  drawdown.value = view === 'drawdown'
-  if (view !== 'drawdown') performanceMode.value = view
-}
 </script>
 
 <template>
@@ -112,53 +99,26 @@ function setChartView(view: unknown) {
           <div class="panel-controls">
             <div class="segmented perf-split-bar" role="group" :aria-label="translate('拆分维度')">
               <button
+                v-for="option in performanceOptions" :key="option.value"
                 type="button"
-                :class="{ active: activeDimension === 'none' }"
-                :aria-pressed="activeDimension === 'none'"
-                @click="performanceSplit = 'none'"
+                :class="{ active: performanceSplit === option.value }"
+                :aria-pressed="performanceSplit === option.value"
+                :title="option.title && translate(option.title)"
+                @click="performanceSplit = option.value"
               >
-                {{ translate('合计') }}
-              </button>
-              <button
-                v-if="isGroupView"
-                type="button"
-                :class="{ active: activeDimension === 'account' }"
-                :aria-pressed="activeDimension === 'account'"
-                :title="translate('每条线从起始资金单独累计该成员账户的已平仓盈亏')"
-                @click="performanceSplit = 'account'"
-              >
-                {{ translate('按账户') }}
-              </button>
-              <button
-                type="button"
-                :class="{ active: activeDimension === 'strategy' }"
-                :aria-pressed="activeDimension === 'strategy'"
-                :title="translate('每条线从起始资金单独累计该策略的已平仓盈亏')"
-                @click="performanceSplit = 'strategy'"
-              >
-                {{ translate('按策略') }}
-              </button>
-              <button
-                type="button"
-                :class="{ active: activeDimension === 'symbol' }"
-                :aria-pressed="activeDimension === 'symbol'"
-                :title="translate('每条线从起始资金单独累计该品种的已平仓盈亏')"
-                @click="performanceSplit = 'symbol'"
-              >
-                {{ translate('按品种') }}
+                {{ translate(option.label) }}
               </button>
             </div>
             <AppSelect
               class="perf-view-select"
-              :model-value="drawdown ? 'drawdown' : performanceMode"
+              v-model="performanceMode"
               :options="chartViews"
               :aria-label="translate('图表视图')"
-              @update:model-value="setChartView"
             />
           </div>
         </div>
-        <div v-if="activeDimension === 'none'" class="perf-summary-strip">
-          <template v-if="drawdown">
+        <div v-if="performanceSplit === 'none'" class="perf-summary-strip">
+          <template v-if="performanceMode === 'drawdown'">
             <span class="perf-summary-item">
               <span class="perf-summary-label">{{ translate('最大回撤') }}</span>
               <b class="negative"><CompactValue :compact="compactMoney(stats.dd)" :full="narrowMoney(stats.dd)" /></b>
@@ -205,8 +165,8 @@ function setChartView(view: unknown) {
       </section>
     </div>
 
-    <MonthlyPnlHeatmap v-if="activeDimension === 'none'" :data="pnlHeatmap" />
-    <DimensionPerformanceTable v-else-if="stats.count" :dimension="activeDimension" />
+    <MonthlyPnlHeatmap v-if="performanceSplit === 'none'" :data="pnlHeatmap" />
+    <DimensionPerformanceTable v-else-if="stats.count" :dimension="performanceSplit" />
   </template>
 
   </template>

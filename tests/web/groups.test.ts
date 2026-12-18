@@ -1,9 +1,10 @@
 import { wireRoster, wireSync } from './bridgeFixtures.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { effectScope, nextTick } from 'vue'
+import { effectScope, nextTick, ref, watch } from 'vue'
 import { version as currentAppVersion } from '../../package.json'
 import { createTradeWorkspace } from '../../src/composables/useTradeWorkspace.ts'
+import { useViewPreferences } from '../../src/composables/useViewPreferences.ts'
 import { aggregateAccountGroup, mergeMemberBalanceCurves } from '../../src/lib/analytics/groupAggregation.ts'
 import { isGroupId, terminalAccountId, type LocalAccount } from '../../src/lib/metatrader/localAccounts.ts'
 import { computeTimeWeightedReturn } from '../../src/lib/analytics/twr.ts'
@@ -1107,6 +1108,121 @@ test('账户组支持独立配置策略规则：组规则优先、成员规则�
   assert.deepEqual(fresh.resolved.value.map((trade) => trade.strategy).sort(), ['GOLD_B', '成员专属', '成员黄金'])
 })
 
+test('绩效与滑点的显示选择跨分组、报告、路由和重新打开的页面共用，缺少选项时回退到首项', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const storage = browserStorage()
+  const open = () => scope.run(() => createTradeWorkspace({ storage, confirm: () => true }))!
+  const w = open()
+  const csv = 'Open Time,Close Time,Order,Symbol,Type,Volume,Profit,Comment\n2026.01.01 10:00,2026.01.02 10:00,1,EURUSD,buy,0.1,20,EA'
+  await w.loadFile(new File([csv], 'one.csv', { type: 'text/csv' }))
+  const report = w.activeAccountId.value
+  const first = await w.createGroup({ name: '组合一', accountIds: [report], selectAfter: true })
+  const second = await w.createGroup({ name: '组合二', accountIds: [report] })
+  assert.ok(first && second)
+  w.navigateTo('analysis')
+  w.performanceSplit.value = 'strategy'
+  w.performanceMode.value = 'drawdown'
+  w.navigateTo('slippage')
+  w.slippageSplit.value = 'hour'
+  await w.switchAccount(report)
+  assert.equal(w.slippageSplit.value, 'hour')
+  w.navigateTo('analysis')
+  assert.equal(w.performanceSplit.value, 'strategy')
+  assert.equal(w.performanceMode.value, 'drawdown')
+  const restored = open()
+  assert.equal(restored.performanceSplit.value, 'strategy')
+  assert.equal(restored.performanceMode.value, 'drawdown')
+  assert.equal(restored.slippageSplit.value, 'hour')
+
+  await restored.switchAccount(second.id)
+  restored.performanceSplit.value = 'account'
+  restored.slippageSplit.value = 'account'
+  restored.performanceMode.value = 'balance'
+  await restored.switchAccount(report)
+  assert.equal(restored.performanceSplit.value, 'none')
+  assert.equal(restored.slippageSplit.value, 'symbol')
+  assert.equal(restored.performanceMode.value, 'balance')
+  const single = open()
+  assert.equal(single.performanceSplit.value, 'none')
+  assert.equal(single.slippageSplit.value, 'symbol')
+  await single.switchAccount(first.id)
+  assert.equal(single.performanceSplit.value, 'account')
+  assert.equal(single.slippageSplit.value, 'account')
+
+  // 用户在回退后主动选择首项时，应覆盖先前的分组偏好。
+  await single.switchAccount(report)
+  single.performanceSplit.value = 'none'
+  single.slippageSplit.value = 'symbol'
+  await single.switchAccount(second.id)
+  assert.equal(single.performanceSplit.value, 'none')
+  assert.equal(single.slippageSplit.value, 'symbol')
+  assert.equal(single.performanceMode.value, 'balance')
+})
+
+test('按账户拆分时，同名报告的曲线、图例和明细各自独立，筛选后名称不变', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const w = scope.run(() => createTradeWorkspace({ storage: browserStorage(), confirm: () => true }))!
+  const accountIds: string[] = []
+  for (const profit of [10, 20]) {
+    const csv = 'Open Time,Close Time,Order,Symbol,Type,Volume,Profit,Comment\n' +
+      `2026.01.01 10:00,2026.01.02 10:00,${profit},EURUSD,buy,0.1,${profit},EA`
+    await w.loadFile(new File([csv], `${profit}.csv`, { type: 'text/csv' }))
+    w.account.value = 'Report'
+    accountIds.push(w.activeAccountId.value)
+  }
+  assert.ok(await w.createGroup({ name: '同名报告', accountIds, selectAfter: true }))
+  w.navigateTo('analysis')
+  w.performanceSplit.value = 'account'
+  w.performanceMode.value = 'balance'
+  const lines = () => w.balanceOption.value.series as { name: string; data: number[] }[]
+  const details = w.accountStats.value
+  assert.equal(new Set(lines().map(line => line.name)).size, 2)
+  assert.deepEqual(lines().map(line => [line.name, line.data[0]]),
+    details.map(row => [row.name, w.initial.value + row.net]))
+  w.filters.value.accounts = [details[1].key]
+  assert.deepEqual(lines().map(line => line.name), [details[1].name])
+})
+
+test('首次打开分组时，相关性维度和资金流水筛选的首次修改立即生效', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const prefs = scope.run(() => useViewPreferences(ref('new-group'), ref('correlation'), ref(true), browserStorage()))!
+  const changes: string[] = []
+  scope.run(() => watch(prefs.corrBy, value => changes.push(value), { immediate: true }))
+  await nextTick()
+  prefs.corrBy.value = 'account'
+  await nextTick()
+  assert.deepEqual(changes, ['strategySymbol', 'account'])
+  scope.run(() => watch(() => prefs.fundsFilters.value.search, value => changes.push(value)))
+  prefs.fundsFilters.value.search = 'deposit'
+  await nextTick()
+  assert.equal(changes.at(-1), 'deposit')
+})
+
+test('无效的图表选择使用首项，且无法写入当前不可选的维度', (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const storage = browserStorage(new Map([
+    ['metatrader-analyzer-performance-split', 'missing'],
+    ['metatrader-analyzer-performance-view', 'missing'],
+    ['metatrader-analyzer-slippage-split', 'missing'],
+  ]))
+  const w = scope.run(() => createTradeWorkspace({ storage }))!
+  assert.equal(w.performanceSplit.value, 'none')
+  assert.equal(w.performanceMode.value, 'growth')
+  assert.equal(w.slippageSplit.value, 'symbol')
+  w.performanceSplit.value = 'symbol'
+  w.slippageSplit.value = 'month'
+  w.performanceSplit.value = 'account'
+  w.slippageSplit.value = 'account'
+  assert.equal(w.performanceSplit.value, 'symbol')
+  assert.equal(w.slippageSplit.value, 'month')
+  w.corrBy.value = 'accountStrategy'
+  assert.equal(w.corrBy.value, 'strategySymbol')
+})
+
 test('每个组、账户、报告的每页筛选条件独立保留，切换页面、切换账号或重开页面均不重置', async (t) => {
   const scope = effectScope()
   const storage = browserStorage()
@@ -1133,7 +1249,7 @@ test('每个组、账户、报告的每页筛选条件独立保留，切换页�
   const metrics = ['name', 'net'] as const
   w.useTableSort('performance:strategy', metrics).toggleSort('net', 'desc')
   w.filters.value = { ...w.filters.value, from: '2026-01-01', symbols: ['EURUSD'] }
-  w.splitAccounts.value = true
+  w.performanceSplit.value = 'account'
 
   w.navigateTo('trades')
   w.filters.value = { ...w.filters.value, direction: 'sell', symbols: ['XAUUSD'] }
@@ -1150,7 +1266,7 @@ test('每个组、账户、报告的每页筛选条件独立保留，切换页�
   w.navigateTo('analysis')
   assert.deepEqual(w.filters.value.symbols, ['EURUSD'])
   assert.equal(w.filters.value.direction, '')
-  assert.equal(w.splitAccounts.value, true)
+  assert.equal(w.performanceSplit.value, 'account')
 
   w.navigateTo('trades')
   assert.deepEqual(w.filters.value.symbols, ['XAUUSD'])
@@ -1171,7 +1287,7 @@ test('每个组、账户、报告的每页筛选条件独立保留，切换页�
   await w.switchAccount(grp.id)
   w.navigateTo('analysis')
   assert.deepEqual(w.filters.value.symbols, ['EURUSD'])
-  assert.equal(w.splitAccounts.value, true)
+  assert.equal(w.performanceSplit.value, 'account')
   w.navigateTo('trades')
   assert.deepEqual(w.filters.value.symbols, ['XAUUSD'])
   assert.equal(w.search.value, 'S2')

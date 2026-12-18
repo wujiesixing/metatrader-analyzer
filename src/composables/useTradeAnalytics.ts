@@ -378,17 +378,18 @@ export function useTradeAnalytics(
   const performanceDetail = computed(() => {
     if (page.value !== 'analysis') return
     const { strategies, symbols } = filters.value
-    if (state.splitStrategies.value && strategies.length === 1 &&
+    if (state.performanceSplit.value === 'strategy' && strategies.length === 1 &&
         resolved.value.some(t => t.strategy === strategies[0] && t.originalStrategy !== undefined)) {
       return { dimension: 'strategy', name: strategies[0] } as const
     }
-    if (state.splitSymbols.value && symbols.length === 1 &&
+    if (state.performanceSplit.value === 'symbol' && symbols.length === 1 &&
         resolved.value.some(t => t.symbol === symbols[0] && t.originalSymbol !== undefined)) {
       return { dimension: 'symbol', name: symbols[0] } as const
     }
   })
 
-  function performanceKey(dimension: RuleKind) {
+  function performanceKey(dimension: RuleKind | 'account') {
+    if (dimension === 'account') return (t: Trade) => t.sourceAccountId || t.sourceAccountName || '未分配'
     const original = performanceDetail.value?.dimension === dimension
     return dimension === 'strategy'
       ? (t: Trade) => (original && t.originalStrategy) || t.strategy
@@ -419,7 +420,7 @@ export function useTradeAnalytics(
   const symbolStats = computed(() => buildDimensionStats(performanceKey('symbol')))
   const accountStats = computed(() =>
     buildDimensionStats(
-      (t) => t.sourceAccountId || t.sourceAccountName || '未分配',
+      performanceKey('account'),
       (t) => t.sourceAccountName || t.sourceAccountId || '未分配',
     ),
   )

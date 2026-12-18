@@ -40,10 +40,6 @@ const to = computed({
   get: () => fundsFilters.value.to,
   set: (value: string) => { fundsFilters.value.to = value },
 })
-const selectedAccounts = computed({
-  get: () => fundsFilters.value.accounts,
-  set: (value: string[]) => { fundsFilters.value.accounts = value },
-})
 const search = computed({
   get: () => fundsFilters.value.search,
   set: (value: string) => { fundsFilters.value.search = value },
@@ -59,6 +55,17 @@ const accountOptions = computed(() => {
   return [...map.entries()]
     .map(([value, label]) => ({ value, label }))
     .sort((a, b) => a.label.localeCompare(b.label, 'zh'))
+})
+
+const showAccountFilter = computed(() => isGroupView.value && accountOptions.value.length > 1)
+const selectedAccounts = computed({
+  get() {
+    const selected = fundsFilters.value.accounts
+    if (!showAccountFilter.value || !selected.length) return []
+    const available = new Set(accountOptions.value.map(option => option.value))
+    return selected.filter(id => available.has(id))
+  },
+  set: (value: string[]) => { fundsFilters.value.accounts = value },
 })
 
 const flows = computed(() => {
@@ -143,7 +150,8 @@ const rows = computed(() => {
   return sortedFlows.value.slice(start, start + pageSize)
 })
 
-watch([from, to, search, selectedAccounts, sortKey, sortDir], () => {
+// 账户快照刷新会重建选项，只有实际选中的成员变化才需要重置页码。
+watch([from, to, search, () => JSON.stringify(selectedAccounts.value), sortKey, sortDir], () => {
   currentPage.value = 1
 })
 watch(pageCount, (n) => {
@@ -164,7 +172,7 @@ function kindLabel(entry: LedgerRecord) {
   <FilterPanel class="funds-filters" reset-label="清除筛选" @reset="resetDateFilter">
     <DateRangeFields v-model:from="from" v-model:to="to" />
     <AppSelect
-      v-if="isGroupView && accountOptions.length > 1"
+      v-if="showAccountFilter"
       :label="translate('成员账户')"
       v-model="selectedAccounts"
       :options="accountOptions"

@@ -662,7 +662,7 @@ test('绩效单选规则且按同一维度拆分时，曲线和明细使用原�
   assert.deepEqual(w.symbolStats.value.map(s => s.name), ['XAUUSD'])
   w.performanceMode.value = 'growth'
   assert.deepEqual(names(), ['B_FIX', 'EA_A'])
-  w.drawdown.value = true
+  w.performanceMode.value = 'drawdown'
   assert.deepEqual(lines().map(s => s.data), [[-20, -20], [0, 0]])
 
   w.performanceSplit.value = 'symbol'
@@ -708,8 +708,7 @@ test('绩效分析拆分策略时同图分色、各自从起始资金累计', ()
     ]
     w.navigateTo('analysis')
     w.filters.value = { ...w.filters.value, strategies: ['甲', '乙'] }
-    w.splitStrategies.value = true
-    w.drawdown.value = false
+    w.performanceSplit.value = 'strategy'
     w.performanceMode.value = 'balance'
     const linesOf = (series: unknown) => {
       assert.ok(Array.isArray(series))
@@ -733,7 +732,7 @@ test('绩效分析拆分策略时同图分色、各自从起始资金累计', ()
     const growth = linesOf(w.balanceOption.value.series)
     assert.deepEqual(growth[0].data, [0.2, 0.2])
     assert.deepEqual(growth[1].data, [0, -0.08])
-    w.drawdown.value = true
+    w.performanceMode.value = 'drawdown'
     const drawdown = linesOf(w.balanceOption.value.series)
     assert.deepEqual(drawdown[0].data, [0, 0])
     assert.deepEqual(drawdown[1].data, [0, -40])
@@ -756,11 +755,9 @@ test('绩效分析拆分策略时同图分色、各自从起始资金累计', ()
       { ...trade('2', '乙', '2026-01-03T10:00:00', -50), symbol: 'EURUSD' },
     ]
     w.filters.value = { ...w.filters.value, from: '', to: '', strategies: [], symbols: [] }
-    w.drawdown.value = false
     w.performanceMode.value = 'balance'
     w.performanceSplit.value = 'symbol'
-    assert.equal(w.splitSymbols.value, true)
-    assert.equal(w.splitStrategies.value, false)
+    assert.equal(w.performanceSplit.value, 'symbol')
     const symbolLines = linesOf(w.balanceOption.value.series)
     assert.deepEqual(
       symbolLines.map((s) => s.name),

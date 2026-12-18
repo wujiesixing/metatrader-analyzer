@@ -10,7 +10,7 @@ import type {
   Trade,
 } from '../../types/trading.ts'
 import type { LocalAccount } from '../metatrader/localAccounts.ts'
-import { accountDetail, savedAccountName } from '../metatrader/localAccounts.ts'
+import { accountDetail, accountLabel, savedAccountName } from '../metatrader/localAccounts.ts'
 import { createTradeClassifier } from './classificationRules.ts'
 import { compareDeals, isExternalCashFlow, roundLedgerAmount } from '../reports/balanceLedger.ts'
 import { equitySeriesFromTrades } from './twr.ts'
@@ -171,6 +171,29 @@ function resolveGroupInitial(
   return 50000
 }
 
+// 先按完整成员名单区分重名账户，保证图例、筛选项和导出使用相同的名称。
+function groupSourceNames(members: readonly LocalAccount[]) {
+  const names = members.map(savedAccountName)
+  const reserved = new Set<string>()
+  const duplicates = new Set<string>()
+  for (const name of names) {
+    if (reserved.has(name)) duplicates.add(name)
+    reserved.add(name)
+  }
+  if (!duplicates.size) return names
+  const suffixes = new Map<string, number>()
+  return names.map((name, index) => {
+    if (!duplicates.has(name)) return name
+    const label = accountLabel(members[index])
+    let unique = label
+    let suffix = suffixes.get(label) ?? 0
+    while (reserved.has(unique)) unique = `${label} (${++suffix})`
+    suffixes.set(label, suffix)
+    reserved.add(unique)
+    return unique
+  })
+}
+
 export function aggregateAccountGroup(
   group: AccountGroup,
   members: readonly LocalAccount[],
@@ -199,7 +222,8 @@ export function aggregateAccountGroup(
   let hasAnyNewActivity = false
 
   const groupRules = group.rules ?? []
-  for (const member of members) {
+  const sourceNames = history ? [] : groupSourceNames(members)
+  for (const [index, member] of members.entries()) {
     const name = savedAccountName(member)
     const { workspace, identity, bridgeSource } = member
     const report = workspace.report
@@ -214,18 +238,19 @@ export function aggregateAccountGroup(
 
     let memberNet = history?.memberSummaries[memberSummaries.length]?.net ?? 0
     if (!history) {
+      const sourceAccountName = sourceNames[index]
       const classify = createTradeClassifier(groupRules, workspace.rules, globalRules)
       const memberTrades = workspace.trades.map((trade) => ({
         ...classify(trade),
         sourceAccountId: member.id,
-        sourceAccountName: name,
+        sourceAccountName,
       }))
       for (const trade of memberTrades) trades.push(trade)
 
       const memberOpen = (report?.openPositions ?? []).map((pos) => ({
         ...classify(pos),
         sourceAccountId: member.id,
-        sourceAccountName: name,
+        sourceAccountName,
       }))
       for (const position of memberOpen) openPositions.push(position)
 
@@ -234,7 +259,7 @@ export function aggregateAccountGroup(
           cashflows.push({
             ...cf,
             sourceAccountId: member.id,
-            sourceAccountName: name,
+            sourceAccountName,
           })
         }
       }

@@ -4,24 +4,19 @@ import { Download, Gauge, Search } from 'lucide-vue-next'
 import { translate } from '../../i18n.ts'
 import { useTradeWorkspace } from '../../composables/useTradeWorkspace.ts'
 import { selectSlippageRows, slippageLabel, type SlippageSortKey } from '../../composables/slippageTable.ts'
-import { summarizeSlippage, type SlippageDimension } from '../../lib/analytics/slippage.ts'
+import { summarizeSlippage } from '../../lib/analytics/slippage.ts'
 import { impactText, slipText, tone } from '../../lib/formatSlippage.ts'
 import type { KpiItem } from '../../types/trading.ts'
 import CompactValue from '../CompactValue.vue'
 import SortableTh from '../SortableTh.vue'
 import KpiGrid from './KpiGrid.vue'
 
-const { filtered, filters, isGroupView, pct, count, compactCount, compactNum, exportSlippage, useTableSort } = useTradeWorkspace()
-const split = ref<SlippageDimension>('symbol')
+const {
+  filtered, filters, slippageSplit: split, slippageOptions, pct, count,
+  compactCount, compactNum, exportSlippage, useTableSort,
+} = useTradeWorkspace()
 const side = computed(() => filters.value.slippageSide)
-const dimensions = [
-  { key: 'symbol', label: '按品种', title: '品种', search: '搜索品种' },
-  { key: 'strategy', label: '按策略', title: '策略', search: '搜索策略或品种' },
-  { key: 'account', label: '按账户', title: '账户', search: '搜索账户或品种' },
-  { key: 'month', label: '按月', title: '平仓月份', search: '搜索月份或品种' },
-  { key: 'hour', label: '按小时', title: '平仓时段', search: '搜索时段或品种' },
-] as const
-const dimension = computed(() => dimensions.find(d => d.key === split.value)!)
+const dimension = computed(() => slippageOptions.value.find(d => d.value === split.value)!)
 const stats = computed(() => summarizeSlippage(filtered.value, split.value, side.value))
 const summary = computed(() => stats.value.summary)
 const amountColumns = [
@@ -129,12 +124,10 @@ const emptyText = computed(() => {
         </button>
       </div>
       <div class="segmented" role="group" :aria-label="translate('滑点统计维度')">
-        <template v-for="d in dimensions" :key="d.key">
-          <button
-            v-if="d.key !== 'account' || isGroupView" type="button"
-            :class="{ active: split === d.key }" :aria-pressed="split === d.key" @click="split = d.key"
-          >{{ translate(d.label) }}</button>
-        </template>
+        <button
+          v-for="d in slippageOptions" :key="d.value" type="button"
+          :class="{ active: split === d.value }" :aria-pressed="split === d.value" @click="split = d.value"
+        >{{ translate(d.label) }}</button>
       </div>
     </div>
     <div class="table-wrap">

@@ -1,5 +1,6 @@
-import { computed, reactive, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import type { Ref } from 'vue'
+import { performanceDimensions, performanceViews, slippageDimensions } from '../config/trading.ts'
 import type {
   CorrelationFilters,
   CorrelationKey,
@@ -22,17 +23,10 @@ export interface FundsFilters {
   search: string
 }
 
-export type PerformanceSplitMode = 'none' | 'account' | 'strategy' | 'symbol'
-
 export interface EntityViewPreferences {
   slippage: TradeFilters
   analysis: {
     filters: TradeFilters
-    drawdown: boolean
-    splitStrategies: boolean
-    splitSymbols: boolean
-    splitAccounts: boolean
-    performanceMode: 'growth' | 'balance'
   }
   trades: {
     filters: TradeFilters
@@ -92,11 +86,6 @@ export function defaultEntityPreferences(): EntityViewPreferences {
     slippage: emptyTradeFilters(),
     analysis: {
       filters: emptyTradeFilters(),
-      drawdown: false,
-      splitStrategies: false,
-      splitSymbols: false,
-      splitAccounts: false,
-      performanceMode: 'growth',
     },
     trades: {
       filters: emptyTradeFilters(),
@@ -186,19 +175,10 @@ function parseEntityPreferences(value: unknown): EntityViewPreferences | null {
     ? openingRaw.minimumWindows
     : defaults.correlation.openingSettings.minimumWindows
 
-  const splitStrategies = analysisRaw.splitStrategies === true
-  const splitSymbols = !splitStrategies && analysisRaw.splitSymbols === true
-  const splitAccounts = !splitStrategies && !splitSymbols && analysisRaw.splitAccounts === true
-
   return {
     slippage: parseTradeFilters(value.slippage),
     analysis: {
       filters: parseTradeFilters(analysisRaw.filters),
-      drawdown: analysisRaw.drawdown === true,
-      splitStrategies,
-      splitSymbols,
-      splitAccounts,
-      performanceMode: analysisRaw.performanceMode === 'balance' ? 'balance' : 'growth',
     },
     trades: {
       filters: parseTradeFilters(tradesRaw.filters),
@@ -246,12 +226,9 @@ export function useViewPreferences(
   }
 
   function ensure(id: string): EntityViewPreferences {
-    let entry = byEntity.get(id)
-    if (!entry) {
-      entry = defaultEntityPreferences()
-      byEntity.set(id, entry)
-    }
-    return entry
+    if (!byEntity.has(id)) byEntity.set(id, defaultEntityPreferences())
+    // 首次访问也从 Map 读取，让监听器始终拿到响应式对象。
+    return byEntity.get(id)!
   }
 
   function persist() {
@@ -267,16 +244,29 @@ export function useViewPreferences(
 
   watch(byEntity, persist, { deep: true })
 
-  // 切换至单账户时，仅将组专属选项在当前实体上规范化，绝不重置其它筛选条件。
-  watch([activeEntityId, isGroupView], ([, inGroup]) => {
-    if (!inGroup) {
-      const prefs = ensure(activeEntityId.value)
-      if (prefs.analysis.splitAccounts) prefs.analysis.splitAccounts = false
-      if (prefs.correlation.by === 'account' || prefs.correlation.by === 'accountStrategy') {
-        prefs.correlation.by = defaultCorrelationGrouping
-      }
-    }
-  })
+  // 图表选择跨账户共享。只保存用户选择，避免账户库加载期间的临时回退覆盖偏好。
+  function rememberChoice<T extends string>(name: string, choices: () => readonly { value: T }[]) {
+    const key = 'metatrader-analyzer-' + name
+    const saved = ref<string>()
+    try { saved.value = storage?.getItem(key) ?? undefined } catch {}
+    return computed<T>({
+      get() {
+        const options = choices()
+        return options.find(option => option.value === saved.value)?.value ?? options[0].value
+      },
+      set(value) {
+        if (!choices().some(option => option.value === value)) return
+        saved.value = value
+        try { storage?.setItem(key, value) } catch {}
+      },
+    })
+  }
+
+  const performanceOptions = computed(() => performanceDimensions.filter(d => d.value !== 'account' || isGroupView.value))
+  const slippageOptions = computed(() => slippageDimensions.filter(d => d.value !== 'account' || isGroupView.value))
+  const performanceSplit = rememberChoice('performance-split', () => performanceOptions.value)
+  const performanceMode = rememberChoice('performance-view', () => performanceViews)
+  const slippageSplit = rememberChoice('slippage-split', () => slippageOptions.value)
 
   const analysisFilters = computed<TradeFilters>({
     get: () => current.value.analysis.filters,
@@ -303,59 +293,11 @@ export function useViewPreferences(
     get: () => current.value.funds,
     set: (value) => { current.value.funds = value },
   })
-  const drawdown = computed<boolean>({
-    get: () => current.value.analysis.drawdown,
-    set: (value) => { current.value.analysis.drawdown = value },
-  })
-  const splitStrategies = computed<boolean>({
-    get: () => current.value.analysis.splitStrategies,
-    set: (value) => {
-      current.value.analysis.splitStrategies = value
-      if (value) {
-        current.value.analysis.splitSymbols = false
-        current.value.analysis.splitAccounts = false
-      }
-    },
-  })
-  const splitSymbols = computed<boolean>({
-    get: () => current.value.analysis.splitSymbols,
-    set: (value) => {
-      current.value.analysis.splitSymbols = value
-      if (value) {
-        current.value.analysis.splitStrategies = false
-        current.value.analysis.splitAccounts = false
-      }
-    },
-  })
-  const splitAccounts = computed<boolean>({
-    get: () => current.value.analysis.splitAccounts,
-    set: (value) => {
-      current.value.analysis.splitAccounts = value
-      if (value) {
-        current.value.analysis.splitStrategies = false
-        current.value.analysis.splitSymbols = false
-      }
-    },
-  })
-  const performanceSplit = computed<PerformanceSplitMode>({
-    get: () => {
-      if (current.value.analysis.splitAccounts) return 'account'
-      if (current.value.analysis.splitStrategies) return 'strategy'
-      if (current.value.analysis.splitSymbols) return 'symbol'
-      return 'none'
-    },
-    set: (mode) => {
-      current.value.analysis.splitAccounts = mode === 'account'
-      current.value.analysis.splitStrategies = mode === 'strategy'
-      current.value.analysis.splitSymbols = mode === 'symbol'
-    },
-  })
-  const performanceMode = computed<'growth' | 'balance'>({
-    get: () => current.value.analysis.performanceMode,
-    set: (value) => { current.value.analysis.performanceMode = value },
-  })
   const corrBy = computed<CorrelationKey>({
-    get: () => current.value.correlation.by,
+    get() {
+      const by = current.value.correlation.by
+      return !isGroupView.value && (by === 'account' || by === 'accountStrategy') ? defaultCorrelationGrouping : by
+    },
     set: (value) => { current.value.correlation.by = value },
   })
   const corrView = computed<CorrelationView>({
@@ -406,12 +348,11 @@ export function useViewPreferences(
     filters,
     search,
     fundsFilters,
-    drawdown,
-    splitStrategies,
-    splitSymbols,
-    splitAccounts,
+    performanceOptions,
     performanceSplit,
     performanceMode,
+    slippageOptions,
+    slippageSplit,
     corrBy,
     corrView,
     corrFilters,

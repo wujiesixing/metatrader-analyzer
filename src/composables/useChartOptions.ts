@@ -1,7 +1,7 @@
 import { computed } from 'vue'
 import { format } from 'echarts/core'
 import type { EChartsOption } from 'echarts'
-import type { WorkspaceState, GroupValue, Trade } from '../types/trading.ts'
+import type { WorkspaceState, GroupValue } from '../types/trading.ts'
 import type { useTradeAnalytics } from './useTradeAnalytics.ts'
 import { splitTooltip } from '../lib/analytics/splitTooltip.ts'
 import { useCorrelationMatrix } from './useCorrelationMatrix.ts'
@@ -24,10 +24,7 @@ export function useChartOptions(
     page,
     report,
     initial,
-    drawdown,
-    splitStrategies,
-    splitSymbols,
-    splitAccounts,
+    performanceSplit,
     performanceMode,
     performanceKey,
     activeTrades,
@@ -101,7 +98,7 @@ export function useChartOptions(
   const displayCurve = computed(() => equityCurve.value)
   const displayedBalance = computed(() => {
     if (page.value === 'dashboard' && report.value?.balance !== undefined) return report.value.balance
-    if (page.value === 'analysis' && (splitStrategies.value || splitSymbols.value || splitAccounts.value)) return roundLedgerAmount(initial.value + stats.value.net)
+    if (page.value === 'analysis' && performanceSplit.value !== 'none') return roundLedgerAmount(initial.value + stats.value.net)
     return equityCurve.value.at(-1)?.balance ?? initial.value
   })
   const twrGrowthLabel = computed(() =>
@@ -194,15 +191,14 @@ export function useChartOptions(
     by: 'strategy' | 'symbol' | 'account',
   ): EChartsOption | null {
     const groups = new Map<string, typeof activeTrades.value>()
-    const groupKey = by === 'account'
-      ? (trade: Trade) => trade.sourceAccountName || '未分配'
-      : performanceKey(by)
+    const groupKey = performanceKey(by)
     for (const trade of activeTrades.value) {
-      const groupName = groupKey(trade)
-      const list = groups.get(groupName)
+      const key = groupKey(trade)
+      const list = groups.get(key)
       if (list) list.push(trade)
-      else groups.set(groupName, [trade])
+      else groups.set(key, [trade])
     }
+    const label = (key: string) => by === 'account' ? groups.get(key)?.[0].sourceAccountName || key : key
     const picked =
       by === 'strategy'
         ? filters.value.strategies
@@ -210,13 +206,14 @@ export function useChartOptions(
           ? filters.value.symbols
           : []
     // Preserve multi-select order. A single rule can expand to names outside the picker.
-    const names = picked.length > 1
+    const keys = picked.length > 1
       ? picked.filter(name => groups.has(name))
-      : [...groups.keys()].sort((a, b) => a.localeCompare(b, 'zh'))
-    if (!names.length) return null
+      : [...groups.keys()].sort((a, b) => label(a).localeCompare(label(b), 'zh'))
+    if (!keys.length) return null
     const start = initial.value
-    const lines = names.map((name, index) => {
-      const trades = groups.get(name) ?? []
+    const lines = keys.map((key, index) => {
+      const name = label(key)
+      const trades = groups.get(key) ?? []
       const values = new Map<string, number>()
       if (kind === 'growth') {
         for (const period of computeTimeWeightedReturn(equitySeriesFromTrades(trades, start)).periods) {
@@ -309,19 +306,12 @@ export function useChartOptions(
   }
 
   const balanceOption = computed<EChartsOption>(() => {
-    if (page.value === 'analysis' && (splitStrategies.value || splitSymbols.value || splitAccounts.value)) {
-      const split = splitSeriesOption(
-        drawdown.value
-          ? 'drawdown'
-          : performanceMode.value === 'growth'
-            ? 'growth'
-            : 'balance',
-        splitAccounts.value ? 'account' : splitSymbols.value ? 'symbol' : 'strategy',
-      )
+    if (page.value === 'analysis' && performanceSplit.value !== 'none') {
+      const split = splitSeriesOption(performanceMode.value, performanceSplit.value)
       if (split) return split
     }
     // 回撤专图（图二）：0 在顶部，红色面积向下
-    if (page.value === 'analysis' && drawdown.value) {
+    if (page.value === 'analysis' && performanceMode.value === 'drawdown') {
       const curve = stats.value.curve
       const times = curve.map((t) => t.time.slice(0, 10))
       const ddNeg = curve.map((t) => -t.drawdown || 0)
